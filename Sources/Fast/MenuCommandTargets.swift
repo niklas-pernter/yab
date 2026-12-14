@@ -39,8 +39,8 @@ extension MenuCommands {
                 $0.browser !== browser && $0.browser.spaceID == browser.spaceID && !$0.browser.privateBrowsing
             }
         case .moveToSpace:
-            return browser.spacesShown && !browser.privateBrowsing
-                && browser.turnOrder.contains { $0.id != browser.spaceID && $0.id != Space.mailID }
+            return browser.sendsTabs && !browser.privateBrowsing
+                && browser.sendPlaces.contains { $0.id != browser.spaceID }
                 && browser.chosen.contains { browser.sendable($0) && $0.everywhere == nil }
         case .moveToFolder:
             return !browser.privateBrowsing && browser.nests.contains { nest in
@@ -102,6 +102,17 @@ extension MenuCommands {
                             _ = $0.moveFolder(nest, to: space.id)
                         }
                     }
+                }
+            }
+        }
+        // The places the row above has not: with spaces off, your space,
+        // Terminal and its workspaces; with them on, the workspaces.
+        if browser.sendsTabs, !browser.privateBrowsing, browser.chosen.contains(where: { browser.sendable($0) && $0.everywhere == nil }) {
+            let listed = browser.spacesShown ? Set(browser.turnOrder.map(\.id)) : []
+            for space in browser.sendPlaces where space.id != browser.spaceID && !listed.contains(space.id) {
+                add(.moveToSpace, space.id.uuidString, "Move \(tabsWord(browser)) to \(space.name)",
+                    ["move tab to space \(space.name)", "move tabs to space \(space.name)"], symbol: "square.2.layers.3d") {
+                    $0.moveTabs($0.chosen, to: space.id)
                 }
             }
         }

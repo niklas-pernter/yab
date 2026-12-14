@@ -464,6 +464,8 @@ final class BrowserWindows: ObservableObject {
             order.removeAll { $0 == id }
             ChromiumTabGroups.shared.changed()
             if #available(macOS 15.4, *) { Extensions.all.forEach { $0.unfollow(entry.browser) } }
+            // Its terminals would end with it: they go on in another window.
+            if let heir = normalBrowsers.first(where: { !$0.blank }) { entry.browser.sendTerminals(to: heir) }
             entry.browser.letGo()
             for token in watches.removeValue(forKey: id) ?? [] { NotificationCenter.default.removeObserver(token) }
             menuWatches[id] = nil

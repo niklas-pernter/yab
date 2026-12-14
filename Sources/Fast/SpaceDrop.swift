@@ -47,7 +47,7 @@ final class SpaceDrop: ObservableObject {
     /// from leaves it alone. `at`: a point in the window, for the bench;
     /// otherwise the drag's own event's, or the pointer's.
     func track(_ tabs: [Tab], browser: Browser, folder: Nest? = nil, at given: NSPoint? = nil) -> Bool {
-        guard browser.spacesShown, !tabs.isEmpty || folder != nil,
+        guard browser.sendsTabs, !tabs.isEmpty || folder != nil,
               let window = BrowserWindows.shared.window(for: browser) ?? Links.window else { return false }
         if let owner, owner !== browser { cancel() }
         owner = browser
@@ -96,7 +96,8 @@ final class SpaceDrop: ObservableObject {
             tray.leave()
             return false
         }
-        guard SpaceTray.shown == nil, overCapsule(point, window: window) else {
+        // The tray is your spaces' list: none to open with spaces off.
+        guard browser.spacesShown, SpaceTray.shown == nil, overCapsule(point, window: window) else {
             settle()
             return false
         }

@@ -364,7 +364,7 @@ extension Tab {
     /// The tab's end shows an agent's face: while one works here or waits
     /// on you, and after, until you have come to see what it left.
     var wearsFace: Bool {
-        unread != nil || (worker != nil && (handoff != nil || worker != settled))
+        terminal?.pose != nil || unread != nil || (worker != nil && (handoff != nil || worker != settled))
     }
 }
 
@@ -424,6 +424,8 @@ struct AgentFace: View {
     }
 
     private func pose(at now: Date) -> FacePose {
+        // An agent in a terminal says how it is doing itself (TerminalSession).
+        if let pose = tab.terminal?.pose { return pose }
         if tab.handoff != nil { return .hand }
         let session = agents.session(tab.worker)
         // Over, and what it left here not seen yet: the tick, or looking

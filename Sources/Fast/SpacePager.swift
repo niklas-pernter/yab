@@ -51,6 +51,15 @@ final class SpacePager {
     /// Set while a let-go switches the space itself, so the switch doesn't
     /// start a turn of its own.
     private var switching = false
+    /// A switch the fingers make themselves, off the pages (a wheel, a
+    /// swipe with Reduce Motion): they have said which row it goes along.
+    private var byFingers = false
+    var letsGo: Bool { switching || byFingers }
+    func fingers(_ switchNow: () -> Void) {
+        byFingers = true
+        defer { byFingers = false }
+        switchNow()
+    }
     /// The column is a card over the page.
     private var floating = false
     /// Its ground is laid once under the row, not carried by each page.
@@ -113,7 +122,7 @@ final class SpacePager {
     /// when the column isn't there to slide, or shouldn't.
     func turn(_ browser: Browser, to id: UUID) -> Bool {
         if switching { return false }
-        guard Self.allowed(browser), let target = browser.turnOrder.firstIndex(where: { $0.id == id }) else {
+        guard Self.allowed(browser), let target = browser.pageOrder.firstIndex(where: { $0.id == id }) else {
             if active { finish() }
             return false
         }
@@ -129,18 +138,20 @@ final class SpacePager {
             finish()
         }
         guard active || raise(browser, toward: target, movingPlate: movingPlate) else { return false }
-        guard order == browser.turnOrder.map(\.id) else { finish(); return false }
+        guard order == browser.pageOrder.map(\.id) else { finish(); return false }
         if abs(carried) > 0.5 {
             let leaving = home + (carried < 0 ? 1 : -1)
             if order.indices.contains(leaving) { build(leaving) }
             set(carried)
         }
+        if let start { set(start.x) }
         // Every space between, so the row goes past them as Arc's does.
         let now = Int((-offset / max(page, 1)).rounded()) + home
         for index in min(now, target)...max(now, target) where index != home { build(index) }
         // The pins stand still when every space the row goes past shows
         // the same ones.
         hold(same(min(home, now, target)...max(home, now, target)))
+        word(min(home, now, target)...max(home, now, target))
         doors(toward: Array(min(home, now, target)...max(home, now, target)))
         SpaceShown.shared.pulled = true
         pendingTarget = target
@@ -153,7 +164,7 @@ final class SpacePager {
     func land() {
         guard let target = pendingTarget else { return }
         pendingTarget = nil
-        animate(to: -CGFloat(target - home) * page, velocity: 0)
+        animate(to: -CGFloat(target - home) * page, velocity: start?.velocity ?? 0)
     }
 
     // MARK: - fingers
@@ -161,7 +172,7 @@ final class SpacePager {
     /// Two fingers have begun sideways over the column, `event` the move
     /// they took the row with.
     func grab(_ browser: Browser, by event: NSEvent) -> Bool {
-        guard Self.allowed(browser), browser.turnOrder.count > 1 else { return false }
+        guard Self.allowed(browser), browser.pageOrder.count > 1 else { return false }
         // A landing still under way lands now; the fingers start from the
         // space it brought.
         ColumnSpaceCarry.of(browser)?.willPage()
@@ -189,8 +200,10 @@ final class SpacePager {
         // one with others, or none, they go with their page; past the first
         // or the last space, where the row only gives, they stay.
         if x != 0 { hold(!order.indices.contains(toward) || same(toward...toward)) }
+        if x != 0 { word(toward...toward) }
         if x != 0 { doors(toward: [toward]) }
         set(x)
+        pull(travel, browser)
         // The window takes on that space's color as far as the row has gone,
         // and a card's ground with it (SpaceWash's grounds).
         let share = Swift.Float(min(1, abs(x) / max(page, 1)))
@@ -203,10 +216,50 @@ final class SpacePager {
         }
     }
 
+    /// A pull past Terminal's last page, as far as the fingers have come:
+    /// the disc of a page's swipe back at the column's edge, armed at
+    /// `Swipe.arm`. Let go armed, it makes a workspace (`release`).
+    private var making: Pull?
+
+    private func pull(_ travel: CGFloat, _ browser: Browser) {
+        let last = home == order.count - 1 && browser.inTerminal(order[home]) && !browser.skipsWorkspaces
+        guard last, travel < -6 else {
+            if making != nil {
+                making = nil
+                TerminalPull.show(nil, in: browser)
+            }
+            return
+        }
+        let pull = Pull(back: false, travel: -travel, steps: -travel >= TerminalSpace.arm ? 1 : 0, stops: [Stop(title: "New Workspace", host: "")])
+        if pull.armed, making?.armed != true { NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now) }
+        making = pull
+        TerminalPull.show(pull, in: browser)
+    }
+
+    /// Where the row a turn brings up starts, and how fast: a workspace
+    /// made by a pull comes in from where the fingers left the row.
+    private var start: (x: CGFloat, velocity: CGFloat)?
+
     /// The fingers have lifted, going `speed` points a second.
     func release(speed: CGFloat) {
         guard holding, let browser else { return }
         holding = false
+        if var made = making {
+            making = nil
+            if made.armed {
+                made.going = true
+                TerminalPull.show(made, in: browser)
+                // The held row down, and a new one up from where it stood,
+                // the new page at its end.
+                let from = (offset, speed * CGFloat(SpacePaging.follow))
+                finish()
+                start = from
+                browser.addWorkspace()
+                start = nil
+                return
+            }
+            TerminalPull.show(nil, in: browser)
+        }
         let back = home > 0, forward = home < order.count - 1
         let to = SpacePaging.landing(offset: Double(offset), speed: Double(speed), page: Double(page), back: back, forward: forward)
         let target = -CGFloat(to) * page
@@ -367,7 +420,7 @@ final class SpacePager {
     /// envelope or two fingers had no row under it (feedback #158).
     static func allowed(_ browser: Browser) -> Bool {
         guard let column = browser.column, !SpaceTurn.still else { return false }
-        return SpacePaging.slides(place(browser, column), spaces: browser.prefs.usesSpaces || withMail(browser, toward: nil),
+        return SpacePaging.slides(place(browser, column), spaces: browser.prefs.usesSpaces || withMail(browser, toward: nil) || browser.pageOrder.contains { browser.inTerminal($0.id) },
                                   reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
     }
 
@@ -383,7 +436,7 @@ final class SpacePager {
     /// goes to, or with fingers, beside the one on screen.
     static func withMail(_ browser: Browser, toward target: Int?) -> Bool {
         if browser.inMail { return true }
-        let order = browser.turnOrder.map(\.id)
+        let order = browser.pageOrder.map(\.id)
         guard order.contains(Space.mailID), let home = order.firstIndex(of: browser.spaceID) else { return false }
         let near = SpacePlateRouting.places(home: home, count: order.count, toward: target)
         return near.contains { order.indices.contains($0) && order[$0] == Space.mailID }
@@ -394,7 +447,7 @@ final class SpacePager {
     private static func movesPlate(_ browser: Browser, toward target: Int?, load: Bool = false) -> Bool? {
         if withMail(browser, toward: target) { return true }
         guard ColumnKit.on else { return false }
-        let order = browser.turnOrder.map(\.id)
+        let order = browser.pageOrder.map(\.id)
         guard let home = order.firstIndex(of: browser.spaceID) else { return nil }
         let current = SidePlate.extensionPlate(in: browser, space: browser.spaceID, tab: browser.active, shown: browser.sidePlated)
         let travelling = browser.tabs.filter(browser.travels)
@@ -462,7 +515,7 @@ final class SpacePager {
         let taken = picture(column, band: band, card: carded ? card : nil, own: own, browser: browser)
         SwitchMeter.mark("pictured")
         guard let picture = taken.image else { return false }
-        let order = browser.turnOrder.map(\.id)
+        let order = browser.pageOrder.map(\.id)
         guard let home = order.firstIndex(of: browser.spaceID) else { return false }
         self.browser = browser
         self.order = order
@@ -525,7 +578,7 @@ final class SpacePager {
         let tab = browser.active
         let grid = SidePlate.pinsHeight(in: browser, space: browser.spaceID, tab: tab) > 0
         guard let pages = ColumnPages.of(browser), let column = browser.column else { return false }
-        let order = browser.turnOrder.map(\.id)
+        let order = browser.pageOrder.map(\.id)
         guard let home = order.firstIndex(of: browser.spaceID), pages.beginSlide(order: order, home: home) else { return false }
         self.browser = browser
         self.order = order
@@ -588,6 +641,14 @@ final class SpacePager {
         guard go != stage.doorsGo else { return }
         stage.doors(go: go)
         mask()
+    }
+
+    /// Terminal's word stands still while every page the row goes past is
+    /// one of Terminal's, and past its last where the row only gives; to
+    /// or from a space of yours it goes with its page.
+    private func word(_ places: ClosedRange<Int>) {
+        guard let live, let browser, order.indices.contains(home) else { return }
+        live.holdWord(browser.inTerminal(order[home]) && places.allSatisfy { !order.indices.contains($0) || browser.inTerminal(order[$0]) })
     }
 
     private func same(_ places: ClosedRange<Int>) -> Bool {
@@ -745,7 +806,7 @@ final class SpacePager {
         if ColumnKit.on { return prepareLive(browser, only: only) }
         guard !active, Self.allowed(browser), let column = browser.column, let window = column.window,
               !(browser.prefs.sideShut && browser.sideCard), let band = column.spaceBand(browser), band.width > 20, band.height > 20 else { return }
-        let order = browser.turnOrder.map(\.id)
+        let order = browser.pageOrder.map(\.id)
         guard let here = order.firstIndex(of: browser.spaceID) else { return }
         var wanted: [UUID]
         if let only {
@@ -795,7 +856,7 @@ final class SpacePager {
     /// hidden, one a turn, while the window is still.
     private func prepareLive(_ browser: Browser, only: UUID?) {
         guard !active, Self.allowed(browser), let pages = ColumnPages.of(browser) else { return }
-        let order = browser.turnOrder.map(\.id)
+        let order = browser.pageOrder.map(\.id)
         guard let here = order.firstIndex(of: browser.spaceID) else { return }
         var wanted = only.map { [$0] } ?? [1, -1].map { order[(here + $0 + order.count) % order.count] }
         wanted.removeAll { $0 == browser.spaceID || $0 == Space.mailID }
@@ -907,9 +968,17 @@ final class SpacePager {
         if pager { return }
         guard !stale else { return }
         stale = true
-        // Pictured again once the window is still.
-        if let browser = shared.lastBrowser, !shared.active { shared.prepareSoon(browser, after: 0.6) }
+        // Pictured again once the window is still, each time later while
+        // no switch comes: a column that keeps drawing, an agent's row
+        // saying what it does every second, was pictured over and over
+        // for nothing. A switch that finds it stale pictures it then.
+        if let browser = shared.lastBrowser, !shared.active {
+            shared.prepareSoon(browser, after: min(0.6 * pow(2, Double(aheadStreak)), 30))
+        }
     }
+    /// Pictures taken ahead since the last switch, and in all, for the bench.
+    private static var aheadStreak = 0
+    private(set) static var picturesAhead = 0
     /// The window the pages are made ahead for.
     private weak var lastBrowser: Browser?
 
@@ -936,6 +1005,10 @@ final class SpacePager {
         let movingPlate = Self.movesPlate(browser, toward: nil)
         if ColumnKit.on, movingPlate != true { return }
         let picturedBand = movingPlate == true ? Self.plateBand(band, top: browser.menuDown) : band
+        if Self.stale {
+            Self.aheadStreak += 1
+            Self.picturesAhead += 1
+        }
         _ = picture(column, band: picturedBand, card: nil, own: Self.ownGround(browser), browser: browser)
     }
 
@@ -1080,7 +1153,7 @@ final class SpacePager {
             live.land(from: from, to: target, velocity: velocity) { [weak self] in
                 guard let self, self.generation == run else { return }
                 self.landings -= 1
-                if self.landings <= 0, !self.holding, self.pendingTarget == nil { self.finish() }
+                if self.landings <= 0, !self.holding, self.pendingTarget == nil { self.landed() }
             }
             return
         }
@@ -1092,13 +1165,21 @@ final class SpacePager {
         stage.land(from: from, to: target, velocity: velocity) { [weak self] in
             guard let self, self.generation == run else { return }
             self.landings -= 1
-            if self.landings <= 0, !self.holding, self.pendingTarget == nil { self.finish() }
+            if self.landings <= 0, !self.holding, self.pendingTarget == nil { self.landed() }
         }
+    }
+
+    /// The row has come to rest on its space.
+    private func landed() {
+        // The next change of space says anew which row it goes along.
+        browser?.skipsWorkspaces = false
+        finish()
     }
 
     /// The pages down and the column's own drawing back: it is the space
     /// they were showing, at rest.
     func finish() {
+        Self.aheadStreak = 0
         generation += 1
         livePlateTab = nil
         landings = 0
@@ -1144,17 +1225,17 @@ final class SpacePager {
         if !browser.prefs.sidebar { return "tabs on top" }
         if browser.prefs.sideShut, !browser.sidePeek { return "column put away" }
         if place(browser, column) == .away { return "column not in a window" }
-        if !(browser.prefs.usesSpaces || withMail(browser, toward: nil)) { return "no spaces" }
+        if !(browser.prefs.usesSpaces || withMail(browser, toward: nil) || browser.pageOrder.contains { browser.inTerminal($0.id) }) { return "no spaces" }
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { return "reduce motion" }
         if SpaceTurn.still { return "still" }
-        if browser.turnOrder.count < 2 { return "one space" }
+        if browser.pageOrder.count < 2 { return "one space" }
         if browser.rowsClip == nil { return "no rows clip" }
         if browser.spaceFloor == nil { return "no floor" }
         guard let band = column.spaceBand(browser) else { return "no band" }
         if band.width <= 20 || band.height <= 20 { return "band too small \(band)" }
         // A diagnostic must not restore rows or render a picture. Setup
         // validates the actual picture in raise before masking the column.
-        if !browser.turnOrder.map(\.id).contains(browser.spaceID) { return "space not in order" }
+        if !browser.pageOrder.map(\.id).contains(browser.spaceID) { return "space not in order" }
         return nil
     }
 
@@ -1217,7 +1298,7 @@ final class SpacePager {
          "held": Double(stage?.cut ?? 0), "under_pins": Double(underPins),
          // Pages made ahead (`prepare`), how long the last took, and the
          // spaces whose page is kept.
-         "made_ahead": Self.madeAhead, "snaps": snaps.count, "hosts_in_window": made.values.filter { $0.host.window != nil }.count, "ahead_ms": (Self.aheadMs * 10).rounded() / 10, "kept_pages": made.count,
+         "made_ahead": Self.madeAhead, "pictures_ahead": Self.picturesAhead, "snaps": snaps.count, "hosts_in_window": made.values.filter { $0.host.window != nil }.count, "ahead_ms": (Self.aheadMs * 10).rounded() / 10, "kept_pages": made.count,
          // The live pages' row (ColumnKit) is the whole band.
          "row_window": stage.map { [$0.rowWindow.minX, $0.rowWindow.minY, $0.rowWindow.width, $0.rowWindow.height].map { Double($0) } }
             ?? (live != nil ? [band.minX, band.minY, band.width, band.height].map { Double($0) } : [])]
@@ -1701,11 +1782,17 @@ final class PagerStage: NSView {
 extension SpacePaging {
     /// The landing spring for Core Animation, from `from` to `to`, starting
     /// at `velocity` of the whole way a second.
+    /// A landing's own response while set: a workspace just made comes in
+    /// on `arrival`, a little longer than a switch, and as critically damped.
+    @MainActor static var landing: Double?
+    static let arrival: Double = 0.3
+
     @MainActor static func animation(keyPath: String, from: Any, to: Any, velocity: CGFloat = 0) -> CASpringAnimation {
         let spring = CASpringAnimation(keyPath: keyPath)
+        let response = landing ?? self.response
         spring.mass = 1
-        spring.stiffness = CGFloat(stiffness)
-        spring.damping = CGFloat(friction)
+        spring.stiffness = CGFloat(pow(2 * .pi / response, 2))
+        spring.damping = CGFloat(4 * .pi * damping / response)
         spring.initialVelocity = velocity.isFinite ? velocity : 0
         spring.fromValue = from
         spring.toValue = to

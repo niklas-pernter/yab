@@ -26,6 +26,12 @@ struct ColumnItem {
         case home(Tab)
         case name(Space)
         case privateName
+        /// Over one of Terminal's pages: its word, and on Terminal's own
+        /// page the folder its workspaces stand in and a row for each
+        /// (TerminalSpace.swift).
+        case terminalWord
+        case workspaces
+        case workspace(Space)
         /// The line on its way in under a row being kept, the first.
         case lineComing
 
@@ -92,7 +98,8 @@ struct ColumnItem {
         case (.more(let a, let n), .more(let b, let m)): return a == b && n == m
         case (.line, .line), (.newTab, .newTab), (.gap, .gap), (.pinGap, .pinGap), (.lineComing, .lineComing), (.privateName, .privateName): return true
         case (.pin(let a), .pin(let b)), (.home(let a), .home(let b)): return a === b && x == other.x && width == other.width
-        case (.name(let a), .name(let b)): return a == b
+        case (.name(let a), .name(let b)), (.workspace(let a), .workspace(let b)): return a == b
+        case (.terminalWord, .terminalWord), (.workspaces, .workspaces): return true
         default: return false
         }
     }
@@ -419,10 +426,33 @@ enum ColumnLayout {
             let y = top + pinBlock(count: cells.count, width: width)
             items.append(ColumnItem(id: "private name", kind: .privateName, indent: 0, y: y,
                                     height: SideBar.row, x: 0, width: width - 2 * SideBar.margin))
+        } else if browser.inTerminal {
+            items += terminalHead(browser, space: browser.space, y: top + pinBlock(count: cells.count, width: width))
         } else if browser.namesSpaces, !browser.inMail {
             let y = top + pinBlock(count: cells.count, width: width)
             items.append(ColumnItem(id: "name " + browser.spaceID.uuidString, kind: .name(browser.space), indent: 0, y: y,
                                     height: SideBar.row, x: 0, width: width - 2 * SideBar.margin))
+        }
+        return items
+    }
+
+    /// Over one of Terminal's pages, from `y` down: its word, then the
+    /// workspace's name or, on Terminal's own page, the workspaces' folder
+    /// and, while it is open, a row a workspace stepped in under it
+    /// (Browser.terminalHead counts them).
+    static func terminalHead(_ browser: Browser, space: Space, y: CGFloat) -> [ColumnItem] {
+        let width = browser.prefs.sideWidth - 2 * SideBar.margin
+        func item(_ id: String, _ kind: ColumnItem.Kind, _ row: Int, indent: CGFloat = 0) -> ColumnItem {
+            ColumnItem(id: id, kind: kind, indent: 0, y: y + CGFloat(row) * step, height: SideBar.row, x: indent, width: width - indent)
+        }
+        var items = [item("terminal word", .terminalWord, 0)]
+        if space.isTerminal {
+            if !browser.workspaces.isEmpty { items.append(item("workspaces", .workspaces, 1)) }
+            if !browser.workspacesShut {
+                items += browser.workspaces.enumerated().map { item("workspace " + $1.id.uuidString, .workspace($1), $0 + 2, indent: Folders.indent) }
+            }
+        } else {
+            items.append(item("name " + space.id.uuidString, .name(space), 1))
         }
         return items
     }
@@ -483,7 +513,9 @@ enum ColumnLayout {
                        y: top + CGFloat(index / grid.cols) * (grid.height + SideBar.pinGap), height: grid.height,
                        x: CGFloat(index % grid.cols) * (grid.width + SideBar.pinGap), width: grid.width)
         }
-        if browser.namesSpaces {
+        if browser.inTerminal(space.id) {
+            head += terminalHead(browser, space: space, y: top + pinBlock(count: pins.count, width: width))
+        } else if browser.namesSpaces {
             head.append(ColumnItem(id: "name " + space.id.uuidString, kind: .name(space), indent: 0, y: top + pinBlock(count: pins.count, width: width),
                                    height: SideBar.row, x: 0, width: width - 2 * SideBar.margin))
         }
@@ -494,7 +526,9 @@ enum ColumnLayout {
     /// `lead` for that space.
     static func lead(_ browser: Browser, pins: Int, row: Parked? = nil, space: Space? = nil, travelling: [Tab] = []) -> CGFloat {
         let named = browser.namesSpaces || browser.windowPurpose == .privateOnly
-        let nameBlock = named ? SideBar.row + SideBar.gap : SideBar.unnamedGap(pins: pins > 0, named: named)
+        let terminal = browser.terminalHead(space?.id ?? browser.spaceID)
+        let nameBlock = terminal > 0 ? CGFloat(terminal) * step
+            : named ? SideBar.row + SideBar.gap : SideBar.unnamedGap(pins: pins > 0, named: named)
         let top: CGFloat
         if let row, let space {
             let plated = browser.sidePlated(row)

@@ -616,6 +616,8 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     private(set) var title = "" {
         willSet { relay.send(\.title, newValue) }
     }
+    /// A terminal tab's shell, once the tab has been shown (TerminalPage).
+    var terminalSession: TerminalSession?
     /// How many wait for you on the page, as its own badge or its title
     /// says (Corner.swift); nil with none, or with no page.
     private(set) var count: Int? {
@@ -785,7 +787,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         willSet { relay.send(\.drawn, newValue) }
     }
     /// What the tab's end shows a ring for.
-    var spinning: Bool { loadingShown && !drawn }
+    var spinning: Bool { (loadingShown && !drawn) || terminal?.running == true }
     /// The server has answered the navigation under way, and its page is
     /// coming in: false from its start until it commits (LoadBar).
     @ObservationIgnored private(set) var answered = true
@@ -949,7 +951,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     var customMark: String? {
         willSet { relay.send(\.customMark, newValue) }
     }
-    var displayIcon: NSImage? { CustomMarks.image(customMark) ?? icon }
+    var displayIcon: NSImage? { CustomMarks.image(customMark) ?? terminal?.icon ?? icon }
 
     /// The page shift-clicked open from this one (LinkPeek), over it while
     /// it is in front and waiting for it while it isn't.
@@ -1181,6 +1183,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     static func ownIcon(_ url: URL?) -> NSImage? {
         // What Yab keeps about you: a notebook.
         if KnowPage.isKnow(url) { return Glyphs.image("notes", side: 16) }
+        if TerminalPage.isTerminal(url) { return Glyphs.image("terminal", side: 16) }
         // The mail page wears its own mark, as a pin and as a tab: the
         // envelope emoji, black on a light ground (MailPage.mark).
         if MailPage.isMail(url) { return MailPage.mark }
@@ -2092,6 +2095,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     var label: String {
         if instantState == .searching { return "Searching the web for you…" }
         if let name { return name }
+        if let terminal { return terminal.title }
         if instantState == .loading, title.isEmpty, icon == nil { return "Untitled" }
         // Its page only says so once loaded: asleep, the tab read "mail".
         if Narrow.addressFlags ? mailFlag : MailPage.isMail(address) { return "Mail" }
@@ -4600,6 +4604,8 @@ final class Tab: ObservableObject, Identifiable, Relaying {
 
     /// Called when the tab is thrown away: release its page and callbacks.
     func close() {
+        // A terminal tab's shell ends here, and whatever runs in it.
+        terminalSession = nil
         AgentNotices.shared.clear(self)
         handoffNotice = nil
         instantTask?.cancel()

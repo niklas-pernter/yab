@@ -430,6 +430,8 @@ final class ColumnPages: NSView {
         /// The pins every space it goes past shows stand still, the home
         /// page's own, over the row.
         var still = false
+        /// Terminal's word stands still the same way, over its workspaces.
+        var word = false
     }
     private var slide: Slide?
     /// Mail's space as a page: its column, as it will stand.
@@ -613,7 +615,17 @@ final class ColumnPages: NSView {
         for (id, page) in pages {
             let home = id == slide.order[slide.home]
             page.headPins(hidden: slide.still && !home, offset: slide.still && home ? -x : 0, from: from.map { -$0 }, velocity: -velocity)
+            page.headWord(hidden: slide.word && !home, offset: slide.word && home ? -x : 0, from: from.map { -$0 }, velocity: -velocity)
         }
+    }
+
+    /// Terminal's word over the row stands still, or goes with its page.
+    func holdWord(_ still: Bool) {
+        guard slide != nil, slide?.word != still else { return }
+        slide?.word = still
+        let x = layer?.presentation()?.sublayerTransform.m41 ?? layer?.sublayerTransform.m41 ?? 0
+        if let slide, let home = pages[slide.order[slide.home]] { addSubview(home, positioned: .above, relativeTo: nil) }
+        stillPins(x, from: nil, velocity: 0)
     }
 
     /// The pins over the row stand still, or go with their pages.
@@ -650,7 +662,10 @@ final class ColumnPages: NSView {
         layer?.sublayerTransform = CATransform3DIdentity
         layer?.masksToBounds = false
         mailPage?.isHidden = true
-        for page in pages.values { page.headPins(hidden: false, offset: 0, from: nil, velocity: 0) }
+        for page in pages.values {
+            page.headPins(hidden: false, offset: 0, from: nil, velocity: 0)
+            page.headWord(hidden: false, offset: 0, from: nil, velocity: 0)
+        }
         // The page landed on put at no offset in the same commit as the row
         // comes off: committed first, from a landing's completion with no
         // transaction open, the row at rest showed the space it started

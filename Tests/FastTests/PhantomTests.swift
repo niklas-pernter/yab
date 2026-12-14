@@ -70,6 +70,42 @@ struct PhantomTests {
         #expect(Web.inactivePolicy(slow: false, saving: true) == .suspend)
     }
 
+    @Test func oneClockForAllOpenShellsAndNoneAfterClosing() throws {
+        final class Session: NSObject { var polls = 0 }
+        let monitor = TerminalMonitor<Session> { $0.polls += 1 }
+        var sessions = (0..<24).map { _ in Session() }
+        // NSHashTable can keep autoreleased references through the run-loop
+        // turn that adds an object. Let that turn finish before closing tabs.
+        autoreleasepool { monitor.insert(sessions[0]) }
+        let timer = try #require(monitor.timer)
+        autoreleasepool { sessions.forEach(monitor.insert) }
+        #expect(monitor.timer === timer)
+        autoreleasepool { timer.fire() }
+        #expect(sessions.allSatisfy { $0.polls == 1 })
+        let released = { [weak closed = sessions[0]] in closed == nil }
+        sessions.removeFirst()
+        #expect(released())
+        autoreleasepool { timer.fire() }
+        #expect(sessions.allSatisfy { $0.polls == 2 })
+        sessions.removeAll()
+        timer.fire()
+        #expect(!timer.isValid && monitor.timer == nil)
+        let reopened = Session()
+        monitor.insert(reopened)
+        let next = try #require(monitor.timer)
+        next.fire()
+        #expect(next.isValid && reopened.polls == 1)
+        next.invalidate()
+    }
+
+    @Test func aBusyAgentDoesNotRescanItsParentDirectory() {
+        #expect(TerminalSession.needsFolder(previous: 0, current: 0))
+        #expect(TerminalSession.needsFolder(previous: 0, current: 42))
+        #expect(!TerminalSession.needsFolder(previous: 42, current: 42))
+        #expect(TerminalSession.needsFolder(previous: 42, current: 43))
+        #expect(TerminalSession.needsFolder(previous: 42, current: 0))
+    }
+
     @Test func pendingAppearanceRunsOnceAlongsideNavigation() async {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()

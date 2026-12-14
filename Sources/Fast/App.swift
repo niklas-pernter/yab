@@ -3028,7 +3028,7 @@ struct ContentView: View {
             guard browser.turnsSpaces else { return false }
             browser.switchSpace(index: (Int(action.rawValue.dropFirst(5)) ?? 1) - 1)
         case .sendSpace1, .sendSpace2, .sendSpace3, .sendSpace4, .sendSpace5, .sendSpace6, .sendSpace7, .sendSpace8, .sendSpace9:
-            guard browser.spacesShown else { return false }
+            guard browser.sendsTabs else { return false }
             // Counted as ⌃1 to ⌃9 count, Mail in its place; no tab goes to Mail.
             let index = (Int(action.rawValue.dropFirst(9)) ?? 1) - 1
             let order = browser.turnOrder

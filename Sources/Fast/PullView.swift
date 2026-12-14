@@ -324,6 +324,14 @@ final class PullView: NSView {
 
     func show(_ pull: Pull?, of tab: Tab) {
         guard tab === owner else { return }
+        show(pull)
+    }
+
+    /// The glyph in the arrow's place, for a pull that makes something
+    /// rather than going back or forward (TerminalPull).
+    var art: String?
+
+    func show(_ pull: Pull?) {
         guard let pull else {
             if shown != nil, !leaving { back() } else { clear() }
             return
@@ -602,7 +610,7 @@ final class PullView: NSView {
             // when the layer asks, and a color that follows the look would
             // be read then, as whatever look is current.
             let fixed = NSColor(cgColor: tint.cgColor) ?? tint
-            arrow.contents = Glyphs.image(shown?.back == false ? "arrow.right" : "arrow.left", size: 13, color: fixed)
+            arrow.contents = Glyphs.image(art ?? (shown?.back == false ? "arrow.right" : "arrow.left"), size: 13, color: fixed)
             CATransaction.commit()
         }
     }

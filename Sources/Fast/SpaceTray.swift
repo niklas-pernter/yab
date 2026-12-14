@@ -219,7 +219,8 @@ enum SpaceAnchors {
 
     /// The middle of a space's place in the foot's row, in the window.
     static func slotPoint(_ id: UUID) -> NSPoint? {
-        guard let mark = marks.allObjects.first(where: { $0.kind == .slot(id) && $0.window != nil }) else { return nil }
+        // Not a page's copy parked out of sight (SpacePager): a workspace's row is in each.
+        guard let mark = marks.allObjects.first(where: { $0.kind == .slot(id) && $0.window != nil && !$0.isHiddenOrHasHiddenAncestor }) else { return nil }
         return mark.convert(NSPoint(x: mark.bounds.midX, y: mark.bounds.midY), to: nil)
     }
 
@@ -1595,6 +1596,10 @@ struct SpaceMenu: View {
     let space: Space
 
     var body: some View {
+        if browser.inTerminal(space.id) { TerminalMenu(browser: browser, space: space) } else { lines }
+    }
+
+    @ViewBuilder private var lines: some View {
         // Mail keeps its name, its sign-ins and has no Delete of its own:
         // its emoji and its look are yours, and its settings are Settings ›
         // Mail.

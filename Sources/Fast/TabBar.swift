@@ -2966,9 +2966,10 @@ struct SpaceSend: View {
     var alone = false
 
     var body: some View {
-        if browser.spacesShown, tabs.contains(where: Browser.movable) {
+        if browser.sendsTabs, tabs.contains(where: Browser.movable) {
             // From a Blank Window, its own space too (BlankWindow.swift).
-            let others = browser.spaces.filter { $0.id != browser.spaceID || browser.blank }
+            let places = browser.sendPlaces
+            let others = places.filter { $0.id != browser.spaceID || browser.blank }
             let lead = title == nil || alone
             if others.isEmpty {
                 // New Space… is all there is to pick: the row is that, not a
@@ -2979,15 +2980,18 @@ struct SpaceSend: View {
                 }
             } else {
                 Menu(alone ? "Move to Space" : title ?? (tabs.count == 1 ? "Move to Space" : "Move \(tabs.count) Tabs to Space"), mark: "square.2.layers.3d") {
-                    ForEach(Array(browser.spaces.enumerated()), id: \.element.id) { index, space in
+                    ForEach(places) { space in
                         let here = space.id == browser.spaceID
                         Button(space.marked("  ")) { send(to: space.id) }
                             .disabled(here && !browser.blank)
-                            // ⌃⇧N counts as ⌃N does, Mail in its place among them.
-                            .modifier(PlaceKey(index: browser.turnOrder.firstIndex { $0.id == space.id } ?? index))
+                            // ⌃⇧N counts as ⌃N does, Mail in its place among
+                            // them; a workspace of Terminal's has no key.
+                            .modifier(PlaceKey(index: browser.turnOrder.firstIndex { $0.id == space.id } ?? 9))
                     }
-                    Divider()
-                    Button("New Space\u{2026}", mark: "square.2.layers.3d") { SpaceTray.open(browser, taking: tabs) }
+                    if browser.spacesShown {
+                        Divider()
+                        Button("New Space\u{2026}", mark: "square.2.layers.3d") { SpaceTray.open(browser, taking: tabs) }
+                    }
                 }
             }
         }

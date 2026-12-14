@@ -70,6 +70,9 @@ struct Space: Codable, Identifiable, Equatable {
     /// Each deliberate pick gets its own identity, even when it repeats
     /// the same icon. Sync must observe that choice as a new value too.
     var iconChoiceID: String? = nil
+    /// One of Terminal's workspaces (TerminalSpace.swift): a page of the
+    /// Terminal space, never a space of its own in the foot's row.
+    var workspace: Bool? = nil
 
     mutating func chooseIcon(_ icon: String) {
         self.icon = icon
@@ -358,15 +361,17 @@ enum Spaces {
         sharing = Set(saved.filter { !$0.ownSignIns }.map(\.id))
         // Symbols from before, each its emoji, written back once; one
         // picked from the Icon tab (SpaceSymbols) stays.
-        let old = { (icon: String) in !isEmoji(icon) && !SpaceSymbols.all.contains { $0.symbol == icon } }
+        let old = { (icon: String) in icon != TerminalSpace.icon && !isEmoji(icon) && !SpaceSymbols.all.contains { $0.symbol == icon } }
         if saved.contains(where: { old($0.icon) }) {
             for at in saved.indices where old(saved[at].icon) {
                 saved[at].icon = symbols[saved[at].icon] ?? "📁"
             }
             write(saved)
         }
-        if !saved.isEmpty { return saved }
-        return [Space(id: Space.firstID, name: "Personal", icon: "🏠", ownSignIns: false)]
+        if saved.isEmpty { saved = [Space(id: Space.firstID, name: "Personal", icon: "🏠", ownSignIns: false)] }
+        // Terminal is always there (TerminalSpace.swift).
+        if TerminalSpace.on, !saved.contains(where: \.isTerminal) { saved.append(.terminal) }
+        return saved
     }
 
     /// Spaces on when nothing says either way: the settings gone while the
@@ -630,7 +635,7 @@ extension Browser {
     /// (feedback #1657).
     var turnsSpaces: Bool {
         spacesShown || (windowPurpose == .normal
-                        && (spaceID == Space.mailID || turnOrder.contains { $0.id == Space.mailID }))
+                        && (spaceID == Space.mailID || turnOrder.contains { $0.id == Space.mailID || $0.isTerminal }))
     }
 
     var space: Space { spaceID == Space.mailID ? .mail : spaces.first { $0.id == spaceID } ?? spaces[0] }
@@ -640,7 +645,9 @@ extension Browser {
     var homeSpaceID: UUID { spaces.first(where: \.isFirst)?.id ?? spaces[0].id }
 
     func canDeleteSpace(_ id: UUID) -> Bool {
-        spaces.count > 1 && spaces.contains { $0.id == id }
+        guard id != Space.terminalID, let space = spaces.first(where: { $0.id == id }) else { return false }
+        // Terminal and its workspaces are no spaces of yours to count.
+        return space.workspace == true || spaces.filter { !$0.isTerminal && $0.workspace != true }.count > 1
     }
 
     /// The spaces in the order the foot, two fingers, ⌃1 to ⌃9 and a
@@ -654,9 +661,15 @@ extension Browser {
         // A private window has no spaces to go to, as Arc's has none: never
         // yours listed there, nor Mail (register 1015).
         guard windowPurpose == .normal else { return [space] }
-        guard MailCenter.shared.connected, prefs.usesMail else { return spaces }
-        var order = prefs.usesSpaces ? spaces : [spaces.first { $0.id == Space.firstID } ?? spaces[0]]
-        order.insert(.mail, at: min(MailSpaceLook.place, order.count))
+        // Terminal stands last, for all of its pages: its workspaces are
+        // no spaces of the row (pageOrder has them).
+        let terminal = spaces.first { TerminalSpace.on && $0.isTerminal }
+        let mine = spaces.filter { !$0.isTerminal && $0.workspace != true }
+        let mail = MailCenter.shared.connected && prefs.usesMail
+        guard mail || terminal != nil else { return mine }
+        var order = prefs.usesSpaces ? mine : [mine.first { $0.id == Space.firstID } ?? mine[0]]
+        if mail { order.insert(.mail, at: min(MailSpaceLook.place, order.count)) }
+        if let terminal { order.append(terminal) }
         return order
     }
 
@@ -666,7 +679,7 @@ extension Browser {
     /// Mail, nor into it (feedback #158).
     var swipesSpaces: Bool {
         let order = turnOrder
-        return order.count > 1 && (prefs.usesSpaces || order.contains { $0.id == Space.mailID })
+        return order.count > 1 && (prefs.usesSpaces || order.contains { $0.id == Space.mailID || $0.isTerminal })
     }
 
     /// Every tab of the spaces not on screen, for the sleep timer.
@@ -755,10 +768,16 @@ extension Browser {
         guard windowPurpose == .normal else { return }
         // Mail's space is gone in and out of with spaces off too (MailSpace).
         let mail = id == Space.mailID || spaceID == Space.mailID
+        // Terminal and its workspaces too (TerminalSpace.swift).
+        let terminal = TerminalSpace.on && (inTerminal(id) || inTerminal(spaceID))
         // A Blank Window stays in the space it signs in as, unless that
         // space is gone (Arc's Spaces menu is off there).
         guard !blank || !spaces.contains(where: { $0.id == spaceID }) else { return }
-        guard prefs.usesSpaces || mail, id != spaceID, mail || spaces.contains(where: { $0.id == id }) else { return }
+        guard prefs.usesSpaces || mail || terminal, id != spaceID, mail || spaces.contains(where: { $0.id == id }) else { return }
+        // By a key or a click, out of a workspace to a space of yours:
+        // straight there, not past the workspaces before it. Fingers say
+        // which themselves (SpaceSwipe).
+        if !SpacePager.shared.letsGo { skipsWorkspaces = inTerminal && !inTerminal(id) }
         ColumnSpaceCarry.of(self)?.willPage()
         defer { ColumnSpaceCarry.of(self)?.switched() }
         if !washed { SpacePull.shared.interrupt(in: self) }
@@ -772,7 +791,7 @@ extension Browser {
         let stripBefore = strip?.prepare()
         let spaceBefore = space
         let turnStart = SpaceShown.shared.handoff
-        let order = turnOrder.map(\.id)
+        let order = pageOrder.map(\.id)
         let forward = (order.firstIndex(of: id) ?? 0) > (order.firstIndex(of: spaceID) ?? 0)
         // The page in front there on screen now, from its last frame,
         // before anything of the switch is written for SwiftUI (PageStills).
@@ -991,7 +1010,7 @@ extension Browser {
     /// among them (turnOrder).
     func stepSpace(_ by: Int) {
         let order = turnOrder
-        guard turnsSpaces, let here = order.firstIndex(where: { $0.id == spaceID }),
+        guard turnsSpaces, let here = order.firstIndex(where: { $0.id == turnPlace }),
               let there = StripTurn.step(from: here, count: order.count, by: by) else { return }
         switchSpace(to: order[there].id)
     }
@@ -1377,7 +1396,8 @@ extension Browser {
     func moveTabs(_ picked: [Tab], to target: UUID, say: Bool = true, step own: Bool = true, top: Bool = false) -> SpaceMove? {
         // Out of a Blank Window into the space, in a window of yours.
         if blank { moveOutOfBlank(picked, to: target, say: say); return nil }
-        guard prefs.usesSpaces, target != spaceID, let to = spaces.first(where: { $0.id == target }) else { return nil }
+        guard prefs.usesSpaces || (sendsTabs && sendPlaces.contains { $0.id == target }),
+              target != spaceID, let to = spaces.first(where: { $0.id == target }) else { return nil }
         settleNow()
         cancelTabEdit()
         var ids = Set(picked.map(\.id))
@@ -1996,6 +2016,17 @@ struct SpaceSwipe: NSViewRepresentable {
         /// A mouse's wheel sideways over the column (SpaceWheel).
         private var wheel = SpaceWheel()
 
+        /// The gesture began on the word Terminal: it goes along your
+        /// spaces, and from anywhere under the word along its workspaces
+        /// (TerminalSpace.swift). Said to the browser as the row is taken,
+        /// not before: a landing still under way would unsay it.
+        private var word = false
+
+        private func onWord(_ event: NSEvent) -> Bool {
+            guard column, let browser else { return false }
+            return MainActor.assumeIsolated { browser.onTerminalWord(event) }
+        }
+
         /// A wheel's move, with no gesture around it: a clicking wheel's
         /// notch, or a smooth mouse's phaseless points. Sideways over the
         /// column, the next space or back, as a key turns it; up or down,
@@ -2020,10 +2051,12 @@ struct SpaceSwipe: NSViewRepresentable {
                 guard let step = wheel.take(move) else { return nil }
                 SpaceSwipe.note("wheel dx=\(move.dx) dy=\(move.dy) precise=\(move.precise) shift=\(move.shift) step=\(step) t=\(String(format: "%.3f", move.time))")
                 guard step != 0 else { return 0 }
-                // One space, never round past the ends, as two fingers go.
-                let order = browser.turnOrder
+                // One space, never round past the ends, as two fingers go:
+                // on Terminal's word its spaces, under it its workspaces.
+                browser.skipsWorkspaces = onWord(event)
+                let order = browser.pageOrder
                 if let here = order.firstIndex(where: { $0.id == browser.spaceID }), order.indices.contains(here + step) {
-                    browser.switchSpace(to: order[here + step].id)
+                    SpacePager.shared.fingers { browser.switchSpace(to: order[here + step].id) }
                 }
                 return step
             }
@@ -2102,6 +2135,7 @@ struct SpaceSwipe: NSViewRepresentable {
                     // Begun on the island: that swipe swaps players, or
                     // scrubs what plays (BandView.claims).
                     && !MainActor.assumeIsolated { BandView.claims(event) }
+                word = owned && onWord(event)
                 sideways = nil
                 travel = 0
                 recent = []
@@ -2134,13 +2168,15 @@ struct SpaceSwipe: NSViewRepresentable {
                         let flick = flicked()
                         let travelled = travel
                         let way = travel < 0 ? 1 : -1
+                        let word = word
                         MainActor.assumeIsolated {
                             let far = abs(travelled) / SpacePull.reach
                             guard far >= SpacePull.enough || (flick && far >= SpacePull.flickEnough) else { return }
-                            let order = browser.turnOrder
+                            browser.skipsWorkspaces = word
+                            let order = browser.pageOrder
                             // One space, never round past the ends, as the row goes.
                             if let here = order.firstIndex(where: { $0.id == browser.spaceID }), order.indices.contains(here + way) {
-                                browser.switchSpace(to: order[here + way].id)
+                                SpacePager.shared.fingers { browser.switchSpace(to: order[here + way].id) }
                             }
                         }
                         return owed ? event : nil
@@ -2169,6 +2205,7 @@ struct SpaceSwipe: NSViewRepresentable {
             // Over the column its spaces slide as one row, under the
             // fingers, the window's color with them.
             if column, !paging, !unpaged, travel != 0 {
+                browser.skipsWorkspaces = word
                 paging = MainActor.assumeIsolated { SpacePager.shared.grab(browser, by: event) }
                 unpaged = !paging
                 MainActor.assumeIsolated { SpaceSwipe.note("grab \(paging) \(SpacePager.refusal(browser) ?? "")") }

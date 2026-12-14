@@ -11,7 +11,7 @@ final class ColumnCell: NSHostingView<AnyView> {
     /// which keeps the same SwiftUI views and lets their graph be updated
     /// rather than made again.
     enum Kind: Hashable {
-        case tab, pair, nest, task, more, line, newTab, gap, pin, pinGap, name, home, lineComing
+        case tab, pair, nest, task, more, line, newTab, gap, pin, pinGap, name, home, lineComing, terminalWord, workspaces, workspace
     }
 
     /// What the row is drawn from besides itself.
@@ -153,6 +153,9 @@ final class ColumnCell: NSHostingView<AnyView> {
         case .privateName: return .name
         case .home: return .home
         case .lineComing: return .lineComing
+        case .terminalWord: return .terminalWord
+        case .workspaces: return .workspaces
+        case .workspace: return .workspace
         }
     }
 
@@ -283,9 +286,9 @@ final class ColumnCell: NSHostingView<AnyView> {
         case .home(let pin):
             tab = ObjectIdentifier(pin)
             hitTab = pin
-        case .name(let shown):
+        case .name(let shown), .workspace(let shown):
             space = shown
-        case .privateName, .line, .gap, .lineComing, .pinGap:
+        case .privateName, .line, .gap, .lineComing, .pinGap, .terminalWord, .workspaces:
             break
         }
         let look = Look(id: item.id, tab: tab, other: other, live: live, picked: picked, editing: editing, refusals: refusals, joint: joint,
@@ -435,6 +438,12 @@ final class ColumnCell: NSHostingView<AnyView> {
                 SpaceName(space: space, browser: browser, aimed: hold.aimed)
             case .privateName:
                 PrivateName()
+            case .terminalWord:
+                TerminalWord(browser: browser)
+            case .workspaces:
+                WorkspacesHead(browser: browser)
+            case .workspace(let space):
+                WorkspaceRow(browser: browser, space: space)
             }
         }
         // Reuse the graph on scroll. Row-local interaction state is keyed by

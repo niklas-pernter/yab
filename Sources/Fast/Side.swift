@@ -391,7 +391,7 @@ struct SideBar: View {
                 if named {
                     Group {
                         if ColumnKit.on {
-                            Color.clear.frame(height: SideBar.row)
+                            Color.clear.frame(height: nameBlock - SideBar.gap)
                         } else if browser.windowPurpose == .privateOnly {
                             PrivateName()
                         } else {
@@ -2004,13 +2004,17 @@ struct SideBar: View {
     /// The space's name over the rows (SpaceName), and the gap under it;
     /// with no name, the room that keeps the rows from reading as the
     /// grid's next row (`unnamedGap`).
-    private var nameBlock: CGFloat { named ? SideBar.row + SideBar.gap : unnamedGap }
+    private var nameBlock: CGFloat {
+        let terminal = browser.terminalHead(browser.spaceID)
+        if terminal > 0 { return CGFloat(terminal) * ColumnLayout.step }
+        return named ? SideBar.row + SideBar.gap : unnamedGap
+    }
     /// Under the pins with no space's name, another margin: the rows 8
     /// points under the grid, as far as its rows are from each other, read
     /// as one more row of it.
     private var unnamedGap: CGFloat { SideBar.unnamedGap(pins: shownPins > 0, named: named || browser.inMail) }
     static func unnamedGap(pins: Bool, named: Bool) -> CGFloat { pins && !named ? margin : 0 }
-    private var named: Bool { (browser.namesSpaces || browser.windowPurpose == .privateOnly) && !browser.inMail }
+    private var named: Bool { (browser.namesSpaces || browser.windowPurpose == .privateOnly || browser.inTerminal) && !browser.inMail }
 
     /// How far down the rows rest in their scroll view, which reaches the
     /// window's top: under the lights, the address, the pins and the
@@ -2887,7 +2891,20 @@ struct PagedSpace: View, Equatable {
                     grid(pins, active: row.active)
                         .padding(.bottom, SideBar.margin + SideBar.unnamedGap(pins: true, named: browser.namesSpaces))
                 }
-                if let space, browser.namesSpaces {
+                if let space, browser.inTerminal(space.id) {
+                    VStack(alignment: .leading, spacing: SideBar.gap) {
+                        TerminalWord(browser: browser)
+                        if space.isTerminal {
+                            if !browser.workspaces.isEmpty { WorkspacesHead(browser: browser) }
+                            if !browser.workspacesShut {
+                                ForEach(browser.workspaces) { WorkspaceRow(browser: browser, space: $0).padding(.leading, Folders.indent) }
+                            }
+                        } else {
+                            SpaceName(space: space)
+                        }
+                    }
+                    .padding(.bottom, SideBar.gap)
+                } else if let space, browser.namesSpaces {
                     SpaceName(space: space).padding(.bottom, SideBar.gap)
                 }
                 VStack(alignment: .leading, spacing: SideBar.gap) {
@@ -3124,7 +3141,13 @@ struct SpaceName: View {
         // the name where a title starts and at its size.
         return HStack(spacing: SideBar.markGap) {
             ZStack {
-                SpaceMark(icon: space.icon, size: 11.5)
+                Group {
+                    if space.workspace == true, let browser {
+                        WorkspaceState(browser: browser, space: space, on: true)
+                    } else {
+                        SpaceMark(icon: space.icon, size: 11.5)
+                    }
+                }
                     .opacity(hovering && folds ? 0 : 1)
                 if hovering && folds {
                     // Down while its kept show, to the side once folded, on
@@ -3138,7 +3161,7 @@ struct SpaceName: View {
             Text(space.name).lineLimit(1)
         }
         .font(.system(size: titleSize, weight: .semibold))
-        .foregroundStyle(Palette.muted(on: tone))
+        .foregroundStyle(space.workspace == true && !TerminalSpace.unnamed(space.name) ? Palette.strong(on: tone) : Palette.muted(on: tone))
         .padding(.leading, SideBar.inner)
         .padding(.trailing, Self.dots.width + Self.dotsInset + CapsulePlan.gap) // design: the name stops short of the ••• that comes at the row's end
         .frame(maxWidth: .infinity, alignment: .leading)

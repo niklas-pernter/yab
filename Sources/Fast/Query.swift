@@ -217,6 +217,9 @@ enum Command: String, CaseIterable {
     case customizeSite, customizationOn, customizationOff
     /// Mail's space, and back to your tabs from it (MailSpace, ⇧⌘I).
     case mail
+    /// A shell in a tab (TerminalPage), and Terminal with its workspaces
+    /// in a window of its own (TerminalSpace.swift).
+    case newTerminal, terminalWindow
     /// The space's look, in a card over the window it paints (LookCard).
     case look
     /// A folder of yours among the kept tabs, empty, to put tabs in (Kept.swift).
@@ -280,6 +283,8 @@ enum Command: String, CaseIterable {
         case .newWindow: return "New Window"
         case .newTab: return "New Tab"
         case .mail: return "Open Mail"
+        case .newTerminal: return "New Terminal"
+        case .terminalWindow: return "Open Terminal in New Window"
         case .privateTab: return "New Private Window"
         case .blankWindow: return "Blank Window"
         case .reopen: return "Reopen Closed Tab"
@@ -408,6 +413,8 @@ enum Command: String, CaseIterable {
     /// any of these names it as surely as its title does.
     private var phrases: [String] {
         switch self {
+        case .newTerminal: return ["terminal", "open terminal", "shell", "new shell"]
+        case .terminalWindow: return ["terminal window", "pop out terminal", "terminal in new window"]
         case .customizeSite: return ["customize", "customize site", "customize…", "site appearance", "edit site look", "boost editor"]
         case .customizationOn: return ["enable customization", "turn on customization", "customization", "site customization"]
         case .customizationOff: return ["disable customization", "turn off customization", "customization", "site customization"]
@@ -463,6 +470,8 @@ enum Command: String, CaseIterable {
         case .bookmarks: return "favorites"
         case .passwords: return "keychain"
         case .mail: return "inbox gmail email open mail"
+        case .newTerminal: return "shell console command line zsh bash"
+        case .terminalWindow: return "pop out terminal workspaces second screen"
         case .autofill: return "autofill wallet"
         case .bringCards: return "import cards import addresses"
         case .settings: return "preferences prefs"
@@ -601,6 +610,8 @@ enum Command: String, CaseIterable {
         case .newWindow: return "yab.window.plus"
         case .newTab: return "yab.tab.plus"
         case .mail: return "yab.mail"
+        case .newTerminal: return TerminalSpace.icon
+        case .terminalWindow: return "macwindow.badge.plus"
         case .privateTab: return "incognito"
         case .blankWindow: return "yab.window"
         case .reopen: return "yab.tab.undo"
@@ -766,7 +777,7 @@ enum Command: String, CaseIterable {
     /// and Return should never print it, or close it, or copy from it.
     var opens: Bool {
         switch self {
-        case .customizeSite, .boostStore, .newBoost, .arcBoosts, .newWindow, .newTab, .privateTab, .blankWindow, .reopen, .history, .downloads, .bookmarks, .passwords, .autofill, .bringCards, .settings, .manual, .feedback, .invite, .wrapped, .splitView, .mail, .jsonSetting:
+        case .customizeSite, .boostStore, .newBoost, .arcBoosts, .newWindow, .newTab, .privateTab, .blankWindow, .reopen, .history, .downloads, .bookmarks, .passwords, .autofill, .bringCards, .settings, .manual, .feedback, .invite, .wrapped, .splitView, .mail, .jsonSetting, .newTerminal, .terminalWindow:
             return true
         // Only its picking starts: nothing is taken until a click, and esc
         // leaves it.
@@ -814,6 +825,8 @@ enum Command: String, CaseIterable {
         case .hidden: return page && !browser.hereVeils.isEmpty
         case .darkPage: return browser.darkPageReady() != nil
         case .mail: return browser.prefs.usesMail && (MailCenter.shared.connected || browser.inMail)
+        case .newTerminal: return browser.fieldGuest == nil && browser.windowPurpose == .normal
+        case .terminalWindow: return TerminalSpace.on && browser.fieldGuest == nil && browser.windowPurpose == .normal && !browser.blank
         case .pinTab:
             if let pair = browser.pair(of: browser.activeID) { return browser.canPinPair(pair) }
             return page && browser.active?.pin == nil
@@ -892,6 +905,8 @@ enum Command: String, CaseIterable {
         case .newTab:
             if browser.tabs.isEmpty { browser.pressNewTab() } else { browser.newTab() }
         case .mail: browser.toggleMail()
+        case .newTerminal: browser.arrive(TerminalPage.url)
+        case .terminalWindow: browser.popOutTerminal()
         case .privateTab: browser.newPrivateWindow()
         case .blankWindow: browser.newBlankWindow()
         case .reopen: browser.reopen()
@@ -1033,7 +1048,7 @@ enum Command: String, CaseIterable {
 
     @MainActor func matchesExactly(_ text: String, in browser: Browser) -> Bool {
         guard expanded(in: browser) || [.customizeSite, .customizationOn, .customizationOff, .importYabPasswords,
-                                        .aiOff, .aiOn, .aiWhenAsked, .hideAIRows, .showAIRows].contains(self) else { return false }
+                                        .aiOff, .aiOn, .aiWhenAsked, .hideAIRows, .showAIRows, .newTerminal, .terminalWindow].contains(self) else { return false }
         if matchesExactly(text) { return true }
         switch self {
         case .sleepTabs, .keepTab, .releaseTab, .muteTab, .unmuteTab, .moveToFolder, .moveToSpace,

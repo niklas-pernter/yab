@@ -16,9 +16,10 @@ struct PageContent: View {
              following: browser.followingSize || preview.moving, tracking: browser.trackingSize,
              protectsViewportGrowth: browser.devMoving,
              sidebarPin: browser.sidebarPins,
-             paned: (browser.inMail && MailPage.isMail(tab.address)))
+             paned: (browser.inMail && MailPage.isMail(tab.address)) || TerminalPage.isTerminal(tab.address))
             .overlay { SelectionLayer(commands: browser.selectionCommands, tab: tab) }
             .overlay { PageMail(browser: browser, tab: tab, corner: corner, flatTop: showBar) }
+            .overlay { PageTerminal(tab: tab, corner: corner, flatTop: showBar) }
             .overlay(alignment: .topLeading) { PageSuggestions(browser: browser, tab: tab) }
             .overlay { PagePointer(tab: tab) }
             .overlay(alignment: .top) {
@@ -58,6 +59,20 @@ private struct PageMail: View {
             // When mail's pane is first asked for in a switch (evals/mail/enter_trace.py).
             let _ = SwitchMeter.mark("mail pane")
             MailPane()
+                .clipShape(PageCut(corner: corner, flatTop: flatTop))
+        }
+    }
+}
+
+/// The terminal over its page (TerminalPage), cut as mail's pane is.
+private struct PageTerminal: View {
+    @ObservedObject var tab: Tab
+    let corner: CGFloat
+    let flatTop: Bool
+
+    var body: some View {
+        if TerminalPage.isTerminal(tab.address) {
+            TerminalPane(tab: tab)
                 .clipShape(PageCut(corner: corner, flatTop: flatTop))
         }
     }

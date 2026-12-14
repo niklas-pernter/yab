@@ -1573,6 +1573,8 @@ enum AddressWords {
         let ink = Palette.ink
         let muted = Palette.muted(on: tone)
         guard let url = tab.address else { return Text("") }
+        // A terminal: the folder its shell is in.
+        if let terminal = tab.terminal { return Text(terminal.place).foregroundStyle(ink) }
         let scheme = url.scheme?.lowercased() ?? ""
         guard scheme == "http" || scheme == "https", let raw = url.host(), !raw.isEmpty else {
             // The app's own pages, a file, an extension's page: by name.

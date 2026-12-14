@@ -15,7 +15,8 @@ extension Browser {
     @discardableResult
     func landTabs(_ picked: [Tab], from home: UUID, to target: UUID, at landing: SpaceLanding,
                   folder: Nest? = nil, showing: Bool = true) -> [Tab] {
-        guard prefs.usesSpaces, home != target, spaces.contains(where: { $0.id == home }),
+        guard prefs.usesSpaces || (sendsTabs && [home, target].allSatisfy { id in sendPlaces.contains { $0.id == id } }),
+              home != target, spaces.contains(where: { $0.id == home }),
               spaces.contains(where: { $0.id == target }) else { return [] }
         // These synchronous switches are bookkeeping within this commit.
         // Only the final row is presented; the pager has already brought it.

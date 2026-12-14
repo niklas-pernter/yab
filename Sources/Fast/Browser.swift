@@ -120,6 +120,15 @@ final class Browser: NSObject, ObservableObject, Relaying {
             }
         }
     }
+    /// In one of Terminal's workspaces, the change of space under way goes
+    /// along your spaces, the workspace standing in Terminal's place, not
+    /// along the workspaces (pageOrder, TerminalSpace.swift).
+    @ObservationIgnored var skipsWorkspaces = false
+    /// Terminal's workspaces folded away under their folder's row, on its
+    /// own page (WorkspacesHead).
+    var workspacesShut = Store.settings.bool(forKey: "terminal.workspaces.shut") {
+        didSet { Store.settings.set(workspacesShut, forKey: "terminal.workspaces.shut") }
+    }
     /// Observed, unlike the plain values beside it: the capsule draws
     /// whether a tab of another space is playing from it (SpaceFoot).
     var parked: [UUID: Parked] = [:] {
@@ -3972,8 +3981,12 @@ final class Browser: NSObject, ObservableObject, Relaying {
     func pressNewTab() {
         let press = { [weak self] in
             guard let self else { return }
+            // Not on an empty page of Terminal's over the page you came
+            // from: the field going there takes you back to that space
+            // (`backOut`), and ⌘T asked for a tab here.
             if self.tabs.isEmpty, self.fieldGuest == nil, self.fieldShowing,
-               self.query.place == nil, self.query.returnPlace == nil, !self.query.answering {
+               self.query.place == nil, self.query.returnPlace == nil, !self.query.answering,
+               !(self.under != nil && self.inTerminal(self.spaceID)) {
                 if NSApp.currentEvent?.type == .keyDown, NSApp.currentEvent?.isARepeat == true { return }
                 self.dismiss()
                 return

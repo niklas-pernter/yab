@@ -55,6 +55,8 @@ final class DiaryScheme: NSObject, WKURLSchemeHandler {
         switch url.host() {
         case MailPage.host:
             body = MainActor.assumeIsolated { MailPage.page }
+        case TerminalPage.host:
+            body = TerminalPage.page
         case KnowPage.host:
             body = MainActor.assumeIsolated { KnowPage.page(for: url) }
         case "font" where path == ["caveat.ttf"]:

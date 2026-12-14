@@ -248,7 +248,7 @@ struct SpaceRow: View {
                 ThreadScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 0) {
                         ForEach(Array(order.enumerated()), id: \.element.id) { index, space in
-                            SpaceSlot(browser: browser, space: space, index: index, on: space.id == browser.spaceID, plan: plan)
+                            SpaceSlot(browser: browser, space: space, index: index, on: space.id == browser.turnPlace, plan: plan)
                                 .id(space.id)
                                 .offset(x: shift(index, order, plan))
                                 .zIndex(lifted == space.id ? 1 : 0)
@@ -260,11 +260,11 @@ struct SpaceRow: View {
                     .frame(minWidth: room.size.width, minHeight: Door.side)
                 }
                 .scrollDisabled(!plan.scrolls)
-                .onAppear { if plan.scrolls { reader.scrollTo(browser.spaceID, anchor: .center) } }
+                .onAppear { if plan.scrolls { reader.scrollTo(browser.turnPlace, anchor: .center) } }
                 // Only while it scrolls: asked, the scroll view lays the
                 // window out there and then, in every switch's pass.
-                .onChange(of: browser.spaceID) { _, id in if plan.scrolls { reader.scrollTo(id, anchor: .center) } }
-                .onChange(of: plan.scrolls) { _, scrolls in if scrolls { reader.scrollTo(browser.spaceID, anchor: .center) } }
+                .onChange(of: browser.turnPlace) { _, id in if plan.scrolls { reader.scrollTo(id, anchor: .center) } }
+                .onChange(of: plan.scrolls) { _, scrolls in if scrolls { reader.scrollTo(browser.turnPlace, anchor: .center) } }
             }
         }
         .frame(height: Door.side)
@@ -274,7 +274,7 @@ struct SpaceRow: View {
     private func landing(_ from: Int, _ order: [Space], _ plan: SpaceRowPlan) -> Int {
         var edge: CGFloat = 0
         let centers = order.map { space in
-            let width = plan.width(on: space.id == browser.spaceID)
+            let width = plan.width(on: space.id == browser.turnPlace)
             defer { edge += width }
             return edge + width / 2
         }
@@ -287,7 +287,7 @@ struct SpaceRow: View {
         guard let lifted, let from = order.firstIndex(where: { $0.id == lifted }) else { return 0 }
         if index == from { return lift }
         let to = landing(from, order, plan)
-        let width = plan.width(on: order[from].id == browser.spaceID)
+        let width = plan.width(on: order[from].id == browser.turnPlace)
         if from < to, index > from, index <= to { return -width }
         if from > to, index < from, index >= to { return width }
         return 0
@@ -376,6 +376,12 @@ struct SpaceSlot: View {
                 }
             }
             .frame(width: plan.width(on: on), height: Door.side)
+            // How many of Terminal's pages have an agent asking for you.
+            .overlay(alignment: .topTrailing) {
+                if space.isTerminal, let corner = Corner.count(browser.terminalAsks) {
+                    CornerPlate(corner: corner).offset(x: -2, y: 4)
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -600,6 +606,9 @@ enum FootPlusMenu {
         if browser.spacesShown {
             line("New Space…", "square.2.layers.3d") { SpaceTray.open(browser) }
         }
+        if browser.inTerminal {
+            line("New Workspace", TerminalSpace.icon) { browser.addWorkspace() }
+        }
         line("New Folder", "yab.folder.plus") {
             browser.folderBook.unfoldSpace()
             browser.newEmptyFolder()
@@ -614,6 +623,9 @@ enum FootPlusMenu {
             browser.splitView()
         }
         line("New Tab", "yab.tab.plus", keys: .newTab) { browser.newTab() }
+        if browser.windowPurpose == .normal {
+            line("New Terminal", TerminalSpace.icon) { browser.arrive(TerminalPage.url) }
+        }
         return menu
     }
 }

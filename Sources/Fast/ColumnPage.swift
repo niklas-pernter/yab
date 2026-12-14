@@ -26,6 +26,9 @@ final class ColumnPage: NSView {
     /// the pins keep standing over the scrolling list.
     private let nameView = HeadView()
     private var nameBehindRows = false
+    /// Terminal's word, in a view of its own to stand still while its
+    /// workspaces slide under it (headWord).
+    private let wordView = HeadView()
     /// What is carried over the rows and pins: a tab between the two lists,
     /// a stack of picked rows (SideBar's `carried`, `herded`).
     private let overlay = ColumnOverlay()
@@ -94,6 +97,8 @@ final class ColumnPage: NSView {
         head.wantsLayer = true
         pinsView.wantsLayer = true
         head.addSubview(pinsView)
+        wordView.wantsLayer = true
+        head.addSubview(wordView)
         addSubview(head)
         overlay.wantsLayer = true
         addSubview(overlay)
@@ -621,6 +626,7 @@ final class ColumnPage: NSView {
                 let parent: NSView
                 switch item.kind {
                 case .name, .privateName: parent = nameView
+                case .terminalWord: parent = wordView
                 default: parent = item.isPin || item.kind.isHome ? pinsView : head
                 }
                 let cell = dequeue(ColumnCell.kind(of: item), in: parent)
@@ -809,6 +815,7 @@ final class ColumnPage: NSView {
         if head.frame != bounds { head.frame = bounds }
         if nameView.frame != bounds { nameView.frame = bounds }
         if pinsView.frame != head.bounds { pinsView.frame = head.bounds }
+        if wordView.frame != head.bounds { wordView.frame = head.bounds }
         if overlay.frame != bounds { overlay.frame = bounds }
     }
 
@@ -890,6 +897,8 @@ final class ColumnPage: NSView {
     var nameBlock: CGFloat {
         guard let browser else { return 0 }
         let named = (browser.namesSpaces || browser.windowPurpose == .privateOnly) && !browser.inMail
+        let terminal = browser.terminalHead(space)
+        if terminal > 0 { return CGFloat(terminal) * ColumnLayout.step }
         return named ? SideBar.row + SideBar.gap : SideBar.unnamedGap(pins: browser.pinnedCount > 0, named: named || browser.inMail)
     }
 
@@ -1197,8 +1206,17 @@ final class ColumnPage: NSView {
     /// the row of spaces moves the page under them. `from`: where the row
     /// was, to land the pins against it on the same spring.
     func headPins(hidden: Bool, offset: CGFloat, from: CGFloat?, velocity: CGFloat) {
-        guard let layer = pinsView.layer else { return }
-        if pinsView.isHidden != hidden { pinsView.isHidden = hidden }
+        carry(pinsView, hidden: hidden, offset: offset, from: from, velocity: velocity)
+    }
+
+    /// Terminal's word, the same way.
+    func headWord(hidden: Bool, offset: CGFloat, from: CGFloat?, velocity: CGFloat) {
+        carry(wordView, hidden: hidden, offset: offset, from: from, velocity: velocity)
+    }
+
+    private func carry(_ view: NSView, hidden: Bool, offset: CGFloat, from: CGFloat?, velocity: CGFloat) {
+        guard let layer = view.layer else { return }
+        if view.isHidden != hidden { view.isHidden = hidden }
         layer.transform = CATransform3DMakeTranslation(offset, 0, 0)
         if let from, abs(from - offset) > 0.25 {
             let delta = from - offset
@@ -1208,6 +1226,20 @@ final class ColumnPage: NSView {
         }
         if offset == 0, from == nil {
             for key in layer.animationKeys() ?? [] where key.hasPrefix("pager.") { layer.removeAnimation(forKey: key) }
+        }
+    }
+
+    /// A workspace just made, sliding in: its name and its rows come a
+    /// little after their page, one after the other.
+    func trail() {
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        for (index, view) in [nameView, box].enumerated() {
+            guard let layer = view.layer else { continue }
+            let spring = SpacePaging.animation(keyPath: "transform.translation.x", from: 28, to: 0)
+            spring.isAdditive = true
+            spring.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) + 0.05 * Double(index + 1)
+            spring.fillMode = .backwards
+            layer.add(spring, forKey: "column.trail")
         }
     }
 

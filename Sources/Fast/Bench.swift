@@ -2382,6 +2382,21 @@ final class Bench {
             if let name = request["delete"] as? String, let space = browser.spaces.first(where: { $0.name.lowercased() == name.lowercased() }) {
                 browser.deleteSpace(space.id)
             }
+            // One of Terminal's workspaces, made as its plus makes it (TerminalSpace.swift).
+            if request["workspace"] as? Bool == true { browser.addWorkspace() }
+            // Terminal in a window of its own, as its menu's line does it;
+            // and that window closed, as its red button closes it.
+            if request["popout"] as? Bool == true { browser.popOutTerminal() }
+            if request["fold"] as? Bool == true { browser.workspacesShut.toggle() }
+            if request["popin"] as? Bool == true, let other = BrowserWindows.shared.normalBrowsers.first(where: { $0.windowID != nil }) {
+                BrowserWindows.shared.window(for: other)?.performClose(nil)
+            }
+            // Two fingers over the column's rows, or at "y" down from the
+            // window's top, with no frames timed: runs with the display asleep.
+            if let by = request["swipe"] as? Double {
+                Bench.swipe(by: by, over: request["over"] as? Double ?? 0.3, hold: request["hold"] as? Double ?? 0, rows: true,
+                            at: (request["y"] as? Double).flatMap { Spin.columnPoint(y: $0, x: nil) })
+            }
             // A row dragged in Settings › Spaces: that space to that place.
             if let name = request["move"] as? String, let place = request["place"] as? Int,
                let space = browser.spaces.first(where: { $0.name.lowercased() == name.lowercased() }) {
@@ -2389,6 +2404,13 @@ final class Bench {
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                 answer(["current": browser.space.name, "tabs": browser.tabs.map(Bench.short), "spaces": browser.spaces.map(\.name),
+                        "turn": browser.turnOrder.map(\.name), "pages": browser.pageOrder.map(\.name), "asks": browser.terminalAsks,
+                        // Each window: the page it is on, and how many terminals each of Terminal's pages has there.
+                        "windows": BrowserWindows.shared.normalBrowsers.map { each in
+                            "\(BrowserWindows.shared.window(for: each)?.windowNumber ?? 0) " + each.space.name + " | " + ([Space.terminalID] + each.workspaces.map(\.id)).map { id in
+                                "\(each.spaces.first { $0.id == id }?.name ?? "?"): \(each.terminalTabs(in: id).filter { TerminalPage.isTerminal($0.pending ?? $0.address) }.count)"
+                            }.joined(separator: ", ")
+                        },
                         "parked": Dictionary(browser.parked.map { key, row in (key == Space.pinsID ? "shared pins" : browser.spaces.first { $0.id == key }?.name ?? key.uuidString, row.tabs.count) },
                                              uniquingKeysWith: +),
                         // Each parked space's addresses, and the corner's words (evals/link-routes-pages).
@@ -2445,6 +2467,25 @@ final class Bench {
                     _ = window
                     if !hold { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { _ = SpaceDrop.shared.finish(browser) } }
                 }
+            // The tab in front carried onto a door on screen ("value": the
+            // name of a space in the foot's row, or of a workspace's row)
+            // and let go, as the column's drag hands it to SpaceDrop.
+            case "carrytab":
+                guard let tab = browser.active,
+                      let space = browser.spaces.first(where: { $0.name.lowercased() == value.lowercased() }),
+                      let at = SpaceAnchors.slotPoint(space.id)
+                else { answer(["error": "carrytab needs a tab in front and that door on screen"]); return }
+                // "land": as the column's own hand lets go on the door (ColumnSpaceCarry.finish).
+                if request["land"] as? Bool == true {
+                    let arrived = browser.landTabs([tab], from: browser.spaceID, to: space.id, at: .todayTop)
+                    answer(["landed": arrived.count])
+                    return
+                }
+                let held = SpaceDrop.shared.track([tab], browser: browser, at: at)
+                let lit = SpaceDrop.shared.slot?.uuidString ?? ""
+                _ = SpaceDrop.shared.finish(browser)
+                answer(["held": held, "slot": lit])
+                return
             // A folder of yours ("folder": its name) carried whole onto a
             // space ("value": its name) in the foot's row and let go, as the
             // column's drag hands it to SpaceDrop; "hold": stop over it.
@@ -6248,8 +6289,10 @@ final class Bench {
             case "space-swipe":
                 SpaceTurn.still = request["still"] as? Bool ?? false
                 Bench.trackPager(for: seconds)
+                // "y": points down from the window's top, over the column.
                 Bench.swipe(by: request["by"] as? Double ?? -160, over: request["over"] as? Double ?? 0.35, hold: request["hold"] as? Double ?? 0,
-                            rows: request["rows"] as? Bool ?? false, pane: request["pane"] as? Bool ?? false)
+                            rows: request["rows"] as? Bool ?? false, pane: request["pane"] as? Bool ?? false,
+                            at: (request["y"] as? Double).flatMap { Spin.columnPoint(y: $0, x: nil) })
             // The spaces' tray: "tray" with "act" spaces (open or away),
             // leave, new, forward, pick (and "value", a space's name), or
             // a step's name to go to.

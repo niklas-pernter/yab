@@ -205,4 +205,71 @@ struct KeptOnlySpaceTests {
         browser.switchSpace(to: empty)
         #expect(browser.active == nil && browser.underTab === page)
     }
+
+    /// ⌘T on an empty page of Terminal's asks for a tab there, each time:
+    /// its field going took you back to the space you came from.
+    @Test func newTabOnAnEmptyTerminalPageStaysThere() {
+        let world = World()
+        defer { world.close() }
+        let browser = world.browser
+        let page = world.page("https://example.test/personal")
+        browser.lay([page])
+        browser.select(page)
+        browser.switchSpace(to: Space.terminalID)
+        #expect(browser.spaceID == Space.terminalID && browser.active == nil && browser.underTab === page)
+        browser.pressNewTab()
+        #expect(browser.spaceID == Space.terminalID && browser.fieldShowing)
+        browser.pressNewTab()
+        #expect(browser.spaceID == Space.terminalID && browser.fieldShowing)
+    }
+
+    /// With spaces off a tab still goes between your space, Terminal and
+    /// its workspaces, and nowhere else: not to a space kept out of sight.
+    @Test func withSpacesOffATabGoesToTerminalAndItsWorkspaces() throws {
+        let world = World()
+        defer { world.close() }
+        let browser = world.browser
+        let hidden = world.space("Hidden")
+        let page = world.page("https://example.test/personal")
+        browser.lay([page])
+        browser.select(page)
+        browser.prefs.usesSpaces = false
+        defer { browser.prefs.usesSpaces = true }
+        // A workspace another run left in the store is none of this test's.
+        browser.spaces.removeAll { $0.workspace == true }
+        let workspace = try #require(browser.addWorkspace(show: false))
+        #expect(browser.sendPlaces.map(\.id) == [world.home, Space.terminalID, workspace])
+        #expect(browser.moveTabs([page], to: hidden, say: false) == nil)
+        #expect(browser.moveTabs([page], to: Space.terminalID, say: false) != nil)
+        #expect(!browser.tabs.contains { $0 === page })
+        browser.switchSpace(to: Space.terminalID)
+        #expect(browser.tabs.contains { $0 === page })
+        #expect(browser.moveTabs([page], to: workspace, say: false) != nil)
+        browser.switchSpace(to: workspace)
+        #expect(browser.tabs.contains { $0 === page })
+        #expect(browser.moveTabs([page], to: world.home, say: false) != nil)
+    }
+
+    @Test func aWorkspaceDraggedTakesAnotherPlaceAmongThem() throws {
+        let world = World()
+        defer { world.close() }
+        let browser = world.browser
+        browser.spaces.removeAll { $0.workspace == true }
+        let a = try #require(browser.addWorkspace(show: false))
+        let b = try #require(browser.addWorkspace(show: false))
+        let c = try #require(browser.addWorkspace(show: false))
+        let rest = browser.spaces.filter { $0.workspace != true }.map(\.id)
+        browser.moveWorkspace(c, to: 0)
+        #expect(browser.workspaces.map(\.id) == [c, a, b])
+        #expect(browser.pageOrder.suffix(3).map(\.id) == [c, a, b])
+        browser.moveWorkspace(c, to: 2)
+        #expect(browser.workspaces.map(\.id) == [a, b, c])
+        browser.moveWorkspace(a, to: 1)
+        #expect(browser.workspaces.map(\.id) == [b, a, c])
+        // Out of range, or no workspace: nothing moves, your spaces never.
+        browser.moveWorkspace(a, to: 3)
+        browser.moveWorkspace(world.home, to: 0)
+        #expect(browser.workspaces.map(\.id) == [b, a, c])
+        #expect(browser.spaces.filter { $0.workspace != true }.map(\.id) == rest)
+    }
 }

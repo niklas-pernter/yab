@@ -115,13 +115,15 @@ enum AgentRow {
         guard on, !browser.inMail else { return nil }
         if let active = browser.active, holds(active) { return .front(active) }
         let held = browser.tabs.filter(holds)
-        let asking = held.filter { $0.handoff != nil }
+        // An agent in a terminal counts too, in whichever space its tab is.
+        let terminals = TerminalSession.tabs(from: browser)
+        let asking = held.filter { $0.handoff != nil } + terminals.filter { $0.terminal?.pose == .hand }
         if asking.count == 1, let tab = asking.first { return .asks(tab) }
         if let first = asking.first { return .many(asking.count, first) }
-        let busy = workers(in: browser).filter(\.busy)
+        let busy = workers(in: browser).filter(\.busy).map(\.name) + terminals.filter { $0.terminal?.pose == .think }.map(\.label)
         switch busy.count {
         case 0: return nil
-        case 1: return .working(busy[0].name)
+        case 1: return .working(busy[0])
         default: return .working("\(busy.count) agents")
         }
     }
@@ -236,6 +238,7 @@ struct AgentRowView: View {
     private func tip(_ shown: AgentRow.Shown) -> String {
         switch shown {
         case .asks(let tab), .front(let tab):
+            if let terminal = tab.terminal { return terminal.status?.message ?? tab.label }
             let name = agents.session(agents.root(of: tab.agent)).map { $0.title ?? $0.name } ?? ""
             if let ask = tab.handoff { return name.isEmpty ? ask : "\(name) needs you · \(ask)" }
             return name
@@ -424,12 +427,14 @@ struct AgentRowPanel: View {
     }
 
     @ViewBuilder private func more(_ line: AgentRow.Line) -> some View {
-        let id = line.session.id
-        if agents.hasChat(id) {
-            Button("Show Chat", mark: FieldAnswer.mark(line.session.cli)) { open = false; browser.showChat(id) }
-        }
-        if line.session.state.live, line.session.agent != .external {
-            Button(Folders.stopping(line.session), mark: "stop") { _ = agents.stop(id) }
+        if let session = line.session {
+            let id = session.id
+            if agents.hasChat(id) {
+                Button("Show Chat", mark: FieldAnswer.mark(session.cli)) { open = false; browser.showChat(id) }
+            }
+            if session.state.live, session.agent != .external {
+                Button(Folders.stopping(session), mark: "stop") { _ = agents.stop(id) }
+            }
         }
         if !line.tabs.isEmpty {
             Button(closeLabel(line), mark: "yab.tabs.x") { close(line) }
@@ -507,7 +512,8 @@ extension AgentRow {
             }
         }
         let part: Part
-        let session: Agents.Session
+        /// Nil for an agent in a terminal, which is no session of Yab's.
+        let session: Agents.Session?
         /// The tab it opens; nil for a routine's run that has opened none.
         let tab: Tab?
         /// Every tab it stands for, for Close.
@@ -519,14 +525,14 @@ extension AgentRow {
         var count: Int { max(1, tabs.count) }
 
         @MainActor
-        init(part: Part, session: Agents.Session, tab: Tab?, tabs: [Tab], words: String) {
+        init(part: Part, session: Agents.Session?, tab: Tab?, tabs: [Tab], words: String) {
             self.part = part
             self.session = session
             self.tab = tab
             self.tabs = tabs
             self.words = words
-            title = tab?.label ?? (session.title ?? session.name)
-            id = tab.map { $0.id.uuidString } ?? session.id
+            title = tab?.label ?? session?.title ?? session?.name ?? ""
+            id = tab.map { $0.id.uuidString } ?? session?.id ?? ""
         }
     }
 
@@ -567,14 +573,26 @@ extension AgentRow {
                 }
             }
         }
+        // Agents in terminals, in every space. No tabs to close from here:
+        // a cross on the line would end the agent with its shell.
+        for tab in TerminalSession.tabs(from: browser) where found(tab) {
+            guard let terminal = tab.terminal, let pose = terminal.pose else { continue }
+            let said = terminal.status?.message
+            switch pose {
+            case .hand: asks.append(Line(part: .asks, session: nil, tab: tab, tabs: [], words: said ?? "Needs you"))
+            case .think: working.append(Line(part: .working, session: nil, tab: tab, tabs: [], words: said ?? "Working"))
+            default: earlier.append(Line(part: .earlier, session: nil, tab: tab, tabs: [], words: pose == .stuck ? "Couldn\u{2019}t finish" : "Done"))
+            }
+        }
         earlier.sort { ($0.tab?.touched ?? .distantPast) > ($1.tab?.touched ?? .distantPast) }
         return asks + working + earlier
     }
 
     /// Picked: its tab in front, or a tab-less run's chat.
     static func open(_ line: Line, in browser: Browser) {
-        if let tab = line.tab { browser.select(tab) }
-        else if Agents.shared.hasChat(line.session.id) { browser.showChat(line.session.id) }
+        if let tab = line.tab {
+            if tab.terminal != nil { TerminalSession.show(tab, from: browser) } else { browser.select(tab) }
+        } else if let id = line.session?.id, Agents.shared.hasChat(id) { browser.showChat(id) }
     }
 
     /// How long ago, as short as a tab's line has room for: "now", "4m ago", "2h ago", "3d ago".
