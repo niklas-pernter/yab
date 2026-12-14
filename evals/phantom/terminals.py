@@ -1,0 +1,150 @@
+"""Exercise real SwiftTerm PTYs in a disposable profile with a local synthetic job."""
+import argparse
+import json
+import os
+from pathlib import Path
+import shlex
+import signal
+import sys
+import tempfile
+import time
+
+import workday
+
+
+def test_shell(folder):
+    job = folder / "job.py"
+    job.write_text(r'''
+import os
+from pathlib import Path
+import time
+
+tick = Path(__file__).with_name("tick-" + str(os.getpid()))
+for i in range(1200):
+    state = ("working", "blocked", "done", "error")[i // 10 % 4]
+    print(f"\033]7501;state={state}:id=test\007\033]0;Local session {i}\007", end="")
+    print(f"\033[36mchecked {i:04}\033[0m  " + "local changes " * 4, flush=True)
+    tick.touch()
+    time.sleep(.1)
+''')
+    shell = folder / "test-shell"
+    shell.write_text("#!/bin/bash\nset -m\n" + shlex.join([sys.executable, "-I", str(job)]) + "\n")
+    shell.chmod(0o700)
+    return shell
+
+
+def wait_for(predicate, message):
+    for _ in range(100):
+        if predicate():
+            return
+        time.sleep(.1)
+    raise RuntimeError(message)
+
+
+def exercise(folder, count):
+    ask = workday.ask
+
+    def tabs():
+        return ask({"do": "tabs"})["tabs"]
+
+    def ticks():
+        return {p.name: p.stat().st_mtime_ns for p in folder.glob("tick-*")}
+
+    base = "http://127.0.0.1:" + str(workday.load["serve"]())
+    time.sleep(2)
+    space = ask({"do": "space", "workspace": True})
+    name = space["current"]
+    if name in space["turn"] or space["pages"][-2:] != ["Terminal", name]:
+        raise RuntimeError("Workspace missing from terminal navigation")
+    ask({"do": "flood", "urls": ["yab://terminal"] * count})
+    ids = [tab["id"] for tab in tabs() if tab["url"].startswith("yab://terminal")]
+    if len(ids) != count:
+        raise RuntimeError(f"Expected {count} terminal tabs, got {len(ids)}")
+    jobs = {}
+    for i, tab in enumerate(ids):
+        ask({"do": "select", "id": tab})
+        wait_for(lambda: len(ticks()) == i + 1, f"Could not start test session {i + 1}")
+        new = set(ticks()) - set(jobs.values())
+        if len(new) != 1:
+            raise RuntimeError("Each terminal tab must own exactly one test job")
+        jobs[tab] = new.pop()
+    web = ask({"do": "usage-open", "url": base + "/heavy/front"})["id"]
+    if workday.load["settled"](15)["loading"]:
+        raise RuntimeError("Web tab did not settle")
+    wait_for(lambda: ask({"do": "space"})["asks"] == 1, "No workspace reported a blocked job")
+    before = ticks()
+    urls = [base + "/heavy/" + str(i) for i in range(96)]
+    ask({"do": "flood", "urls": urls, "asleep": True})
+    pages = [tab["id"] for tab in tabs() if tab["url"] in urls]
+    if len(pages) != len(urls):
+        raise RuntimeError("Restored tabs missing")
+    ask({"do": "kept", "action": "to-place", "ids": [ids[-1]], "at": 0})
+    ask({"do": "kept", "action": "close", "ids": pages})
+    remaining = {tab["id"] for tab in tabs()}
+    if set(pages) & remaining or not (set(ids) | {web}) <= remaining:
+        raise RuntimeError("Wrong survivors after bulk close")
+    for tab in reversed(ids):
+        ask({"do": "select", "id": tab})
+        time.sleep(.1)
+    ask({"do": "select", "id": web})
+    time.sleep(3)
+    after = ticks()
+    if before.keys() != after.keys() or any(after[key] <= value for key, value in before.items()):
+        raise RuntimeError("A shell was restarted or stopped reporting")
+    ask({"do": "kept", "action": "close", "ids": [ids[0], ids[1]]})
+    wait_for(lambda: len(set(ids) & {tab["id"] for tab in tabs()}) == count - 2,
+             "Two terminal tabs did not close")
+    time.sleep(2)
+    earlier = ticks()
+    time.sleep(1)
+    later = ticks()
+    expected = {jobs[tab] for tab in ids[2:]}
+    live = len(expected)
+    if set(later) != set(jobs.values()) or set(earlier) != set(later):
+        raise RuntimeError("Closing tabs changed job identities")
+    if {key for key in later if later[key] > earlier[key]} != expected:
+        raise RuntimeError("Closing two terminals stopped the wrong jobs")
+    # A pair should follow both running shells through an extra window.
+    ask({"do": "select", "id": ids[2]})
+    pair = ask({"do": "split", "act": "with", "id": ids[3]})["pairs"]
+    if len(pair) != 1:
+        raise RuntimeError("Could not create terminal split")
+    detached = ask({"do": "space", "popout": True})
+    if len(detached["windows"]) != 2 or not any(f"{name}: {live}" in w for w in detached["windows"]):
+        raise RuntimeError(f"Terminal transfer failed: {detached['windows']}")
+    time.sleep(1)
+    ask({"do": "space", "popin": True})
+    wait_for(lambda: len(ask({"do": "space"})["windows"]) == 1, "Second window did not close")
+    ask({"do": "space", "to": name})
+    returned = {tab["id"] for tab in tabs()}
+    if not (set(ids[2:]) | {web}) <= returned:
+        raise RuntimeError("Workspace did not recover the original tabs")
+    if ask({"do": "split"})["pairs"] != pair:
+        raise RuntimeError("Split pair changed during window transfer")
+    now = ticks()
+    time.sleep(1)
+    final = ticks()
+    if set(later) != set(final) or {k for k in now if final[k] > now[k]} != expected:
+        raise RuntimeError("Window transfer restarted or stopped a job")
+    return {"workspace_round_trip": True, "split_preserved": True, "blocked_job_reported": True, "terminals": count, "web_tabs_closed": len(pages), "restarted": 0,
+            "terminals_closed": 2, "original_jobs_still_updating": live}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("app", type=Path)
+    parser.add_argument("--count", type=int, choices=range(4, 33), default=16)
+    args = parser.parse_args()
+    workday.configure_probe()
+    with tempfile.TemporaryDirectory(prefix="phantom-pty-") as path:
+        folder = Path(path)
+        pid = workday.start_app(args.app.resolve(strict=True), test_shell(folder), False, None)
+        try:
+            print(json.dumps(exercise(folder, args.count)))
+        finally:
+            if Path(workday.load["SOCK"]).exists() and workday.ask({"do": "census"})["pid"] == pid:
+                os.kill(pid, signal.SIGTERM)
+
+
+if __name__ == "__main__":
+    main()

@@ -34,6 +34,13 @@ are optional.
 
 ## What changes
 
+- Native terminal tabs use SwiftTerm 1.99.6. The package pins are in
+  `Package.resolved`. Opening a terminal starts a shell under your macOS
+  user account. Each tab retains its session when you switch workspaces.
+- The [Rust workspace code](phantom-rows.md) plans tab moves, bulk
+  closes, nested folder disclosure, split repair, terminal status and
+  workspace transfers.
+
 - The [Rust tab core](phantom-tabs.md) handles tab lookup, keyboard
   navigation, selection after closing, sleep priority and preview budgets.
 - WebKit can throttle idle tabs detached from the window. Agent tabs and
@@ -56,11 +63,16 @@ uses ffmpeg with libx264 to generate a silent 1080p60 clip.
 
 ```sh
 python3 -B evals/phantom/verify.py "build/Yab Phantom.app"
+python3 -B evals/phantom/terminals.py "build/Yab Phantom.app"
 python3 -B evals/phantom/tabs.py "build/Yab Phantom.app"
 python3 -B evals/phantom/lifecycle.py "build/Yab Phantom.app"
 python3 -B evals/phantom/render.py "build/Yab Phantom.app" --restored 96
 python3 -B evals/phantom/workday.py "build/Yab Phantom.app"
 ```
+
+The terminal test starts 16 SwiftTerm sessions with local test jobs in a
+disposable profile. It checks that web tab activity leaves those same jobs
+running and closing two terminals leaves exactly 14 jobs reporting output.
 
 The workday test opens 24 heavy loopback pages and eight simulated
 coding sessions. Each session appends text to a bounded log in WebKit.

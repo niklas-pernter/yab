@@ -578,7 +578,12 @@ final class Folders: ObservableObject {
         guard let browser else { return }
         settle(browser)
         let tasks = Folders.tasks(in: browser.tabs, rowed: true)
+        #if PHANTOM_RUST
+        let tree = PhantomTree(browser.tabs)
+        let yours = tree.nests()
+        #else
         let yours = Folders.nests(in: browser.tabs)
+        #endif
         // Empty ones: this space's, less any a tab has since gone into.
         var empty = emptyBySpace[browser.spaceID] ?? []
         let held = Set(yours.compactMap(\.nest?.id))
@@ -619,7 +624,13 @@ final class Folders: ObservableObject {
         // The row put in order: worked out again now, in the same turn, so
         // the folders and places land with it. Left for the next turn, the
         // new tab was drawn loose for a frame, then jumped in.
-        if gather(made, in: browser) {
+        #if PHANTOM_RUST
+        let ordered = tree.gather(tasks: tasks)
+        #else
+        let ordered = Folders.swiftGather(browser.tabs, tasks: tasks)
+        #endif
+        if let ordered {
+            browser.lay(ordered)
             if again { work(again: false) }
             return
         }
@@ -683,7 +694,7 @@ final class Folders: ObservableObject {
         moving = []
         if moved { saveEmpties() }
         let byRun = Dictionary(stood.compactMap { each -> (String, [Nest])? in
-            guard let id = each.nest.stand?.before, let tab = browser.tabs.first(where: { $0.id == id }) else { return nil }
+            guard let id = each.nest.stand?.before, let tab = browser.tab(id: id) else { return nil }
             return (run(tab), each.rows)
         }, uniquingKeysWith: { $0 + $1 })
         if stood.map(\.nest.id) != standing.map(\.nest.id) || stood.map(\.rows.count) != standing.map(\.rows.count)
@@ -763,6 +774,14 @@ final class Folders: ObservableObject {
     /// for each folder those are in, whose members are every tab under it.
     /// A folder comes before the folders in it.
     static func nests(in tabs: [Tab]) -> [Folder] {
+        #if PHANTOM_RUST
+        return PhantomTree(tabs).nests()
+        #else
+        return swiftNests(in: tabs)
+        #endif
+    }
+
+    static func swiftNests(in tabs: [Tab]) -> [Folder] {
         var nests: [Nest] = []
         var members: [UUID: [Tab.ID]] = [:]
         // Not one in from another space with you (a call, an agent's):
@@ -883,8 +902,8 @@ final class Folders: ObservableObject {
             for tab in own where tab.nest.map({ $0.today && alone[ObjectIdentifier($0)] == 1 }) == true { tab.nest = nil }
         }
         for pair in browser.pairs {
-            guard let first = browser.tabs.first(where: { $0.id == pair.first }),
-                  let second = browser.tabs.first(where: { $0.id == pair.second }) else { continue }
+            guard let first = browser.tab(id: pair.first),
+                  let second = browser.tab(id: pair.second) else { continue }
             if second.kept != first.kept { second.kept = first.kept }
             if second.nest !== first.nest { second.nest = first.nest }
         }
@@ -894,11 +913,9 @@ final class Folders: ObservableObject {
     /// them where its first tab stands, then today's, and a task's folders
     /// last, each one run of tabs: a tab of yours that lands among a task's
     /// (a link opened from one of its pages, a row let go of there) goes just
-    /// above them. True when the list was changed, and so will be worked out
-    /// again.
-    private func gather(_ made: [Folder], in browser: Browser) -> Bool {
-        let loose = browser.tabs.filter { $0.pin == nil }
-        let tasks = made.filter { $0.nest == nil }
+    /// above them. Nil if the row is already in order.
+    static func swiftGather(_ tabs: [Tab], tasks: [Folder]) -> [Tab]? {
+        let loose = tabs.filter { $0.pin == nil }
         let inside = Set(tasks.flatMap(\.members))
         var kept: [Tab] = []
         var today: [Tab] = []
@@ -943,11 +960,10 @@ final class Folders: ObservableObject {
         let want = (kept.map(\.id) + today.map(\.id) + tasks.flatMap(\.members)).filter { listed.insert($0).inserted }
         // The shared pins before a space's own: one a call took into a space
         // with sign-ins of its own stands first there too (SharedPins.swift).
-        let pins = browser.tabs.filter { $0.pin != nil }
+        let pins = tabs.filter { $0.pin != nil }
         let led = pins.filter { $0.everywhere != nil } + pins.filter { $0.everywhere == nil }
-        guard want != loose.map(\.id) || !led.elementsEqual(pins, by: { $0 === $1 }) else { return false }
-        browser.lay(led + want.compactMap { byID[$0] })
-        return true
+        guard want != loose.map(\.id) || !led.elementsEqual(pins, by: { $0 === $1 }) else { return nil }
+        return led + want.compactMap { byID[$0] }
     }
 
     // MARK: - drawn slots, for a drag
@@ -1145,6 +1161,21 @@ final class Folders: ObservableObject {
         // its first tab while every folder above that row is open.
         let yours = made.filter { $0.nest != nil && !$0.members.isEmpty }
         guard !yours.isEmpty else { return (placed, hidden) }
+        #if PHANTOM_RUST
+        if let tucked = PhantomTree.layout(yours, isOpen: isOpen, folding: folding, carried: carried, active: active,
+                                           partner: focusedPartner, unpeeked: unpeeked, awake: awake, into: &placed) {
+            return (placed, hidden + tucked)
+        }
+        #endif
+        let tucked = swiftLayout(yours, isOpen: isOpen, folding: folding, carried: carried, active: active,
+                                 partner: focusedPartner, unpeeked: unpeeked, awake: awake, into: &placed)
+        return (placed, hidden + tucked)
+    }
+
+    static func swiftLayout(_ yours: [Folder], isOpen: (Folder) -> Bool, folding: Set<String>, carried: String?,
+                            active: UUID?, partner focusedPartner: UUID?, unpeeked: Set<UUID>, awake: Set<UUID>,
+                            into placed: inout [Tab.ID: Place]) -> Int {
+        var hidden = 0
         let byKey = Dictionary(yours.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var deepest: [Tab.ID: Folder] = [:]
         var heads: [Tab.ID: [String]] = [:]
@@ -1191,7 +1222,7 @@ final class Folders: ObservableObject {
                                    depth: rows.count)
             }
         }
-        return (placed, hidden)
+        return hidden
     }
 
     /// Where a held tab goes if let go now.
@@ -2311,7 +2342,7 @@ final class Folders: ObservableObject {
     static func close(_ folder: Folder, in browser: Browser) {
         let shut = {
             _ = Agents.shared.stop(folder.id)
-            for id in folder.members { if let tab = browser.tabs.first(where: { $0.id == id }) { browser.close(tab) } }
+            for id in folder.members { if let tab = browser.tab(id: id) { browser.close(tab) } }
         }
         guard Agents.shared.session(folder.id)?.working == true else { return shut() }
         let count = folder.members.count

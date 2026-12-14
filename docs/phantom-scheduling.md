@@ -18,6 +18,9 @@ worker process or third-party Rust package is required.
 | Extensions | Rust maps an offered row to its first occurrences. A burst of row changes schedules one next-turn check for extension-owned pages. | Profile and private access checks run before mapping. Existing WebKit worker events and activation order are preserved. |
 | Process recovery | Rust bounds each repeated-crash history and evaluates CPU samples over the existing time window. A falling process counter starts a new window. | Simultaneous and requested exits remain exempt. Swift handles process identity checks, recovery and user decisions. |
 
+See [workspace and terminal measurements](phantom-rows.md) for the
+later changes to tab ordering, nested folders, splits and SwiftTerm.
+
 ## Measurement
 
 Run the commands in [the build guide](phantom.md) with the test window

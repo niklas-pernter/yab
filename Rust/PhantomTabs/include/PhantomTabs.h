@@ -73,3 +73,40 @@ bool phantom_progress(PhantomMeter *meter, double now, double interval, int64_t 
 size_t phantom_crashes(double *times, size_t count, double now, double window, size_t limit);
 typedef struct { double time, cpu; } PhantomSample;
 bool phantom_overloaded(const PhantomSample *samples, size_t count, double window, double share, size_t *discard);
+
+// Row mutations return permutations over the original snapshot.
+typedef struct { size_t slot; bool reversed; } PhantomRepair;
+typedef struct { size_t kept; bool changed, valid; } PhantomRowResult;
+PhantomRowResult phantom_repair(const PhantomID *row, size_t count, const PhantomPair *pairs, size_t npairs,
+                                PhantomRepair *kept, size_t *order);
+bool phantom_move(const PhantomID *row, size_t count, PhantomPair drag, size_t target, size_t *order);
+typedef struct { PhantomID id; bool pin; } PhantomRowTab;
+bool phantom_arrange(const PhantomRowTab *row, size_t count, const PhantomID *requested, size_t nrequested, size_t *order);
+typedef struct { PhantomID id; bool retained, sealed, agent, close, rest; } PhantomCloseTab;
+size_t phantom_close(PhantomCloseTab *row, size_t count, const PhantomID *selected, size_t nselected, bool mail);
+
+// start and length select the root-to-leaf path in the shared paths buffer.
+typedef struct { PhantomID id; size_t start, length; bool pin, shared, kept, visiting; } PhantomTreeTab;
+typedef struct { size_t folder, start, length; } PhantomRun;
+size_t phantom_nests(const PhantomTreeTab *tabs, size_t count, const size_t *paths, size_t npaths,
+                     PhantomRun *runs, size_t nfolders, size_t *members, size_t capacity);
+bool phantom_gather(const PhantomTreeTab *tabs, size_t count, const size_t *paths, size_t npaths,
+                    const PhantomID *tasks, size_t ntasks, size_t *order);
+typedef struct { size_t depth, count, visible; bool open, folding, carried, head; } PhantomBranch;
+typedef struct { PhantomID id; size_t order; bool asking, awake, focused, suppressed, owner, shown, listed; } PhantomLeaf;
+size_t phantom_layout(PhantomBranch *branches, size_t nbranches, const size_t *paths, size_t npaths,
+                      PhantomLeaf *leaves, size_t nleaves);
+
+typedef struct { int32_t group; bool command, directory; } PhantomForeground;
+PhantomForeground phantom_foreground(int32_t previous, int32_t shell, int32_t group);
+// States: 0 absent, 1 blocked, 2 working, 3 done, 4 failed, 5 idle.
+size_t phantom_lead(const uint8_t *states, size_t count);
+typedef struct { bool unseen; uint8_t state; } PhantomIndicator;
+PhantomIndicator phantom_indicator(uint8_t previous, uint8_t current, bool active, bool running, bool unseen);
+typedef struct { bool first, terminal, workspace, current; } PhantomSpace;
+typedef struct { bool enabled, terminal, mail, pages, skip; size_t mail_at; } PhantomNavigation;
+// One extra output slot for Mail, which is represented by count.
+size_t phantom_spaces(const PhantomSpace *spaces, size_t count, PhantomNavigation nav, size_t *order);
+typedef struct { PhantomID id; bool terminal, shy, traveling, active, moving; } PhantomTransfer;
+typedef struct { PhantomPair pair; bool keep, transfer; } PhantomTransferPair;
+bool phantom_transfer(PhantomTransfer *row, size_t count, PhantomTransferPair *splits, size_t npairs, bool parked);

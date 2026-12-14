@@ -1,6 +1,9 @@
 //! Stateless tab policy. The host owns all UI objects and all input buffers.
+mod folders;
+mod rows;
 mod scheduler;
 mod services;
+mod terminals;
 mod workspace;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};

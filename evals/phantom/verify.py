@@ -23,7 +23,8 @@ def check_bundle(app):
     expected_functions = {"_phantom_" + name for name in
                           ("index", "lookup", "step", "switch", "back", "idle", "relief", "previews",
                            "lifecycle", "inactive", "sleep_width", "landing", "positions", "folder",
-                           "restore", "groups", "filters", "progress", "crashes", "overloaded")}
+                           "repair", "move", "arrange", "close", "nests", "gather", "layout", "foreground", "lead",
+                           "indicator", "spaces", "transfer", "restore", "groups", "filters", "progress", "crashes", "overloaded")}
     missing = expected_functions - {line.split()[-1] for line in symbols.splitlines() if line.strip()}
     if missing:
         raise RuntimeError(f"Rust tab functions missing from the app: {sorted(missing)}")

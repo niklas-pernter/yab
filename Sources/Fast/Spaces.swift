@@ -661,6 +661,9 @@ extension Browser {
         // A private window has no spaces to go to, as Arc's has none: never
         // yours listed there, nor Mail (register 1015).
         guard windowPurpose == .normal else { return [space] }
+        #if PHANTOM_RUST
+        return terminalOrder(pages: false)
+        #else
         // Terminal stands last, for all of its pages: its workspaces are
         // no spaces of the row (pageOrder has them).
         let terminal = spaces.first { TerminalSpace.on && $0.isTerminal }
@@ -671,7 +674,17 @@ extension Browser {
         if mail { order.insert(.mail, at: min(MailSpaceLook.place, order.count)) }
         if let terminal { order.append(terminal) }
         return order
+        #endif
     }
+
+    #if PHANTOM_RUST
+    func terminalOrder(pages: Bool) -> [Space] {
+        let mail = MailCenter.shared.connected && prefs.usesMail
+        return PhantomTerminals.order(spaces, current: spaceID, enabled: prefs.usesSpaces, terminal: TerminalSpace.on,
+                                      mail: mail, mailAt: mail ? MailSpaceLook.place : 0,
+                                      pages: pages, skip: pages && skipsWorkspaces)
+    }
+    #endif
 
     /// Whether two fingers over the column have a space to go to: another
     /// of yours with spaces on, or Mail's, which is gone in and out of with

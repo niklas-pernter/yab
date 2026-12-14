@@ -272,6 +272,9 @@ final class Browser: NSObject, ObservableObject, Relaying {
 
     // MARK: - two side by side (Split.swift)
 
+    #if PHANTOM_RUST
+    @ObservationIgnored var pairLocations = PhantomPairLocations()
+    #endif
     /// The tabs shown side by side, each pair in the row's order.
     var pairs: [Pair] = [] {
         willSet { relay.send(\.pairs, newValue) }
@@ -280,6 +283,9 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // side. Asked only when they changed.
         didSet {
             guard pairs != oldValue else { return }
+            #if PHANTOM_RUST
+            pairLocations = PhantomPairLocations()
+            #endif
             keepPairs()
             restage()
             player.restage()
@@ -4996,10 +5002,15 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // be closed: the first page after the last one going, or failing that
         // the nearest before it. A pin being put down is no place to land.
         if let activeID, going.contains(activeID) {
+            #if PHANTOM_RUST
+            let target = PhantomRows.closing(tabs, selected: going, landing: true, mail: inMail).target
+            #else
             let last = tabs.lastIndex { going.contains($0.id) } ?? 0
             let staying = tabs.indices.filter { !going.contains(tabs[$0].id) && !agents.sealed(tabs[$0]) }
             let loose = staying.filter { tabs[$0].pin == nil && !tabs[$0].kept && !Switcher.agents(tabs[$0]) }
-            if let landing = loose.first(where: { $0 > last }) ?? loose.last ?? ((inMail) ? staying.last : nil) {
+            let target = loose.first(where: { $0 > last }) ?? loose.last ?? (inMail ? staying.last : nil)
+            #endif
+            if let landing = target {
                 select(tabs[landing])
             } else {
                 // Nowhere: no tab in front, the field on the window's own
@@ -5011,14 +5022,25 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // The row, and the list of the closed, each written once: a write
         // per tab was a redraw of the whole window per tab.
         let batch = given ?? UUID()
-        var row = tabs
+        // Selecting a landing can itself reorder the row. Take a fresh
+        // snapshot, then compact survivors once after recording undo positions.
+        let row = tabs
+        #if PHANTOM_RUST
+        let actions = PhantomRows.closing(row, selected: going, landing: false, mail: false).actions
+        #else
+        let actions = row.map { tab in
+            let chosen = going.contains(tab.id) && !agents.sealed(tab)
+            let retained = tab.pin != nil || tab.kept
+            return (close: chosen && !retained, rest: chosen && retained)
+        }
+        #endif
         var gone: [Ghost] = []
-        for index in row.indices.reversed() where going.contains(row[index].id) {
+        for index in row.indices.reversed() where actions[index].close || actions[index].rest {
             let tab = row[index]
             pageTranslation.forget(tab)
             if floating == tab.id { land() }
             dropPeek(of: tab)
-            if tab.pin != nil || tab.kept {
+            if actions[index].rest {
                 tab.rest(closing: true)
                 // Put down back home, as one alone is (PinnedHome.swift).
                 if tab.awayFromHome { tab.sendHome() }
@@ -5033,9 +5055,8 @@ final class Browser: NSObject, ObservableObject, Relaying {
                                   keptAt: keptAt, history: tab.history))
             }
             tab.close()
-            row.remove(at: index)
         }
-        tabs = row
+        tabs = row.indices.compactMap { actions[$0].close ? nil : row[$0] }
         if !gone.isEmpty { keepGhosts(ghosts + gone.reversed()) }
         if nowhere { askNew() }
         writeSession(now: true)
@@ -5044,11 +5065,17 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// The loose tabs in a new order: several dragged at once.
     func arrange(loose order: [Tab.ID]) {
         if startsArranging { return arranging { arrange(loose: order) } }
+        #if PHANTOM_RUST
+        guard let row = PhantomRows.arrange(tabs, loose: order) else { return }
+        tabs = row
+        #else
         let pins = tabs.filter { $0.pin != nil }
-        let byID = Dictionary(tabs.lazy.filter { $0.pin == nil }.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let loose = order.compactMap { byID[$0] }
-        guard loose.count == byID.count, loose.count == order.count else { return }
+        var byID = Dictionary(tabs.lazy.filter { $0.pin == nil }.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        guard pins.count + order.count == tabs.count else { return }
+        let loose = order.compactMap { byID.removeValue(forKey: $0) }
+        guard loose.count == order.count else { return }
         tabs = pins + loose
+        #endif
         rememberSession()
     }
 

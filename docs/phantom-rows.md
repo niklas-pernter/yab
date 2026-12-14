@@ -1,0 +1,103 @@
+# Phantom workspaces and terminals
+
+Phantom uses the same SwiftTerm tabs, terminal workspaces and WebKit pages
+as the local terminal build. The Rust code plans changes over borrowed
+values. Swift owns the actual tabs and applies each plan on the main actor.
+A tab keeps its shell and its native view when it changes position.
+
+## Behavior
+
+| Operation | How it works |
+| --- | --- |
+| Folder membership | Swift records each distinct parent chain once. Rust counts memberships and fills contiguous runs in first-appearance order. Visiting tabs stay out of the local folder list. |
+| Row order | Rust builds the kept and current-day trees, attaching each child at its first appearance. Shared pins lead local pins. Task members follow the regular tabs. An ordered row needs no assignment. |
+| Nested folders | Rust chooses the deepest owner, determines which headers are visible and computes the display order per root. A carried folder suppresses its entire subtree. An asking tab can appear under a closed folder. |
+| Split views | Rust computes positions once, drops missing pairs, and moves each later half behind its earlier one. A reversal also reverses the divider share. An ambiguous row uses the existing sequential repair. The pair index expires whenever the pairs change. |
+| Drag and bulk close | Rust moves split partners together and rejects incomplete or repeated IDs when reordering loose tabs. For a bulk close it finds a landing first. A new snapshot after selection preserves original undo positions. Pins and kept tabs rest. Sealed tabs remain untouched. |
+| Terminal activity | The shared one-second monitor keeps weak references. Rust decides when to refresh foreground process and working directory data. A blocked request has priority over a failure, then working, done and idle. Repeated status updates leave acknowledged alerts cleared. |
+| Workspace navigation | Rust orders regular spaces, Mail, Terminal and workspace pages. A swipe across the header can skip the other workspaces. Private windows retain their single-page rule. |
+| Moving terminals | Rust selects local terminal tabs and keeps a pair together when both halves move to the same parked workspace. Private tabs, visiting tabs and web pages stay in place. Swift moves the existing sessions between windows. |
+
+No terminal text, titles, command arguments or credentials cross the Rust
+boundary. SwiftTerm owns the PTY and terminal emulation. The OS supplies the
+foreground process group. This change adds no daemon or polling thread.
+
+## Reproducing the checks
+
+Use the toolchain described in [the build guide](phantom.md). Run from the
+checkout root with a macOS login session. The integration benchmark uses a
+fresh profile and a generated local job. It makes no paid agent calls.
+
+```sh
+./build.sh phantom
+YAB_TAB_BENCH=1 scripts/phantom-rust test --scratch-path .build/dev-optimized -Xswiftc -O --no-parallel --filter 'PhantomRowTests|PhantomTests|KeptOnlySpaceTests|FieldCommandLeadTests'
+python3 -B evals/phantom/verify.py "build/Yab Phantom.app"
+python3 -B evals/phantom/terminals.py "build/Yab Phantom.app"
+```
+
+For the terminal comparison, use the same test script against a second
+app built from `e5e3255`, which includes the terminal changes and the
+earlier tab scheduler. The job prints colored text, titles and OSC 7501
+status events, and updates a file named for its process ID. Each terminal
+must start exactly one job. The probe follows each job by process ID
+through bulk close, tab moves and a window round trip.
+
+### Live app results
+
+Both the original terminal build and the signed Rust build passed the same
+test. These were local shells with synthetic output. No real Claude Code
+or Codex account was connected.
+
+| Check | Swift baseline | Rust build |
+| --- | ---: | ---: |
+| Original jobs after closing 96 web tabs | 16 of 16 | 16 of 16 |
+| Jobs restarted | 0 | 0 |
+| Original jobs active after closing two specific terminals | 14 of 14 | 14 of 14 |
+| Blocked workspace reported | Pass | Pass |
+| Split and tab IDs preserved across window transfer | Pass | Pass |
+
+The signed app also passed WebKit-only checks with an environment
+override and a stored engine choice. After closing 24 web tabs, none of
+the 72 tracked objects were still alive. In the separate sleep test, 22 of
+24 tabs slept and the selected sleeper resumed in WebKit.
+
+## Measuring the workspace algorithms
+
+The optimized test compares the original Swift algorithms and the Rust
+calls in the same executable. Both use the same 512 restored tab objects.
+The folder fixture has 12 roots and 72 child folders. The split fixture
+has 192 separated pairs. One warm-up round precedes nine timed rounds
+with alternating execution order. The median includes Swift input
+conversion, Rust planning and construction of Swift results. The tests
+check that no WebKit pages are created.
+
+After compilation finished, the comparison ran three times. The table
+shows the median of the three run medians for each implementation.
+
+| 512-tab operation | Swift | Rust through Swift | Ratio |
+| --- | ---: | ---: | ---: |
+| Build folder membership and order the row | 5.799 ms | 0.163 ms | 35.6x |
+| Compute nested folder visibility and headers | 0.719 ms | 0.163 ms | 4.4x |
+| Repair 192 separated split pairs | 3.458 ms | 0.024 ms | 145.9x |
+
+The split fixture intentionally separates every pair. An ordinary row with
+few pairs has less work to save. These timings isolate workspace operations.
+Page rendering, website load time, battery life and Speedometer require
+separate measurements.
+
+## Ctrl+Tab in the signed apps
+
+The `evals/phantom/tabs.py` test starts with 96 sleeping tabs and two live
+pages. Both builds already use the earlier Rust switcher. Four fresh
+profiles ran in the order baseline, new build, new build, baseline.
+Each profile supplied 20 timed step requests after warm-up. Each run
+checked both landings, the active page after close and the sleeping set.
+
+| Build | Run medians | Median of 40 requests |
+| --- | ---: | ---: |
+| Terminal baseline | 4.229 ms, 4.130 ms | 4.174 ms |
+| Rust workspace build | 4.100 ms, 4.178 ms | 4.114 ms |
+
+The difference is within the run-to-run variation. This measures a switcher
+request through the test interface. It does not measure a painted frame.
+No general Ctrl+Tab speedup is established.

@@ -209,13 +209,18 @@ extension Browser {
 
     func pair(of id: Tab.ID?) -> Pair? {
         guard let id, !pairs.isEmpty else { return nil }
+        #if PHANTOM_RUST
+        let current = pairs
+        return pairLocations.find(id, in: current)
+        #else
         return pairs.first { $0.contains(id) }
+        #endif
     }
 
     func partner(of tab: Tab) -> Tab? {
         guard let pair = pair(of: tab.id) else { return nil }
         let other = pair.other(than: tab.id)
-        return tabs.first { $0.id == other }
+        return self.tab(id: other)
     }
 
     func joint(of id: Tab.ID) -> Joint? {
@@ -355,6 +360,16 @@ extension Browser {
         defer { splitBook.keeping = false }
         // Worked out whole, then the row and the pairs each set once: set as
         // it went, each assignment came back here through the other's didSet.
+        #if PHANTOM_RUST
+        let (row, kept) = PhantomRows.repair(tabs, pairs)
+        #else
+        let (row, kept) = Browser.swiftRepair(tabs, pairs)
+        #endif
+        if let row { lay(row) }
+        if kept != pairs { pairs = kept }
+    }
+
+    static func swiftRepair(_ tabs: [Tab], _ pairs: [Pair]) -> (row: [Tab]?, kept: [Pair]) {
         let ids = Set(tabs.map(\.id))
         var kept = pairs.filter { ids.contains($0.first) && ids.contains($0.second) }
         var row = tabs
@@ -375,14 +390,21 @@ extension Browser {
             row.insert(tab, at: a + 1)
             moved = true
         }
-        if moved { lay(row) }
-        if kept != pairs { pairs = kept }
+        return (moved ? row : nil, kept)
     }
 
     /// The row with `id` moved to `index` as a lone tab would be, and its
     /// other half, if it has one, carried with it: the two land where the
     /// one would have, among the tabs that are not theirs.
     static func moving(_ order: [Tab], _ id: Tab.ID, to index: Int, with other: Tab.ID?) -> [Tab] {
+        #if PHANTOM_RUST
+        return PhantomRows.move(order, id, to: index, with: other)
+        #else
+        return swiftMoving(order, id, to: index, with: other)
+        #endif
+    }
+
+    static func swiftMoving(_ order: [Tab], _ id: Tab.ID, to index: Int, with other: Tab.ID?) -> [Tab] {
         guard let here = order.firstIndex(where: { $0.id == id }) else { return order }
         var alone = order
         let held = alone.remove(at: here)
@@ -413,7 +435,7 @@ extension Browser {
         let shown: [Tab.ID] = stagePair.map { pair in
             // Leaving, one of them may be closed already.
             [pair.first, pair.second]
-                .filter { id in tabs.contains { $0.id == id } }
+                .filter { id in tab(id: id) != nil }
                 .sorted { a, _ in a == activeID }
         } ?? activeID.map { [$0] } ?? []
         var next = stages

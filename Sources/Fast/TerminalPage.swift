@@ -127,6 +127,9 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
     /// The face at the row's end, as the program in front says it is doing.
     /// One that left without a word keeps no face: only an end stays.
     var pose: FacePose? {
+        #if PHANTOM_RUST
+        return PhantomTerminals.pose(status?.state, running: command != nil, unseen: unseen)
+        #else
         switch status?.state {
         case .blocked: return command == nil ? nil : .hand
         case .working: return command == nil ? nil : .think
@@ -134,6 +137,7 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
         case .error: return unseen ? .stuck : nil
         default: return nil
         }
+        #endif
     }
 
     /// A program's own words, fit to show outside the terminal: nothing
@@ -149,12 +153,20 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
         guard let process = view.process, process.running else { return }
         let shell = process.shellPid
         let group = tcgetpgrp(process.childfd)
+        #if PHANTOM_RUST
+        let plan = PhantomTerminals.foreground(previous: front, shell: shell, group: group)
+        let now = plan.group
+        let readDirectory = plan.directory
+        let changed = plan.command
+        #else
         let now = group > 0 && group != shell ? group : 0
+        let readDirectory = !Store.phantom || Self.needsFolder(previous: front, current: now)
+        let changed = now != front
+        #endif
         // A foreground child cannot change the parent shell's directory.
         // Sample on entry and return, not for every agent spinner update.
-        if !Store.phantom || Self.needsFolder(previous: front, current: now),
-           let here = Self.folder(of: shell), here != folder { folder = here }
-        if now != front {
+        if readDirectory, let here = Self.folder(of: shell), here != folder { folder = here }
+        if changed {
             front = now
             let words = now == 0 ? [] : Self.words(of: now)
             let names = words.prefix(2).map { (($0 as NSString).lastPathComponent as NSString).deletingPathExtension.lowercased() }
@@ -206,11 +218,23 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
     func programStatusChanged(source: TerminalView, records: [TerminalProgramStatus]) {
         look()
         // Of several, the one that most needs you leads: asking, failed, at work, done.
+        #if PHANTOM_RUST
+        let lead = PhantomTerminals.lead(in: records)
+        if lead?.state != status?.state {
+            let previous = status.map { PhantomTerminals.State($0.state) } ?? .absent
+            let current = lead.map { PhantomTerminals.State($0.state) } ?? .absent
+            let plan = PhantomTerminals.indicator(previous: previous, current: current,
+                                                  active: tab.map(AgentFeed.shared.inFront) ?? false,
+                                                  running: command != nil, unseen: unseen)
+            if plan.unseen != unseen { unseen = plan.unseen }
+        }
+        #else
         let order: [TerminalProgramStatusState] = [.blocked, .error, .working, .done, .idle]
         let lead = records.min { order.firstIndex(of: $0.state) ?? 9 < order.firstIndex(of: $1.state) ?? 9 }
         if let state = lead?.state, state != status?.state, state == .done || state == .error {
             unseen = !(tab.map(AgentFeed.shared.inFront) ?? false)
         }
+        #endif
         if lead != status { status = lead }
     }
 

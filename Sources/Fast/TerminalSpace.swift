@@ -102,10 +102,15 @@ extension Browser {
     /// spaces (`skipsWorkspaces`), the workspace stands in Terminal's place
     /// and the others are left out.
     var pageOrder: [Space] {
+        #if PHANTOM_RUST
+        guard windowPurpose == .normal else { return [space] }
+        return terminalOrder(pages: true)
+        #else
         var order = turnOrder
         guard let last = order.indices.last, order[last].isTerminal else { return order }
         if skipsWorkspaces, inTerminal { order[last] = space } else { order += workspaces }
         return order
+        #endif
     }
 
     @discardableResult
@@ -152,8 +157,12 @@ extension Browser {
     /// The tab of a page whose agent says most (TerminalSpace.rank), nil
     /// while none says anything.
     func loudest(in id: UUID) -> Tab? {
-        terminalTabs(in: id).filter { $0.terminal?.pose != nil }
+        #if PHANTOM_RUST
+        return PhantomTerminals.loudest(terminalTabs(in: id))
+        #else
+        return terminalTabs(in: id).filter { $0.terminal?.pose != nil }
             .min { TerminalSpace.rank($0.terminal?.pose) < TerminalSpace.rank($1.terminal?.pose) }
+        #endif
     }
 
     /// How many of Terminal's pages have an agent asking for you: the count
@@ -192,25 +201,35 @@ extension Browser {
         for id in [Space.terminalID] + workspaces.map(\.id) {
             let here = id == spaceID
             let front = here ? activeID : parked[id]?.active
-            let moving = (here ? tabs : parked[id]?.tabs ?? []).filter {
+            let source = here ? tabs : parked[id]?.tabs ?? []
+            let links = here ? pairs : parked[id]?.pairs ?? []
+            #if PHANTOM_RUST
+            let (moving, staying, kept, split, focus) = PhantomTerminals.transfer(
+                source, pairs: links, active: front, parked: id != other.spaceID, travels: { travels($0) })
+            #else
+            let moving = source.filter {
                 TerminalPage.isTerminal($0.pending ?? $0.address) && !$0.shy && !travels($0)
             }
-            guard !moving.isEmpty else { continue }
             let ids = Set(moving.map(\.id))
             // Two side by side (Split.swift) stay so only where both go to
             // a row out of sight; anywhere else they go as two, still running.
-            let split = (here ? pairs : parked[id]?.pairs ?? []).filter { ids.contains($0.first) && ids.contains($0.second) }
+            let split = links.filter { ids.contains($0.first) && ids.contains($0.second) }
+            let kept = links.filter { !ids.contains($0.first) && !ids.contains($0.second) }
+            let staying = source.filter { !ids.contains($0.id) }
+            let focus = front.map { ids.contains($0) } ?? false
+            #endif
+            guard !moving.isEmpty else { continue }
             if here {
-                pairs.removeAll { ids.contains($0.first) || ids.contains($0.second) }
+                pairs = kept
                 moving.forEach { moveOut($0) }
             } else {
                 for tab in moving {
                     if let page = tab.builtPage, let stage = page.superview as? StageView { stage.relinquish(page) }
                     tab.builtPage?.removeFromSuperview()
                 }
-                parked[id]?.tabs.removeAll { ids.contains($0.id) }
-                parked[id]?.pairs.removeAll { ids.contains($0.first) || ids.contains($0.second) }
-                if let front, ids.contains(front) { parked[id]?.active = nil }
+                parked[id]?.tabs = staying
+                parked[id]?.pairs = kept
+                if focus { parked[id]?.active = nil }
             }
             if id == other.spaceID {
                 moving.forEach { other.moveIn($0, selecting: false) }
@@ -219,7 +238,7 @@ extension Browser {
                 var row = other.parked[id] ?? other.loadRow(id)
                 row.tabs += moving
                 row.pairs += split
-                if let front, ids.contains(front) { row.active = front }
+                if focus { row.active = front }
                 other.parked[id] = row
             }
         }

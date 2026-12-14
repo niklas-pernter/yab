@@ -52,6 +52,23 @@ struct FieldCommandLeadTests {
         return row.menuTargetID != nil
     }
 
+    @Test func exactTerminalActionsLeadEvenWithAMatchingVisit() {
+        withBrowser { browser, _ in
+            let url = URL(string: "https://example.test/shell")!
+            for command: Command in [.newTerminal, .terminalWindow] {
+                if command == .terminalWindow && !TerminalSpace.on { continue }
+                #expect(command.available(in: browser))
+                browser.history = History([Visit(url: url.absoluteString, key: Address.pretty(url),
+                    title: command.title, count: 200, last: Date(), typed: 100)])
+                for actions in [false, true] {
+                    browser.query.actionsPage = actions
+                    browser.replaceTyped(command.title)
+                    #expect(browser.offers.first?.kind == .command(command))
+                }
+            }
+        }
+    }
+
     /// "ins" and "inst" took the top row for Inspect Element and Add
     /// Extension over an open Instagram tab; Return did them.
     @Test(arguments: ["ins", "inst", "insta"])
