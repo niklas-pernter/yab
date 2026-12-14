@@ -18,10 +18,7 @@ struct PageEngineFactory {
     }
 
     static var requestedEngine: PageEngineKind? {
-        PageEngineSelection.requested(defaults: Store.settings.string(forKey: PageEngineSelection.key),
-                                      environment: ProcessInfo.processInfo.environment["YAB_ENGINE"],
-                                      permitted: Store.development || Store.testing,
-                                      bundledChromium: PageEngineSelection.bundledChromium)
+        PageEngineSelection.current
     }
 
     static var chromiumEnabled: Bool { requestedEngine == .chromium }
@@ -29,7 +26,7 @@ struct PageEngineFactory {
     /// Payload capability is independent of the global default. A persisted
     /// site override and a native adopted tab must still work under WebKit.
     static var chromiumAvailable: Bool {
-        PageEngineSelection.supportsChromium && (PageEngineSelection.bundledChromium || chromiumEnabled)
+        PageEngineSelection.chromiumAvailable
     }
 
     static var standard: PageEngineFactory {

@@ -1,0 +1,101 @@
+"""Check the signed Phantom artifact and exercise engine selection in a disposable profile."""
+import argparse
+import os
+from pathlib import Path
+import plistlib
+import signal
+import subprocess
+import time
+
+import workday
+
+
+def check_bundle(app):
+    contents = app / "Contents"
+    info = plistlib.loads((contents / "Info.plist").read_bytes())
+    if (info.get("CFBundleIdentifier"), info.get("YabDataName")) != ("com.niklaspernter.phantom.dev", "Yab Phantom"):
+        raise RuntimeError("This is not the separate Phantom bundle")
+    for child in ("MacOS/YabCore", "Frameworks/Chromium Embedded Framework.framework"):
+        if (contents / child).exists():
+            raise RuntimeError(f"Unexpected Chromium payload: {child}")
+    subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
+    symbols = subprocess.check_output(["nm", "-gU", contents / "MacOS/yab"], text=True)
+    expected_functions = {"_phantom_" + name for name in
+                          ("index", "lookup", "step", "switch", "back", "idle", "relief", "previews",
+                           "lifecycle", "inactive", "sleep_width", "landing", "positions", "folder",
+                           "restore", "groups", "filters", "progress", "crashes", "overloaded")}
+    missing = expected_functions - {line.split()[-1] for line in symbols.splitlines() if line.strip()}
+    if missing:
+        raise RuntimeError(f"Rust tab functions missing from the app: {sorted(missing)}")
+    for signed in (app, contents / "MacOS/YabUpdater"):
+        signature = subprocess.run(["codesign", "-dvv", signed], capture_output=True, check=True, text=True).stderr
+        if not any("flags=" in line and "runtime" in line for line in signature.splitlines()):
+            raise RuntimeError(f"Hardened Runtime missing: {signed.name}")
+        raw = subprocess.run(["codesign", "-d", "--entitlements", "-", "--xml", signed],
+                             capture_output=True, check=True).stdout
+        entitlements = plistlib.loads(raw) if raw.strip() else {}
+        if signed == app:
+            expected = plistlib.loads((Path(__file__).resolve().parents[2] / "yab.entitlements").read_bytes())
+            if entitlements != expected:
+                raise RuntimeError("App entitlements differ from yab.entitlements")
+        elif entitlements:
+            raise RuntimeError("The updater inherited app permissions")
+    print("Verified Rust tab functions, bundle identity, signature, runtime, entitlements and WebKit-only packaging")
+
+
+def check_cleanup(port):
+    """Keep the initial tab open while disposable background tabs come and go."""
+    ask = workday.ask
+    baseline = ask({"do": "processes"})
+    ids = []
+    for i in range(24):
+        tab = ask({"do": "usage-open", "url": f"http://127.0.0.1:{port}/heavy/{i + 2}", "foreground": False})
+        ids.append(tab["id"])
+    if workday.load["settled"](20)["loading"]:
+        raise RuntimeError("Background tabs did not finish loading")
+    for tab in ids:
+        if not ask({"do": "eval", "id": tab, "js": "window.heap?.length === 200000"})["value"]:
+            raise RuntimeError("Missing page workload")
+        if ask({"do": "usage-close", "id": tab})["closed"] != 1:
+            raise RuntimeError("Background tab did not close")
+    time.sleep(6.5)
+    result = ask({"do": "processes"})
+    alive = [item for item in result["followed"] if "alive_for" in item]
+    print("Closed", len(ids), "tabs, tracked", len(result["followed"]),
+          "objects, still alive", len(alive), "delayed releases", len(result["lingering"]))
+    if alive or result["built"] != baseline["built"] or len(result["followed"]) < len(ids):
+        raise RuntimeError("Unexpected retained pages after close")
+
+
+def check_choice(app, stored):
+    workday.configure_probe()
+    if stored:
+        subprocess.run(["defaults", "write", workday.load["SUITE"], "YabPageEngine", "-string", "chromium"], check=True)
+    pid = workday.start_app(app, "/usr/bin/false", False, None, test_engine_override=not stored)
+    try:
+        state = workday.ask({"do": "chromium-drm", "op": "default-engine"})
+        if state["available"] or state["requested"] != "webKit":
+            raise RuntimeError("An override changed the Phantom engine")
+        port = workday.load["serve"]()
+        tab = workday.ask({"do": "usage-open", "url": f"http://127.0.0.1:{port}/heavy/1"})
+        workday.load["settled"](10)
+        page = workday.ask({"do": "page-engine", "id": tab["id"]})
+        if not (page["engine"] == page["builtEngine"] == "webKit" and not page["loading"]):
+            raise RuntimeError("The selected and running engines must both be WebKit")
+        if not workday.ask({"do": "eval", "id": tab["id"], "js": "window.heap?.length === 200000"})["value"]:
+            raise RuntimeError("The engine did not run the local page")
+        print("Verified WebKit with", "a stored preference" if stored else "an environment override")
+        if stored:
+            check_cleanup(port)
+    finally:
+        if Path(workday.load["SOCK"]).exists() and workday.ask({"do": "census"})["pid"] == pid:
+            os.kill(pid, signal.SIGTERM)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("app", type=Path)
+    app = parser.parse_args().app.resolve(strict=True)
+    check_bundle(app)
+    for stored in (False, True):
+        check_choice(app, stored)

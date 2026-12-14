@@ -225,10 +225,29 @@ enum NavigationAPI {
 /// list Safari's Feature Flags shows), set by its key. False when this
 /// WebKit has no such flag.
 enum WebFeature {
+    // A new tab sets several flags, including ones absent from some WebKit
+    // builds. Cache the descriptors only. Each view owns its flag values.
+    nonisolated(unsafe) private static let byKey: [String: NSObject] = {
+        var result: [String: NSObject] = [:]
+        for feature in features {
+            if let key = feature.value(forKey: "key") as? String, result[key] == nil {
+                result[key] = feature
+            }
+        }
+        return result
+    }()
+
+    private static let indexFlags = Store.phantom || Store.testing
+
+    private static func descriptor(_ key: String) -> NSObject? {
+        if indexFlags { return byKey[key] }
+        return features.first { ($0.value(forKey: "key") as? String) == key }
+    }
+
     @discardableResult
     static func set(_ key: String, _ on: Bool, in preferences: WKPreferences) -> Bool {
         let set = NSSelectorFromString("_setEnabled:forFeature:")
-        guard preferences.responds(to: set), let feature = features.first(where: { ($0.value(forKey: "key") as? String) == key }),
+        guard preferences.responds(to: set), let feature = descriptor(key),
               let method = class_getInstanceMethod(WKPreferences.self, set) else { return false }
         typealias Setter = @convention(c) (AnyObject, Selector, Bool, AnyObject) -> Void
         unsafeBitCast(method_getImplementation(method), to: Setter.self)(preferences, set, on, feature)
@@ -237,7 +256,7 @@ enum WebFeature {
 
     static func isOn(_ key: String, in preferences: WKPreferences) -> Bool? {
         let get = NSSelectorFromString("_isEnabledForFeature:")
-        guard preferences.responds(to: get), let feature = features.first(where: { ($0.value(forKey: "key") as? String) == key }),
+        guard preferences.responds(to: get), let feature = descriptor(key),
               let method = class_getInstanceMethod(WKPreferences.self, get) else { return nil }
         typealias Getter = @convention(c) (AnyObject, Selector, AnyObject) -> Bool
         return unsafeBitCast(method_getImplementation(method), to: Getter.self)(preferences, get, feature)

@@ -14,7 +14,7 @@ import Security
 enum AgentSetup {
     /// The development build answers to its own names everywhere, so trying
     /// it never overwrites the yab someone uses.
-    static var command: String { Store.development ? "yab-dev" : "yab" }
+    static var command: String { Store.phantom ? "yab-phantom" : Store.development ? "yab-dev" : "yab" }
     /// One name for the skill and the MCP server, with "browser" in it: an
     /// agent often sees only names (a skill's in its list, a deferred tool's
     /// mcp__yab-browser__click) and "yab" alone tells it nothing.
@@ -514,7 +514,8 @@ enum AgentSetup {
     /// this one sets up, so an agent isn't offered two browsers, and only
     /// where they name a Fast or a yab app.
     private static var retired: (servers: [String], skills: [String], commands: [String]) {
-        Store.development
+        if Store.phantom { return ([], [], []) }
+        return Store.development
             ? (["yab-dev", "fast-dev"], ["fast-dev-browser"], ["fast-dev"])
             : (["yab", "fast"], ["fast-browser"], ["fast"])
     }

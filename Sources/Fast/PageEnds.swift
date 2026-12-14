@@ -97,10 +97,18 @@ final class PageEnds {
     /// never counted, nor anything that ended in company.
     func settle(_ batch: [Ended]) -> [(end: Ended, again: Bool)] {
         let now = clock()
-        let alone = Set(batch.map(\.id)).count == 1
+        let alone = batch.first.map { first in batch.allSatisfy { $0.id == first.id } } ?? false
+        #if PHANTOM_RUST
+        crashes = crashes.filter { now - ($0.value.last ?? now) < Self.window }
+        #endif
         return batch.map { end in
             guard alone, end.reason != .requested else { return (end: end, again: false) }
+            #if PHANTOM_RUST
+            let recent = PhantomServices.crashes(crashes[end.id] ?? [], now: now,
+                                                 window: Self.window, limit: Self.limit)
+            #else
             let recent = (crashes[end.id] ?? []).filter { now - $0 < Self.window } + [now]
+            #endif
             crashes[end.id] = recent
             return (end: end, again: recent.count >= Self.limit)
         }

@@ -366,11 +366,17 @@ extension Browser {
             var seen = stuck.seen[pid] ?? []
             seen.append((now, cpu))
             // A window's worth and the one reading before it.
+            #if PHANTOM_RUST
+            let overloaded = PhantomServices.overloaded(&seen, window: StuckWatch.window, share: StuckWatch.share)
+            stuck.seen[pid] = seen
+            #else
             while seen.count > 2, now.timeIntervalSince(seen[1].at) >= StuckWatch.window { seen.removeFirst() }
             stuck.seen[pid] = seen
             guard let first = seen.first else { continue }
             let span = now.timeIntervalSince(first.at)
-            guard span >= StuckWatch.window * 0.95, (cpu - first.cpu) / span >= StuckWatch.share else {
+            let overloaded = span >= StuckWatch.window * 0.95 && (cpu - first.cpu) / span >= StuckWatch.share
+            #endif
+            guard overloaded else {
                 stuck.unanswered[pid] = nil
                 continue
             }

@@ -98,10 +98,14 @@ final class PageStills {
     /// Owners whose still stands for a page built again in its place
     /// (`rehome(loose:)`), matched by `Key.looseRefusal`.
     private var loose: Set<UUID> = []
-    /// Bumped by `forget`: a picture asked for before it is dropped on arrival.
-    private var epochs: [UUID: Int] = [:]
-    /// Pictures asked for and not yet back, by owner.
-    private var asked: [UUID: CFTimeInterval] = [:]
+    /// Keep one request token per pending image through the background
+    /// conversion. A late callback cannot remove a newer request, and a
+    /// closed tab leaves no permanent entry in the cache.
+    private final class Capture: Sendable {
+        let start: CFTimeInterval
+        init(_ start: CFTimeInterval) { self.start = start }
+    }
+    private var asked: [UUID: Capture] = [:]
     /// The tabs a switch is likely to go to next: the space on screen and
     /// the pages in front of the spaces beside it (`near`). Theirs are kept
     /// whole; everyone else's are halved.
@@ -239,12 +243,12 @@ final class PageStills {
     func take(_ web: WKWebView, owner: UUID, key: Key, shy: Bool) {
         guard PageStills.on, key.size.width >= 32, key.size.height >= 32, key.scale > 0 else { return }
         let now = CACurrentMediaTime()
-        if let since = asked[owner], now - since < 4 { return }
+        if let request = asked[owner], now - request.start < 4 { return }
         // Pictured a moment ago for the same: going back and forth between
         // two tabs pictures each once, not on every switch.
         if let kept = stills[owner], kept.key.refusal(for: key) == nil, now - kept.drawn < 2 { return }
-        asked[owner] = now
-        let epoch = epochs[owner, default: 0]
+        let request = Capture(now)
+        asked[owner] = request
         let configuration = WKSnapshotConfiguration()
         // What it shows now: a page leaving the window draws no more.
         configuration.afterScreenUpdates = false
@@ -254,12 +258,12 @@ final class PageStills {
                 guard let self else { return }
                 let heard = CACurrentMediaTime()
                 defer { self.mainMs.append((CACurrentMediaTime() - heard) * 1000) }
-                self.asked[owner] = nil
+                guard self.asked[owner] === request else { return }
                 // WebKit's own bitmap, never redrawn here (NSImage.cgImage
                 // would draw it again on this thread).
                 guard let image, let rep = image.representations.first,
-                      let picture = rep.cgImage(forProposedRect: nil, context: nil, hints: nil),
-                      self.epochs[owner, default: 0] == epoch else {
+                      let picture = rep.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+                    self.asked[owner] = nil
                     self.failed += 1
                     return
                 }
@@ -268,7 +272,9 @@ final class PageStills {
                     let surface = PageStills.surface(from: picture, pixels: pixels)
                     DispatchQueue.main.async {
                         MainActor.assumeIsolated {
-                            guard let surface, self.epochs[owner, default: 0] == epoch else {
+                            guard self.asked[owner] === request else { return }
+                            self.asked[owner] = nil
+                            guard let surface else {
                                 self.failed += 1
                                 return
                             }
@@ -297,13 +303,13 @@ final class PageStills {
         }
         guard matches() else { return }
         let now = CACurrentMediaTime()
-        if let since = asked[owner], now - since < 4 { return }
+        if let request = asked[owner], now - request.start < 4 { return }
         // A whole page's picture from the renderer each time, and a still only
         // stands in for the 10-15 ms until the page's own frame: leaving a tab
         // again with the same view of the same page takes no new one.
         if let kept = stills[owner], kept.key.refusal(for: key) == nil, now - kept.drawn < 30 { return }
-        asked[owner] = now
-        let epoch = epochs[owner, default: 0]
+        let request = Capture(now)
+        asked[owner] = request
         let pixels = CGSize(width: (key.size.width * key.scale).rounded(), height: (key.size.height * key.scale).rounded())
         // The page was just pictured whole as it is now, for the tone's look
         // after the scroll that brought this still (ChromiumPage.RecentWhole):
@@ -315,7 +321,7 @@ final class PageStills {
                     .cgImage(forProposedRect: nil, context: nil, hints: nil)
                 let surface = picture.flatMap { Self.surface(from: $0, pixels: pixels) }
                 DispatchQueue.main.async {
-                    guard self.epochs[owner, default: 0] == epoch else { return }
+                    guard self.asked[owner] === request else { return }
                     self.asked[owner] = nil
                     guard let surface, matches() else { self.failed += 1; return }
                     self.captures += 1
@@ -330,16 +336,18 @@ final class PageStills {
         // Asked now, ahead of the page's hide (the stage calls this before the
         // page leaves it): Chromium pictures a page only while it is shown.
         page.snapshotInOrder(PageShot(afterUpdates: false, brief: true)) { [weak self] image, _ in
-            guard let self, self.epochs[owner, default: 0] == epoch, matches() else { return }
-            self.asked[owner] = nil
-            guard let picture = image?.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            guard let self, self.asked[owner] === request else { return }
+            guard matches(), let picture = image?.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+                self.asked[owner] = nil
                 self.failed += 1
                 return
             }
             self.queue.async {
                 let surface = Self.surface(from: picture, pixels: pixels)
                 DispatchQueue.main.async {
-                    guard let surface, self.epochs[owner, default: 0] == epoch, matches() else { return }
+                    guard self.asked[owner] === request else { return }
+                    self.asked[owner] = nil
+                    guard let surface, matches() else { return }
                     self.captures += 1
                     self.captureMs.append((CACurrentMediaTime() - now) * 1000)
                     if self.captureMs.count > 200 { self.captureMs.removeFirst(100) }
@@ -424,13 +432,14 @@ final class PageStills {
     /// The page went somewhere else, slept or closed: its still is no
     /// longer it, and a picture still on its way is not either.
     func forget(_ owner: UUID) {
-        epochs[owner, default: 0] += 1
         asked[owner] = nil
         drop(owner)
     }
 
     func forgetAll() {
-        for owner in Array(stills.keys) { forget(owner) }
+        asked.removeAll()
+        stills.removeAll()
+        loose.removeAll()
     }
 
     private func drop(_ owner: UUID) {
@@ -446,6 +455,7 @@ final class PageStills {
 
     /// Memory short: everything but the few most recent goes; out, all of it.
     func relieve(critical: Bool) {
+        if critical { asked.removeAll() }
         let order = stills.values.sorted { $0.used > $1.used }
         for (index, still) in order.enumerated() where still.showing == 0 && (critical || index >= 2) {
             stills[still.owner] = nil
@@ -502,6 +512,14 @@ final class PageStills {
     /// halved (a quarter of the bytes); then, oldest first, stills go until
     /// what is left is within the budget. On a stage is never dropped.
     nonisolated static func plan(_ entries: [Entry], budget: Int, whole: Int) -> (reduce: [UUID], drop: [UUID]) {
+        #if PHANTOM_RUST
+        return PhantomTabPolicy.previews(entries, budget: budget, whole: whole)
+        #else
+        return swiftPlan(entries, budget: budget, whole: whole)
+        #endif
+    }
+
+    nonisolated static func swiftPlan(_ entries: [Entry], budget: Int, whole: Int) -> (reduce: [UUID], drop: [UUID]) {
         let order = entries.sorted { $0.used > $1.used }
         var reduce: [UUID] = []
         var sizes: [UUID: Int] = [:]
@@ -694,7 +712,13 @@ extension Browser {
     /// page left in front of each space either side of this one, which two
     /// fingers or ⌃N reach next (PageStills.keepNear).
     var stillsNear: Set<Tab.ID> {
+        #if PHANTOM_RUST
+        let row = tabs
+        let activity = PhantomTabPolicy.lifecycle(row, active: activeID, pair: stagePair, recent: recent)
+        var near = Set(row.indices.compactMap { activity[$0].nearby ? row[$0].id : nil })
+        #else
         var near = Set(tabs.map(\.id))
+        #endif
         let order = turnOrder.map(\.id)
         if let here = order.firstIndex(of: spaceID), order.count > 1 {
             for step in [-1, 1] {

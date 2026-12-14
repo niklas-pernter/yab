@@ -1,6 +1,15 @@
 // swift-tools-version: 6.0
 import PackageDescription
 
+// Only the Phantom builder supplies a native archive. Other Yab builds
+// and ordinary swift test runs have no Rust toolchain dependency.
+let phantomTabs = Context.environment["YAB_PHANTOM_TABS"]
+let phantomSettings: [SwiftSetting] = phantomTabs == nil ? [] : [
+    .define("PHANTOM_RUST"),
+    .unsafeFlags(["-I", Context.packageDirectory + "/Rust/PhantomTabs/include"])
+]
+let phantomLink: [LinkerSetting] = phantomTabs.map { [.unsafeFlags(["-Xlinker", $0])] } ?? []
+
 let package = Package(
     name: "Fast",
     platforms: [.macOS("15.4")],
@@ -71,13 +80,13 @@ let package = Package(
             // Same reasoning as the canvas app next door: the whole interface is
             // main-thread by nature, and Swift 6's strict isolation buys nothing
             // here but ceremony.
-            swiftSettings: [.swiftLanguageMode(.v5)],
+            swiftSettings: [.swiftLanguageMode(.v5)] + phantomSettings,
             // SwiftPM stamps the binary as built against the deployment
             // target's SDK, and AppKit takes that at its word: every control
             // is drawn the way macOS 15 drew it. Stamped with the SDK it is
             // actually built with, the settings window, menus and alerts get
             // the current look.
-            linkerSettings: [.unsafeFlags(["-Xlinker", "-platform_version", "-Xlinker", "macos", "-Xlinker", "15.4", "-Xlinker", "26.0"])]
+            linkerSettings: [.unsafeFlags(["-Xlinker", "-platform_version", "-Xlinker", "macos", "-Xlinker", "15.4", "-Xlinker", "26.0"])] + phantomLink
         ),
         // What ./bench can't see: the pure parts, parsers and rules, held to
         // fixed inputs. `swift test`. One folder, a file per area.
@@ -85,7 +94,7 @@ let package = Package(
             name: "FastTests",
             dependencies: ["Fast", "SyncKit", "YabDesign", "YabStore", "MailCore", "MailCoreFakes", "YabUpdate"],
             path: "Tests/FastTests",
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            swiftSettings: [.swiftLanguageMode(.v5)] + phantomSettings
         ),
         // Gmail kept in memory and old mail stores, for both test targets.
         .target(

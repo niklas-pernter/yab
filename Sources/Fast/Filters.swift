@@ -135,6 +135,19 @@ enum Filters {
     static func convert(_ texts: [String], trusted: Set<Int> = []) -> Rules {
         // Lines cut on bytes rather than characters: a few megabytes of
         // text, and walking it character by character was most of the time.
+        #if PHANTOM_RUST
+        var lines: [(text: String, badfilter: Bool, skip: Bool)] = []
+        var skipLines: [String] = []
+        var taken = Set<String>()
+        for (index, text) in texts.enumerated() {
+            let trustedSource = trusted.contains(index)
+            PhantomServices.filterLines(text) { line, badfilter, skip in
+                if badfilter, let undone = unbadfilter(line) { taken.insert(undone) }
+                if skip, trustedSource { skipLines.append(line) }
+                lines.append((line, badfilter, skip))
+            }
+        }
+        #else
         var lines: [String] = []
         var skipLines: [String] = []
         for (index, text) in texts.enumerated() {
@@ -150,20 +163,27 @@ enum Filters {
         for line in lines where line.contains("badfilter") {
             if let undone = unbadfilter(line) { taken.insert(undone) }
         }
+        #endif
 
         var rules = Rules()
         // An identical block after the exceptions still has work to do.
         // Deduplicate within its output group, not across rule precedence.
         var seen = Set<PlacedRule>()
         var hides = Hides()
-        for line in lines {
+        for source in lines {
+            #if PHANTOM_RUST
+            let (line, badfilter, skip) = source
+            #else
+            let line = source
             if line.hasPrefix("!") || line.hasPrefix("[") { continue }
+            let badfilter = line.contains("badfilter"), skip = line.contains("urlskip=")
+            #endif
             // A $urlskip line is a skip (above), never a block of its own.
-            if line.contains("urlskip="), skipParts(line) != nil {
+            if skip, skipParts(line) != nil {
                 rules.skipped += 1
                 continue
             }
-            if taken.contains(line) || line.contains("badfilter") {
+            if taken.contains(line) || badfilter {
                 rules.skipped += 1
                 continue
             }

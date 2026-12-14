@@ -29,6 +29,9 @@ extension Browser {
         let count = ids.count
         let top = min(max(keptEnd, 0), count)
         guard let source, ids.indices.contains(source) else { return top }
+        #if PHANTOM_RUST
+        return PhantomWorkspace.landing(ids, parents: linkedFrom, from: source, top: top, paired: paired)
+        #else
         let from = ids[source]
         // Below the page, or under the line when the page is above it.
         var at = source < keptEnd ? top : min(source + (paired ? 2 : 1), count)
@@ -40,6 +43,7 @@ extension Browser {
             at += 1
         }
         return at
+        #endif
     }
 
     /// Where a tab `source`'s page opens goes now.

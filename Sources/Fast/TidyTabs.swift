@@ -75,16 +75,39 @@ extension Browser {
         let free = Set(tidyTabsLoose.map(\.id))
         var used = Set<Tab.ID>()
         var made: [(nest: Nest, tabs: [Tab])] = []
+        #if PHANTOM_RUST
+        // A model can return after a reorder or a replacement under the
+        // same ID. Map the requested tabs to the current row once, then
+        // check identity and eligibility before admitting each group.
+        let row = tabs
+        let slots = PhantomWorkspace.positions(row.map(\.id), of: loose.map(\.id))
+        #endif
         for group in groups {
+            #if PHANTOM_RUST
+            var seen = Set<Int>()
+            let positions = group.tabs.compactMap { i -> Int? in
+                guard slots.indices.contains(i) else { return nil }
+                let at = slots[i]
+                guard row.indices.contains(at), row[at] === loose[i], free.contains(row[at].id),
+                      !used.contains(row[at].id), seen.insert(at).inserted else { return nil }
+                return at
+            }
+            let members = positions.sorted().map { row[$0] }
+            #else
             let members = group.tabs.compactMap { $0 >= 0 && $0 < loose.count ? loose[$0] : nil }
                 .filter { free.contains($0.id) && !used.contains($0.id) }
+            #endif
             guard members.count >= 2 else { continue }
             members.forEach { used.insert($0.id) }
             let nest = Nest(name: group.name)
             nest.fleeting = true
             nest.born = Date()
             // In the row's order within each folder.
+            #if PHANTOM_RUST
+            made.append((nest, members))
+            #else
             made.append((nest, tabs.filter { tab in members.contains { $0 === tab } }))
+            #endif
         }
         guard !made.isEmpty else { return }
         let order = Dictionary(uniqueKeysWithValues: tabs.enumerated().map { ($1.id, $0) })

@@ -452,10 +452,18 @@ final class NativeControl {
         }
         // The first tab at each address, for the ones after it: "close my
         // duplicates" (tabs.close).
+        #if PHANTOM_RUST
+        let duplicates = PhantomWorkspace.duplicates(browser.tabs, shared: browser.sharedPins ?? [])
+        func duplicate(_ tab: Tab) -> String { duplicates[tab.id]?.uuidString ?? "" }
+        #else
         var firstAt: [String: UUID] = [:]
         for tab in browser.tabs where !tab.shy && !tab.bench {
             if let key = Self.sameAddress(tab), firstAt[key] == nil { firstAt[key] = tab.id }
         }
+        func duplicate(_ tab: Tab) -> String {
+            return Self.sameAddress(tab).flatMap { firstAt[$0] }.flatMap { $0 == tab.id ? nil : $0.uuidString } ?? ""
+        }
+        #endif
         func metadata(_ tab: Tab) -> [String: Any] {
             var url = tab.address.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
             url?.query = nil; url?.fragment = nil; url?.user = nil; url?.password = nil; url?.path = ""
@@ -468,7 +476,7 @@ final class NativeControl {
                     "ownedByTask": tab.agent == session.id, "resourceVersion": changes.version("tab:" + tab.id.uuidString, tabState(tab)),
                     // When the user last looked at it: "close what I haven't used in a week".
                     "lastUsed": tab.touched.ISO8601Format(),
-                    "duplicateOf": Self.sameAddress(tab).flatMap { firstAt[$0] }.flatMap { $0 == tab.id ? nil : $0.uuidString } ?? ""]
+                    "duplicateOf": duplicate(tab)]
         }
         let shared = browser.sharedPins ?? []
         let visible = (browser.tabs + shared.filter { pin in !browser.tabs.contains { $0 === pin } }).filter { !$0.shy }

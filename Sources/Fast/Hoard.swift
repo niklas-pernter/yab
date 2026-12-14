@@ -297,7 +297,11 @@ final class Hoard: ObservableObject {
     static func observeProgress(_ progress: Progress, report: @escaping (Step) -> Void) -> NSKeyValueObservation {
         let gate = Gate()
         return progress.observe(\.completedUnitCount, options: [.initial, .new]) { progress, _ in
+            #if PHANTOM_RUST
+            guard gate.pass(received: progress.completedUnitCount, total: progress.totalUnitCount) else { return }
+            #else
             guard gate.pass(done: progress.fractionCompleted >= 1) else { return }
+            #endif
             let total = progress.totalUnitCount
             report(Step(fraction: total > 0 ? progress.fractionCompleted : nil,
                         got: progress.completedUnitCount, total: total))
@@ -1082,9 +1086,20 @@ final class Hoard: ObservableObject {
 /// last one. Called on whatever thread WebKit reports on.
 private final class Gate: @unchecked Sendable {
     private var lock = os_unfair_lock()
+    #if PHANTOM_RUST
+    private var meter = PhantomProgress()
+    #else
     private var last: CFTimeInterval = 0
+    #endif
     private let every: CFTimeInterval = 0.05
 
+    #if PHANTOM_RUST
+    func pass(received: Int64, total: Int64) -> Bool {
+        os_unfair_lock_lock(&lock)
+        defer { os_unfair_lock_unlock(&lock) }
+        return meter.pass(now: CACurrentMediaTime(), every: every, received: received, total: total)
+    }
+    #else
     func pass(done: Bool) -> Bool {
         os_unfair_lock_lock(&lock)
         defer { os_unfair_lock_unlock(&lock) }
@@ -1093,6 +1108,7 @@ private final class Gate: @unchecked Sendable {
         last = now
         return true
     }
+    #endif
 }
 
 // MARK: - the button

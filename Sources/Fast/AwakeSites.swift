@@ -83,6 +83,11 @@ final class AwakeSites: ObservableObject {
 
     private func save(_ list: [String]) {
         sites = list
+        #if PHANTOM_RUST
+        if Store.phantom {
+            for tab in Tab.every where !tab.gone { tab.paceHiddenTimers() }
+        }
+        #endif
         Store.settings.set(list, forKey: Self.key)
     }
 }

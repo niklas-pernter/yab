@@ -1095,10 +1095,10 @@ final class Preferences: ObservableObject, Relaying {
         tidyDownloads = store.object(forKey: "tidy.downloads") as? Bool ?? false
         // From the two choices there were before: Send allowed was Bypass,
         // asking first in your tabs (or reading them only) was Ask. A
-        // build that isn't shipped starts at Bypass, so trying agents
+        // development test build starts at Bypass, so trying agents
         // there is never held up by a yes.
         agentsAsking = store.string(forKey: "agents.asking").flatMap(AgentAsking.init)
-            ?? (store.bool(forKey: "agents.commit-freely") || Store.testing || Store.development ? .bypass
+            ?? (store.bool(forKey: "agents.commit-freely") || Store.developerAccess ? .bypass
                 : ["ask", "read"].contains(store.string(forKey: "agents.tabs") ?? "") ? .ask : .auto)
         agentsMessages = store.bool(forKey: "agents.messages")
         agentsAskElsewhere = store.object(forKey: "agents.ask-elsewhere") as? Bool ?? true

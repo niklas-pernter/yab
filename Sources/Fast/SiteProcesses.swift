@@ -60,7 +60,7 @@ enum SiteProcesses {
     /// nil for a process of its own.
     static func sibling(for url: URL?, store: WKWebsiteDataStore) -> WKWebView? {
         guard on, let wanted = site(of: url), !mediaSites.contains(wanted) else { return nil }
-        guard let all = processes(), all.count >= limit else { return nil }
+        guard let all = processesAtLimit() else { return nil }
         var best: (view: WKWebView, load: Int)?
         for views in all {
             guard let view = views.first(where: { site(of: $0.url) == wanted && $0.configuration.websiteDataStore === store })
@@ -112,11 +112,15 @@ enum SiteProcesses {
 
     /// Every page process WebKit runs, by the views it serves (no
     /// footprints read: PageProcesses.census does that, and costs more).
-    private static func processes() -> [[WKWebView]]? {
+    private static func processesAtLimit() -> [[WKWebView]]? {
         let selector = NSSelectorFromString("_webContentProcessInfo")
         guard WKProcessPool.responds(to: selector) else { return nil }
         return autoreleasepool {
-            guard let list = WKProcessPool.perform(selector)?.takeUnretainedValue() as? [NSObject] else { return nil }
+            // Below the sharing threshold no existing page can be used.
+            // Check the native count before bridging every process and
+            // asking each one for all its views on each new tab.
+            guard let info = WKProcessPool.perform(selector)?.takeUnretainedValue() as? NSArray,
+                  info.count >= limit, let list = info as? [NSObject] else { return nil }
             let webViews = NSSelectorFromString("webViews")
             return list.map { info in info.responds(to: webViews) ? info.value(forKey: "webViews") as? [WKWebView] ?? [] : [] }
         }

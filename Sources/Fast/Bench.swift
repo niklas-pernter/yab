@@ -56,7 +56,7 @@ final class Bench {
     /// runs and yab Dev.
     /// And a caller that isn't Yab's own code (BenchCaller) only whether
     /// Yab is running: nothing of the person's, mail least of all.
-    nonisolated static func allowed(_ verb: String, session: Bool, yab: Bool = true, open: Bool = Store.testing || Store.development) -> Bool {
+    nonisolated static func allowed(_ verb: String, session: Bool, yab: Bool = true, open: Bool = Store.developerAccess) -> Bool {
         if testVerbs.contains(verb) { return open }
         if open { return true }
         if !yab { return anyone.contains(verb) }
@@ -312,7 +312,7 @@ final class Bench {
         // Whose code it is, asked of the kernel before a word is read: a
         // test run and yab Dev answer every program, as the bench's scripts
         // speak to them straight.
-        let yab = Store.testing || Store.development || BenchCaller.yab(fd)
+        let yab = Store.developerAccess || BenchCaller.yab(fd)
         let client = Client(fd: fd) { [weak self] request, answer in
             self?.handle(request, yab: yab, answer)
         } gone: { [weak self] client in
@@ -5528,7 +5528,17 @@ final class Bench {
             if request["forget"] as? Bool == true { PageStills.shared.forgetAll() }
             if let level = request["pressure"] as? Int { PageStills.shared.relieve(critical: level >= 4) }
             if request["reset"] as? Bool == true { PageStills.shared.resetCounts() }
-            answer(PageStills.shared.report)
+            var report = PageStills.shared.report
+            #if PHANTOM_RUST
+            if Store.testing, request["lifecycle"] as? Bool == true {
+                let row = PhantomTabPolicy.lifecycle(browser.tabs, active: browser.activeID,
+                                                     pair: browser.stagePair, recent: browser.recent)
+                var counts = [0, 0, 0, 0]
+                for tab in row { counts[Int(tab.tier)] += 1 }
+                report["lifecycle"] = counts
+            }
+            #endif
+            answer(report)
 
         case "switchwatch":
             // A tab picked, and where its page is on screen every frame

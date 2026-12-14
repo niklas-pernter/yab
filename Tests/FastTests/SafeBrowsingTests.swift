@@ -274,6 +274,7 @@ struct SafeBrowsingTests {
             // Still there a beat later: no back step under way.
             try await Task.sleep(nanoseconds: 300_000_000)
             #expect(requireNativeWebKitFixture(tab, "SafeBrowsingTests").url == here)
+            #expect(tab.title == "Where you were")
             #expect(requireNativeWebKitFixture(tab, "SafeBrowsingTests").backForwardList.backList.count == before)
         }
     }

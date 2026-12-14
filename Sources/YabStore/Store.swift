@@ -47,6 +47,10 @@ public enum Store {
     /// own folder and keychain items, so both can be open at once and
     /// nothing tried in one reaches the other.
     public static let development = Bundle.main.bundleIdentifier?.hasSuffix(".dev") == true
+    public static let phantom = Bundle.main.bundleIdentifier == "com.niklaspernter.phantom.dev"
+    /// A daily browser keeps the normal agent permission and caller checks,
+    /// even though it is locally built. Probes still use the test harness.
+    public static let developerAccess = testing || (development && !phantom)
     private static let prerelease = Bundle.main.bundleIdentifier?.hasSuffix(".prerelease.dev") == true
 
     /// What the app keeps its things under, its folder, its keychain
@@ -54,7 +58,7 @@ public enum Store {
     /// A copy delivered for one task (Code.app) names its own folder in its
     /// Info.plist (YabDataName), so it runs beside the other dev copies.
     public static let name: String = world.map { "Yab (\($0))" } ?? delivered ?? (prerelease ? "Yab Prerelease" : development ? "Yab Dev" : "Yab")
-    private static let delivered: String? = (Bundle.main.object(forInfoDictionaryKey: "YabDataName") as? String)
+    private static let delivered: String? = phantom ? "Yab Phantom" : (Bundle.main.object(forInfoDictionaryKey: "YabDataName") as? String)
         .flatMap { name in development && name.hasPrefix("Yab ") ? name : nil }
 
     /// What it kept them under until October 2026, when it was still called

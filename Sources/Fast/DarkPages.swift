@@ -728,8 +728,14 @@ final class DarkLists: @unchecked Sendable {
         return out
     }
 
-    /// Starts reading the fixes in the background.
-    func warm() { queue.async { [self] in _ = fixesNow() } }
+    /// For Phantom also build the site index before the first navigation.
+    /// The decision still reads it synchronously if a tab arrives first.
+    func warm() {
+        queue.async { [self] in
+            if Store.phantom { _ = darkNow() }
+            _ = fixesNow()
+        }
+    }
 
     /// For tests: lists given rather than read.
     func use(fixes: String, dark: String, own: String = "") {

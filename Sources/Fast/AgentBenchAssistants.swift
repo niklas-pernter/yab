@@ -84,7 +84,7 @@ extension Bench {
 
     /// For tests: what Settings › AI › Assistants would do by hand.
     func handleAgentAssistants(_ c: AgentCall) {
-        guard Store.testing || Store.development else { c.answer(["error": "agent-assistants only works on a --test run"]); return }
+        guard Store.developerAccess else { c.answer(["error": "agent-assistants only works on a --test run"]); return }
         let assistants = Assistants.shared
         let request = c.request
         switch request["act"] as? String ?? "list" {

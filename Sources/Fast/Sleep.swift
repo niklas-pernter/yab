@@ -168,7 +168,10 @@ extension Browser {
         // Going over to saving power puts down at once what has already
         // gone an hour unwatched, rather than at the next minute's look.
         Thrift.watch(self) { [weak self] on in
-            if on { self?.sleepIdle() }
+            if on {
+                if Store.phantom { self?.dropSpare() }
+                self?.sleepIdle()
+            }
         }
 
         // Pictures of sleeping tabs are for this run only: a tab brought
@@ -185,6 +188,9 @@ extension Browser {
     /// leaves four timers and an ear for memory running for good.
     func stopWatching() {
         stoppedWatching = true
+        #if PHANTOM_RUST
+        idleQueue.stop()
+        #endif
         dozing?.invalidate(); dozing = nil
         pressure?.cancel(); pressure = nil
         nextLook?.cancel(); nextLook = nil
@@ -260,7 +266,6 @@ extension Browser {
     func relief(now: TimeInterval) -> Tab? {
         let used = recentlyUsed()
         let able = (tabs + parkedTabs).filter { !passedOver.contains($0.id) && $0.idle(at: now) >= Self.seenGrace }
-        let older = able.filter { !used.contains($0.id) }
         // Heaviest by what its sleep gives back: a process two tabs share,
         // an opener and the window it opened, halved between them, since
         // one of them asleep leaves it running (PageProcesses).
@@ -268,6 +273,11 @@ extension Browser {
         func weight(_ tab: Tab) -> UInt64 {
             tab.builtPage.flatMap { shares?[ObjectIdentifier($0)] } ?? tab.weight
         }
+        #if PHANTOM_RUST
+        return PhantomTabPolicy.relief(able, recent: used, now: now,
+                                       reason: { awake(because: $0) }, weight: weight)
+        #else
+        let older = able.filter { !used.contains($0.id) }
         func heaviestOf(_ some: [Tab]) -> Tab? {
             some.map { ($0, weight($0)) }.max { a, b in a.1 != b.1 ? a.1 < b.1 : a.0.idle(at: now) < b.0.idle(at: now) }?.0
         }
@@ -282,6 +292,7 @@ extension Browser {
             let reason = awake(because: $0)
             return reason == nil || Self.lastToGo.contains(reason ?? "")
         }
+        #endif
     }
 
     /// Every tab that has gone long enough without being looked at, the one
@@ -289,7 +300,11 @@ extension Browser {
     func sleepIdle(within given: TimeInterval? = nil) {
         guard prefs.sleepsTabs else { return }
         let idle = idleTabs(within: given ?? Browser.sleepAfter, now: AwakeClock.now)
+        #if PHANTOM_RUST
+        idleQueue.schedule(idle.filter { $0.builtPage?.engine != .chromium }, in: self)
+        #else
         for tab in idle where tab.builtPage?.engine != .chromium { self.sleep(tab, reason: .idle) }
+        #endif
         // Chromium pages answer the draft probe through one helper: 130 at
         // once all missed `pageAnswer` and none slept ("not answering").
         // A few at a time, each batch after the last has answered.
@@ -313,9 +328,14 @@ extension Browser {
     /// counts for nothing.
     func idleTabs(within wait: TimeInterval, now: TimeInterval) -> [Tab] {
         let used = recentlyUsed()
+        #if PHANTOM_RUST
+        return PhantomTabPolicy.idle(tabs + parkedTabs, recent: used, wait: wait, now: now)
+            .filter { awake(because: $0) == nil }
+        #else
         return (tabs + parkedTabs)
             .filter { $0.idle(at: now) >= wait && !$0.revisited && !used.contains($0.id) && awake(because: $0) == nil }
             .sorted { $0.idle(at: now) > $1.idle(at: now) }
+        #endif
     }
 
     private static var notedChromiumSleep = false
@@ -430,6 +450,12 @@ extension Browser {
             if let page {
                 guard !tab.gone, tab.builtPage === page, tab.engineNavigationRevision == revision else { return "page changed" }
             }
+            #if PHANTOM_RUST
+            if reason == .idle && (self.stoppedWatching || !self.prefs.sleepsTabs || tab.gone ||
+                                   tab.engineNavigationRevision != revision || tab.revisited) {
+                return "page changed"
+            }
+            #endif
             var skipped = waiving
             if let requestedVisit, tab.visits == requestedVisit { skipped.insert("on screen") }
             if let reason = self.awake(because: tab, waiving: skipped) { return reason }
@@ -579,6 +605,11 @@ enum Thrift {
         }
         guard now != on else { return }
         on = now
+        #if PHANTOM_RUST
+        if Store.phantom {
+            for tab in Tab.every where !tab.gone { tab.paceHiddenTimers() }
+        }
+        #endif
         for watcher in watchers where watcher.owner() != nil { watcher.changed(now) }
     }
 }

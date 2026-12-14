@@ -6,6 +6,7 @@
 #   ./build.sh                 yab Dev, the development build, beside yab:
 #                                its own bundle id, data and keychain items,
 #                                the blueprint icon, never updated
+#   ./build.sh phantom         Yab Phantom, a separate personal development app
 #   ./build.sh release prod    yab itself, the app that ships, without packing it
 #   ./build.sh release dmg     + build/yab.dmg, build/yab.zip and
 #                                build/appcast.json, signed with Developer ID
@@ -44,6 +45,16 @@ FARM_RUNTIME="$HOME/.local/state/yab-farm/runtime/farm.py"
 if [ -f "$FARM_RUNTIME" ]; then /usr/bin/python3 "$FARM_RUNTIME" _may_run_here || exit 1; fi
 CONFIG="${1:-release}"
 STEP="${2:-app}"
+PHANTOM=0
+# A personal, side-by-side development app. Never restore an assembled
+# Yab Dev bundle here or let a Phantom bundle enter the normal app cache.
+if [ "$CONFIG" = phantom ]; then
+  [ "$#" = 1 ] || { echo 'usage: ./build.sh phantom' >&2; exit 2; }
+  PHANTOM=1
+  CONFIG=release
+  export YAB_APP_CACHE=0 YAB_SIGN_IDENTITY=- YAB_CEF=0
+  unset YAB_APP_HIT YAB_TASK_NAME
+fi
 case "$STEP" in prod|dmg|ship) . scripts/release/xcode-env.sh ;; esac
 # A disposable launch preview has its own bundle metadata and never enters
 # the ordinary dev-app cache, whose key is shared with normal builds.
@@ -142,6 +153,11 @@ if [ -z "${YAB_BUILD_LOCK_HELD:-}" ]; then
   exec lockf -k build/.app.lock lockf -k -s "${YAB_BUILD_LOCK:-/tmp/yab-build.lock}" env YAB_BUILD_LOCK_HELD=1 bash "$0" "$@"
 fi
 export YAB_BUILD_ACTIVE=1
+unset YAB_PHANTOM_TABS
+if [ "$PHANTOM" = 1 ]; then
+  YAB_PHANTOM_TABS="$(scripts/phantom-rust "$ARCH_KEY")"
+  export YAB_PHANTOM_TABS
+fi
 
 # How this build ended, for ./runs: what it was, the tree, the session that
 # asked and the exit code, a record in ~/Library/Caches/yab-runs/done.
@@ -167,7 +183,11 @@ if [ "$STEP" = "app" ]; then
   DISPLAY_NAME="yab Dev"
   USER_DISPLAY_NAME="Yab Dev"
   BUNDLE_ID="dev.serafim.fast.dev"
-  if [ "${YAB_LAUNCH_PREVIEW:-}" = 1 ]; then
+  if [ "$PHANTOM" = 1 ]; then
+    DISPLAY_NAME="Yab Phantom"
+    USER_DISPLAY_NAME="$DISPLAY_NAME"
+    BUNDLE_ID="com.niklaspernter.phantom.dev"
+  elif [ "${YAB_LAUNCH_PREVIEW:-}" = 1 ]; then
     BUNDLE_ID="dev.serafim.fast.launcharrival.dev"
   fi
 else
@@ -253,6 +273,10 @@ fi
 # Swift Build and native SwiftPM use different product layouts. Ask the
 # selected engine, so a stale legacy symlink cannot supply an older binary.
 BINARY="$(swift build -c "$BUILD_CONFIG" --scratch-path "$SCRATCH" --show-bin-path)/Fast"
+if [ "$PHANTOM" = 1 ] && ! nm -gU "$BINARY" | grep ' _phantom_switch$' >/dev/null; then
+  echo "Phantom binary is missing the Rust tab core" >&2
+  exit 1
+fi
 # Universal: the other architecture compiled the same way in a scratch path
 # of its own, and each executable joined from the two.
 if [ "$UNIVERSAL" = 1 ]; then
@@ -742,6 +766,9 @@ fi # YAB_APP_HIT
 # Where this build looks for newer ones. Left out when there is nowhere to
 # look, and then the app never checks: see Updater.feed.
 # yab Dev is never updated: it is whatever was last built here.
+if [ "$PHANTOM" = 1 ]; then
+  /usr/libexec/PlistBuddy -c "Add :YabDataName string $DISPLAY_NAME" "$APP/Contents/Info.plist"
+fi
 if [ -n "${YAB_DOWNLOAD_URL:-}" ] && [ "$STEP" != "app" ]; then
   /usr/libexec/PlistBuddy -c "Add :YabFeed string ${YAB_DOWNLOAD_URL%/}/appcast.json" "$APP/Contents/Info.plist"
 fi
@@ -862,6 +889,12 @@ elif [ -n "$IDENTITY" ]; then
     --entitlements "$ENTITLEMENTS" \
     ${SIGN_KEYCHAIN_ARGS[@]+"${SIGN_KEYCHAIN_ARGS[@]}"} --sign "$IDENTITY" "$APP"
   echo "signed as: $IDENTITY"
+elif [ "$PHANTOM" = 1 ]; then
+  # Keep the personal WebKit build hardened even without a Developer ID.
+  # Only the app needs the media and personal data permission entitlements.
+  codesign --force --deep --options runtime --sign - "$APP"
+  codesign --force --options runtime --identifier "$BUNDLE_ID.updater" --sign - "$UPDATER"
+  codesign --force --options runtime --entitlements "$ENTITLEMENTS" --sign - "$APP"
 else
   codesign --force --deep --sign - "$APP"
   codesign --force --identifier "$BUNDLE_ID.updater" --sign - "$UPDATER"

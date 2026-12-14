@@ -893,7 +893,7 @@ final class ChromiumDRMCookies: NSObject, WKHTTPCookieStoreObserver {
         func counts(_ changes: [ChromiumDRMCookieMerge.Change]) -> String {
             let set = changes.filter { $0.cookie != nil }.count
             var said = "set \(set), deleted \(changes.count - set)"
-            if Store.testing || Store.development {
+            if Store.developerAccess {
                 let names = changes.map { ($0.cookie == nil ? "-" : "+") + ($0.key.split(separator: "\n").last.map(String.init) ?? "") }
                 said += " [" + names.prefix(12).joined(separator: " ") + "]"
             }

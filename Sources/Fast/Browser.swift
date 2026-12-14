@@ -154,6 +154,9 @@ final class Browser: NSObject, ObservableObject, Relaying {
     private(set) var tabs: [Tab] = [] {
         willSet { relay.send(\.tabs, newValue) }
         didSet {
+            #if PHANTOM_RUST
+            tabLocations = PhantomTabLocations()
+            #endif
             ChromiumTabGroups.shared.changed()
             refreshBackSources()
             // An empty column asks for a page again. A kept tab arriving
@@ -406,8 +409,28 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// The tab out in the little window. Among every space's tabs, as
     /// `land` looks: a call stays floating while its space is put away.
     var floatedTab: Tab? { floating.flatMap { id in everyTab.first { $0.id == id } } }
+    #if PHANTOM_RUST
+    @ObservationIgnored private var tabLocations = PhantomTabLocations()
+    #endif
+
+    private func tabIndex(_ id: Tab.ID?) -> Int? {
+        guard let id else { return nil }
+        #if PHANTOM_RUST
+        let row = tabs
+        return tabLocations.find(id, in: row)
+        #else
+        return tabs.firstIndex { $0.id == id }
+        #endif
+    }
+
     /// The tab with this id in the row on screen, nil for none.
-    func tab(id: Tab.ID?) -> Tab? { id.flatMap { id in tabs.first { $0.id == id } } }
+    func tab(id: Tab.ID?) -> Tab? {
+        #if PHANTOM_RUST
+        return tabIndex(id).map { tabs[$0] }
+        #else
+        return id.flatMap { id in tabs.first { $0.id == id } }
+        #endif
+    }
 
     /// Everything there is to set. Held here so the whole window redraws when
     /// one of them changes.
@@ -1232,7 +1255,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// once, kept until the tabs or the one in front change.
     var active: Tab? {
         if let found = activeFound, found.id == activeID { return found.tab }
-        let tab = tabs.first { $0.id == activeID }
+        let tab = self.tab(id: activeID)
         activeFound = (activeID, tab)
         return tab
     }
@@ -2901,6 +2924,9 @@ final class Browser: NSObject, ObservableObject, Relaying {
     @ObservationIgnored var nameTop: CGFloat?
     /// The minute-by-minute look for tabs to put to sleep, and the ear for
     /// macOS saying memory is short. See Sleep.swift.
+    #if PHANTOM_RUST
+    @ObservationIgnored let idleQueue = PhantomSleepQueue()
+    #endif
     @ObservationIgnored var dozing: Timer?
     let stuck = StuckWatch()
     @ObservationIgnored var pressure: DispatchSourceMemoryPressure?
@@ -2967,7 +2993,12 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// is written at once, so sync carries it to the other devices in a
     /// moment (R8, Phone/Reference/digest/sync-ios.md); titles and the like
     /// wait out the second.
-    @ObservationIgnored private var writtenShape: [String] = []
+    private struct SavedTab: Equatable {
+        let id: UUID
+        let kept: Bool
+        let pin: String
+    }
+    @ObservationIgnored private var writtenShape: [SavedTab] = []
     @ObservationIgnored private var rushing = false
     /// The observer for `yab setup` turning agents on, removed with the window.
     @ObservationIgnored private var cliAllowed: NSObjectProtocol?
@@ -3692,10 +3723,10 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// What sync's row is made of, per tab: its id, kept, pinned.
     /// Only tabs `writeRow` writes: a new tab without its address yet isn't
     /// in it, so it is written at once when the address comes.
-    private var rowShape: [String] {
+    private var rowShape: [SavedTab] {
         tabs.compactMap { tab in
             guard !tab.shy, !tab.bench, let url = tab.pending ?? tab.address, Session.writes(url, pinned: tab.pin != nil) else { return nil }
-            return "\(tab.id.uuidString)\(tab.kept ? "+" : "")\(tab.pin ?? "")"
+            return SavedTab(id: tab.id, kept: tab.kept, pin: tab.pin ?? "")
         }
     }
 
@@ -3713,7 +3744,12 @@ final class Browser: NSObject, ObservableObject, Relaying {
         Spaces.pageCounts[space] = nil
         let shared = space == Space.pinsID
         if !shared { settleShared(tabs, in: space) }
+        #if PHANTOM_RUST
+        var written: [Tab.ID] = []
+        written.reserveCapacity(tabs.count)
+        #else
         var written: [Tab.ID: Int] = [:]
+        #endif
         // The space's kept tabs and pins, every window's (KeptEverywhere.swift),
         // each under its key; in a window other than the first, marked so,
         // and keyed the first time with a key of their own, never the tab's
@@ -3735,11 +3771,20 @@ final class Browser: NSObject, ObservableObject, Relaying {
                 list.append(entry)
                 if mirrors { entry.shared = true }
             }
+            #if PHANTOM_RUST
+            written.append(tab.id)
+            #else
             written[tab.id] = written.count
+            #endif
             return entry
         }
         // Pairs by where their two stand in what was written: a tab left
         // out, a private one, takes its pair with it.
+        #if PHANTOM_RUST
+        let mapped = PhantomWorkspace.save(pairs, active: activeID, written: written)
+        let kept = mapped.pairs
+        let front = mapped.front ?? (shared ? nil : sharedFront(activeID))
+        #else
         let kept = pairs.compactMap { pair -> Session.Pair? in
             guard let a = written[pair.first], let b = written[pair.second] else { return nil }
             return Session.Pair(first: a, second: b, share: Double(pair.share))
@@ -3748,6 +3793,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // a blank one): none in front when it comes back, not its first pin
         // or folder tab woken for it.
         let front = activeID.flatMap { written[$0] } ?? (shared ? nil : sharedFront(activeID))
+        #endif
         Session.write(
             now: now,
             space: space,
@@ -4351,7 +4397,12 @@ final class Browser: NSObject, ObservableObject, Relaying {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { finish() }
             return
         }
+        let previous = Store.phantom && !early ? active : nil
         finishSelect(tab)
+        if let previous, activeID == tab.id, stagePair == nil, !splitBook.frozen,
+           stages.compactMap({ $0 }).count == 1, pair(of: tab.id) == nil {
+            StageView.beginLiveSwitch(from: previous, to: tab)
+        }
     }
 
     /// A tab's page shown on the stage ahead of the switch, until the rest
@@ -4744,10 +4795,15 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// Today's tabs: only a page still live can replace it.
     func backTo(leaving tab: Tab, liveOnly: Bool = false) -> Tab? {
         let agents = Agents.shared
+        #if PHANTOM_RUST
+        let available = tabs.filter { $0.id != tab.id && !agents.sealed($0) }
+        return PhantomTabPolicy.back(available, liveOnly: liveOnly)
+        #else
         return tabs.lazy
             .filter { $0.id != tab.id && !agents.sealed($0) && !Switcher.agents($0)
                 && (!$0.asleep || (!liveOnly && $0.pin == nil && !$0.kept)) }
             .max { $0.touched < $1.touched }
+        #endif
     }
 
     /// Everything but these. Pinned tabs are put down rather than removed,
@@ -5472,7 +5528,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// in the column and on top alike: shut, it is one row you didn't ask
     /// to walk into. A sealed one's always, its folder made yet or not.
     func step(_ direction: Int) {
-        guard tabs.count > 1, let here = tabs.firstIndex(where: { $0.id == activeID }) else { return }
+        guard tabs.count > 1, let here = tabIndex(activeID) else { return }
         let shut = passed()
         guard let next = Browser.stepped(from: here, by: direction, skipping: shut) else { return }
         select(tabs[next])
@@ -5497,6 +5553,9 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// Where a step from `here` lands, round the ends, passing every index
     /// `skipping` marks; nil when there is nowhere else to go.
     nonisolated static func stepped(from here: Int, by direction: Int, skipping: [Bool]) -> Int? {
+        #if PHANTOM_RUST
+        return PhantomTabPolicy.step(from: here, by: direction, skipping: skipping)
+        #else
         let count = skipping.count
         guard count > 1, direction != 0 else { return nil }
         let way = direction > 0 ? 1 : -1
@@ -5506,6 +5565,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             if !skipping[at] { return at }
         }
         return nil
+        #endif
     }
 
     /// ⌘1 to ⌘8 by place among the tabs you can reach: tabs under a shut

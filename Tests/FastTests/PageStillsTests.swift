@@ -305,7 +305,8 @@ struct PageStillsTests {
 
     /// A picture asked for before its page went elsewhere is dropped when
     /// it comes back, never kept for the new document.
-    @Test func aPictureOnItsWayWhenThePageGoesIsDropped() async throws {
+    @Test(arguments: ["tab", "all", "pressure"])
+    func aPictureOnItsWayWhenThePageGoesIsDropped(_ event: String) async throws {
         PageStills.on = true
         PageStills.shared.forgetAll()
         let scene = Scene()
@@ -315,7 +316,11 @@ struct PageStillsTests {
         scene.stage.show(a, of: ida)
         try await loaded(a)
         PageStills.shared.take(a, owner: ida, key: PageStills.key(a, on: scene.stage), shy: true)
-        PageStills.shared.forget(ida)
+        switch event {
+        case "all": PageStills.shared.forgetAll()
+        case "pressure": PageStills.shared.relieve(critical: true)
+        default: PageStills.shared.forget(ida)
+        }
         try await Task.sleep(for: .milliseconds(600))
         #expect(!held(ida, a, on: scene.stage))
     }

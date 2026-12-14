@@ -1,0 +1,35 @@
+#!/bin/bash
+# Build the native tab policy for Phantom alone. stdout is the archive path.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if ! command -v cargo >/dev/null; then
+    export RUSTUP_HOME="$PWD/.build/phantom-toolchain/rustup"
+    export CARGO_HOME="$PWD/.build/phantom-toolchain/cargo"
+    export PATH="$CARGO_HOME/bin:$PATH"
+fi
+command -v cargo >/dev/null || { echo "Phantom needs Cargo and a native Rust toolchain." >&2; exit 1; }
+export CARGO_TARGET_DIR="$PWD/.build/phantom-tabs"
+manifest=Rust/PhantomTabs/Cargo.toml
+if [ "${1:-}" = test ]; then
+    cargo test --offline --locked --manifest-path "$manifest" >&2
+    shift
+    YAB_PHANTOM_TABS="$(scripts/phantom-rust)"
+    export YAB_PHANTOM_TABS
+    exec swift test "$@"
+fi
+export MACOSX_DEPLOYMENT_TARGET=15.4
+if [ "${1:-}" = universal ]; then
+    cargo build --offline --locked --release --manifest-path "$manifest" \
+        --target aarch64-apple-darwin --target x86_64-apple-darwin >&2
+    archive="$CARGO_TARGET_DIR/universal.a"
+    lipo -create "$CARGO_TARGET_DIR"/{aarch64,x86_64}-apple-darwin/release/libphantom_tabs.a -output "$archive"
+else
+    cargo build --offline --locked --release --manifest-path "$manifest" >&2
+    archive="$CARGO_TARGET_DIR/release/libphantom_tabs.a"
+fi
+# SwiftPM does not track changes to archives passed directly to the linker.
+# A different path makes a Rust-only change trigger a fresh link.
+tag="$(shasum -a 256 "$archive" | cut -c1-24)"
+named="$CARGO_TARGET_DIR/libphantom_tabs-$tag.a"
+if [ ! -f "$named" ]; then cp "$archive" "$named"; fi
+echo "$named"

@@ -234,6 +234,26 @@ extension Browser {
                 }
             }
         }
+        let allPairs = pairs + parked.filter { $0.key != spaceID }.values.flatMap(\.pairs)
+        #if PHANTOM_RUST
+        let recent = PhantomTabPolicy.order(pool, active: activeID, pairs: allPairs, limit: limit)
+        // Only walk the selected tabs once, including a full cross-space walk.
+        var selected: [Tab.ID: Space] = [:]
+        if !homes.isEmpty {
+            for tab in recent {
+                if let home = homes[tab.id] { selected[tab.id] = home }
+            }
+        }
+        return (recent, selected)
+        #else
+        let recent = Switcher.swiftOrder(pool, active: activeID, pairs: allPairs, limit: limit)
+        return (recent, homes.filter { id, _ in recent.contains { $0.id == id } })
+        #endif
+    }
+}
+
+extension Switcher {
+    static func swiftOrder(_ pool: [Tab], active activeID: Tab.ID?, pairs allPairs: [Pair], limit: Int?) -> [Tab] {
         // An agent's own tabs aren't yours to come back to, here as in
         // the other spaces, unless you kept one or are on it now.
         let sorted = pool
@@ -241,12 +261,13 @@ extension Browser {
             .filter { ($0.pin == nil && !$0.kept) || !$0.asleep }
             .sorted { ($0.id == activeID ? .distantFuture : $0.touched) > ($1.id == activeID ? .distantFuture : $1.touched) }
         // A pair is one tab, here and in the other spaces alike.
-        let kept = Set(Switcher.onePerPair(sorted.map(\.id), pairs: pairs + parked.filter { $0.key != spaceID }.values.flatMap(\.pairs)))
+        let kept = Set(Switcher.onePerPair(sorted.map(\.id), pairs: allPairs))
         let eligible = sorted.filter { kept.contains($0.id) }
-        let recent = limit.map { Array(eligible.prefix($0)) } ?? eligible
-        return (recent, homes.filter { id, _ in recent.contains { $0.id == id } })
+        return limit.map { Array(eligible.prefix($0)) } ?? eligible
     }
+}
 
+extension Browser {
     /// ⌃Tab or ⌃⇧Tab. The first press opens the walk one step along, back to
     /// the tab before this one, or round to the oldest, and every press after
     /// takes one more step while ⌃ stays down.

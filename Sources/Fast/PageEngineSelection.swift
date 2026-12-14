@@ -9,6 +9,19 @@ import Darwin
 enum PageEngineSelection {
     static let key = "YabPageEngine"
 
+    // Phantom is WebKit-only, including probes. Don't read inherited
+    // developer flags or an engine choice copied from another build.
+    static var current: PageEngineKind? {
+        if Store.phantom { return .webKit }
+        return requested(defaults: Store.settings.string(forKey: key),
+                         environment: ProcessInfo.processInfo.environment["YAB_ENGINE"],
+                         permitted: Store.developerAccess, bundledChromium: bundledChromium)
+    }
+
+    static var chromiumAvailable: Bool {
+        !Store.phantom && supportsChromium && (bundledChromium || current == .chromium)
+    }
+
     static var supportsChromium: Bool {
         #if arch(arm64)
         return true

@@ -1109,6 +1109,18 @@ final class Folders: ObservableObject {
         for folder in made where folder.nest == nil {
             let open = !folder.sealed && isOpen(folder)
             let all = whole.contains(folder.id) || folder.members.count <= atOnce
+            #if PHANTOM_RUST
+            let kept = folder.members.map { folder.asking.contains($0) || $0 == active || $0 == focusedPartner }
+            let layout = PhantomWorkspace.folder(kept: kept, limit: all ? kept.count : atOnce,
+                                                 open: open, sealed: folder.sealed, carried: folder.id == carried,
+                                                 folding: folding.contains(folder.id))
+            hidden += layout.hidden
+            for (at, id) in folder.members.enumerated() {
+                let m = layout.members[at]
+                placed[id] = Place(folder: folder.id, chain: [folder.id], heads: at == 0 ? [folder.id] : [],
+                                   shown: m.shown, order: m.order, listed: m.listed, more: m.more)
+            }
+            #else
             var turn = 0
             var last: Tab.ID?
             var held = 0
@@ -1126,6 +1138,7 @@ final class Folders: ObservableObject {
                 }
             }
             if held > 0, let last { placed[last]?.more = held }
+            #endif
         }
         // Yours, a folder in a folder: each tab under the deepest folder
         // that holds it, and drawn in each above that, a row of each before

@@ -53,6 +53,22 @@ enum Web {
     /// YAB_TIMER_AUTO=0 turns it off, for the A/B.
     static let slowsHiddenTimers = ProcessInfo.processInfo.environment["YAB_TIMER_AUTO"] != "0"
 
+    /// Only idle, detached views are eligible. WebKit keeps loads and playing
+    /// media running. Preserve Energy Saver, test overrides and sites the
+    /// user or an agent needs running at their normal pace.
+    static func inactivePolicy(slow: Bool, saving: Bool) -> WKPreferences.InactiveSchedulingPolicy {
+        #if PHANTOM_RUST
+        switch PhantomTabPolicy.inactive(slow: slow, saving: saving) {
+        case 1: return .throttle
+        case 2: return .suspend
+        default: return .none
+        }
+        #else
+        if saving { return .suspend }
+        return slow ? .throttle : .none
+        #endif
+    }
+
     static func hiddenTimers(_ preferences: WKPreferences, slowDown: Bool) {
         let selector = NSSelectorFromString("_setHiddenPageDOMTimerThrottlingAutoIncreases:")
         guard preferences.responds(to: selector) else { return }
@@ -720,11 +736,16 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         // WebKit controllers and rule lists just to set a preference on a
         // page that does not exist yet. The configuration getter applies
         // the current policy when that page is actually needed.
-        guard Web.slowsHiddenTimers, let configuration = madeConfiguration else { return }
+        guard let configuration = madeConfiguration else { return }
         let slow = !bench && !AwakeSites.shared.keeps(address)
+        if Store.phantom, !Store.testing || (Store.measuring && Store.settings.object(forKey: "pages.inactive") == nil) {
+            let prefs = configuration.preferences
+            let policy = Web.inactivePolicy(slow: slow, saving: Thrift.on)
+            if prefs.inactiveSchedulingPolicy != policy { prefs.inactiveSchedulingPolicy = policy }
+        }
         guard slow != timersSlowed else { return }
         timersSlowed = slow
-        Web.hiddenTimers(configuration.preferences, slowDown: slow)
+        if Web.slowsHiddenTimers { Web.hiddenTimers(configuration.preferences, slowDown: slow) }
     }
     private(set) var loading = false {
         willSet { relay.send(\.loading, newValue) }
@@ -970,6 +991,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     /// alone may write it. Scrolling still updates only lightness (#334).
     func retone(fresh: Bool = false, color: Bool = true, confirming: Bool = false) {
         guard let web = builtPage, !isBlank, web.bounds.width > 0 else { return }
+        if deferToneUntilVisible() { return }
         reshade(web, fresh: fresh)
         guard color else { return }
         let ticket = toneGate.begin()
@@ -1008,11 +1030,26 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         }
     }
 
+    /// A page opened behind another tab can finish loading and change its
+    /// theme several times before it has a window. One fresh read on attach
+    /// covers all of those changes without painting an invisible page.
+    private func deferToneUntilVisible() -> Bool {
+        guard Store.phantom, let page = builtPage?.webKit, page.window == nil else { return false }
+        if page.pendingTone == nil {
+            page.pendingTone = { [weak self, weak page] in
+                guard let self, let page, self.builtPage === page else { return }
+                self.retone(fresh: true)
+            }
+        }
+        return true
+    }
+
     /// Looks again a few times while a page that just arrived finishes
     /// drawing: one look too early wears the page before it. A page already scrolled
     /// away from its top keeps the color it was given there.
     func retoneAsItSettles() {
         retoneArrival += 1
+        if deferToneUntilVisible() { return }
         let arrival = retoneArrival
         // Each look at a Chromium page is a whole window read back and encoded.
         for delay in builtPage?.engine == .chromium ? [1.0, 3.5] : [0.4, 1.0, 2.0, 3.5] {
@@ -2030,6 +2067,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     @ObservationIgnored private var picture: Data?
     /// The file has it.
     @ObservationIgnored private var pictured = false
+    var hasSleepPicture: Bool { pictured || picture != nil }
     /// Which write is the latest, so an older one finishing late cannot
     /// claim a picture that has since been replaced or let go.
     @ObservationIgnored private var picturing = 0
@@ -2102,7 +2140,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         if bench { self.configuration.preferences.javaScriptCanOpenWindowsAutomatically = true }
         // An agent works in its tab out of sight: its page's timers keep
         // their pace there, as WebKit's default.
-        if bench { paceHiddenTimers() }
+        if bench || Store.phantom { paceHiddenTimers() }
         Tab.made.add(self)
     }
 
@@ -3744,9 +3782,12 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     /// shown, which `go(to:)` had already moved on from. False when the
     /// tab shows no page at all.
     func settleOnShown() -> Bool {
-        guard let shown = builtPage?.url, shown.absoluteString != "about:blank" else { return false }
+        guard let page = builtPage, let shown = page.url, shown.absoluteString != "about:blank" else { return false }
         awaitingDocumentMetadata = false
         address = shown
+        // A canceled navigation cleared the cached title without replacing
+        // the document. WebKit won't send a title change for the same page.
+        if page.engine == .webKit { engineTitle = page.title }
         title = pageTitle
         adoptIcon()
         return true

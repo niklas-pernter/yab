@@ -894,10 +894,19 @@ final class Extensions: NSObject, ObservableObject {
         // and WebKit, not yet told of its tab, answered null, so OneTab's
         // list stayed a spinner (feedback #156). After this turn, when the
         // row holds the tab.
+        // Many row mutations in one turn still need only one next-turn
+        // scan. The scan observes the complete row, including new pages.
+        guard !ownPagesScheduled else { return }
+        ownPagesScheduled = true
         DispatchQueue.main.async { [weak self] in
-            MainActor.assumeIsolated { self?.tellOwnPages() }
+            MainActor.assumeIsolated {
+                self?.ownPagesScheduled = false
+                self?.tellOwnPages()
+            }
         }
     }
+
+    private var ownPagesScheduled = false
 
     private func tellOwnPages() {
         guard telling else { return }
@@ -938,8 +947,12 @@ final class Extensions: NSObject, ObservableObject {
         if context.hasAccessToPrivateData != on { context.hasAccessToPrivateData = on }
     }
     private func seenOnce(_ tabs: [Tab], in browser: Browser) -> [Tab] {
+        #if PHANTOM_RUST
+        return PhantomWorkspace.unique(tabs.filter { offered($0, in: browser) })
+        #else
         var ids = Set<Tab.ID>()
         return tabs.filter { offered($0, in: browser) && ids.insert($0.id).inserted }
+        #endif
     }
 
     /// Whether extensions know this tab as a tab: one of this sign-in's

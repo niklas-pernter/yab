@@ -1,0 +1,4 @@
+module PhantomTabs {
+    header "PhantomTabs.h"
+    export *
+}

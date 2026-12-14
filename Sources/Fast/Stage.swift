@@ -1084,6 +1084,7 @@ final class StageView: NSView {
             mark("early", ["no": why])
             return false
         }
+        if Store.phantom, left.shy || coming.shy || left.flagged != nil || coming.flagged != nil { return no("protected") }
         guard let leftPage = left.builtPage, let stage = leftPage.superview as? StageView,
               stage.shows == left.id, stage.wanted === leftPage else { return no("stage") }
         guard let web = coming.builtPage, web.superview == nil else { return no("page elsewhere") }
@@ -1096,6 +1097,23 @@ final class StageView: NSView {
         // On screen now, not at the end of the switch's pass.
         CATransaction.flush()
         return stage.still != nil
+    }
+
+    /// Start WebKit's presentation request in the selection turn, after
+    /// the browser commits the new active tab. SwiftUI will hand over the
+    /// same view during layout. Keep the normal cover until WebKit draws.
+    static func beginLiveSwitch(from left: Tab, to coming: Tab) {
+        guard left !== coming, !left.shy, !coming.shy, left.flagged == nil, coming.flagged == nil,
+              let old = left.builtPage as? PageView, let stage = old.superview as? StageView,
+              stage.shows == left.id, stage.wanted === old, !stage.changing,
+              stage.awaitingPaint == nil, stage.heldFor == nil, stage.stillKey(old) != nil,
+              let web = coming.builtPage as? PageView, web.superview == nil,
+              !coming.asleep, !coming.isBlank, !coming.gone, !coming.floating, coming.device == nil,
+              coming.failure == nil, coming.untrusted == nil, coming.cover == nil,
+              !web.isLoading, web.backForwardList.currentItem != nil,
+              let scheme = web.url?.scheme, scheme == "https" || scheme == "http",
+              stage.stillKey(web) != nil else { return }
+        stage.show(web, of: coming.id, tab: coming)
     }
 
     /// A Chromium page comes with no still: its renderer draws by itself, so
@@ -1380,7 +1398,8 @@ final class StageView: NSView {
         // window, and on screen at once when the switch came early
         // (`early`): that commit then carries nothing of WebKit's, which
         // can hold a commit for its page.
-        let still = page.flatMap { stillFor($0, of: owner) }
+        let protected = Store.phantom && (tab?.shy == true || tab?.flagged != nil || tab?.untrusted != nil)
+        let still = protected ? nil : page.flatMap { stillFor($0, of: owner) }
         // A tab you just opened in front, its site not yet answered: it is
         // in front now, on the stage's own ground, and the page left steps
         // off at once rather than standing in until the site answers, as

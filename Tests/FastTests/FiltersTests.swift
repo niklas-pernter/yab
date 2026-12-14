@@ -289,6 +289,15 @@ final class FiltersTests: XCTestCase {
         }
     }
 
+    func testCanceledHostKeepsItsSeparatePopupAndThirdPartyRules() {
+        let host = "||ads.example.com^"
+        let explicit = [host + "$popup", host + "$3p"]
+        let rules = Filters.convert(["127.0.0.1 ads.example.com", host, host + "$badfilter"] + explicit)
+        XCTAssertEqual(rules.blocks, Filters.convert(explicit).blocks)
+        XCTAssertTrue(rules.blocks.contains { $0.types == ["popup"] && $0.party == nil })
+        XCTAssertTrue(rules.blocks.contains { $0.party == "third-party" })
+    }
+
     // MARK: cosmetic
 
     func testGenericHide() {
@@ -532,12 +541,13 @@ final class FiltersTests: XCTestCase {
                 return Filters.plainDomain(line.dropFirst(2).dropLast("^$badfilter".count))
             }
         })
-        let blockedHosts = Set(rules.blocks.filter {
-            $0.action == .block && $0.types.contains("popup") && $0.context == nil && $0.party == nil
-                && $0.ifDomain.isEmpty && $0.unlessDomain.isEmpty
-        }.map(\.filter))
+        // An independent $popup rule can still cover the same host.
+        // Compare the full unrestricted load rule emitted for a hosts entry.
+        let blocks = Set(rules.blocks)
         for host in badfilteredHosts {
-            XCTAssertFalse(blockedHosts.contains(Filters.onSite(host)), "\(host) was blocked despite $badfilter")
+            let base = try XCTUnwrap(Filters.hostRule(host))
+            let unrestricted = try XCTUnwrap(Filters.ofLoads(base).first { $0.types.contains("popup") })
+            XCTAssertFalse(blocks.contains(unrestricted), "\(host) was blocked despite $badfilter")
         }
         let t1 = CFAbsoluteTimeGetCurrent()
         XCTAssertGreaterThan(rules.count, 50_000)

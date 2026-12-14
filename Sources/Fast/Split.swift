@@ -39,6 +39,9 @@ struct Pair: Equatable, Codable {
     /// another pair already has, is left out: a file written wrong must
     /// never bring back one tab in two pairs.
     static func restore(_ kept: [Session.Pair], made: [Int: Tab.ID]) -> [Pair] {
+        #if PHANTOM_RUST
+        return PhantomWorkspace.restore(kept, made: made)
+        #else
         var used = Set<Tab.ID>()
         return kept.compactMap { kept in
             guard let a = made[kept.first], let b = made[kept.second], a != b,
@@ -47,6 +50,7 @@ struct Pair: Equatable, Codable {
             used.insert(b)
             return Pair(first: a, second: b, share: min(most, max(least, CGFloat(kept.share))))
         }
+        #endif
     }
 
     /// Neither half narrower than a quarter.

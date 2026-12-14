@@ -135,6 +135,7 @@ final class PageView: QuietWebView, NSTextContent {
     /// Taken to a window someone can see, the page is judged by it again.
     /// Once, the next time the view is put in a window (Tab.loadAndVerify).
     var onWindow: (() -> Void)?
+    var pendingTone: (() -> Void)?
     var videoOpeningWatches: Set<AnyCancellable> = []
 
     override func layout() {
@@ -168,6 +169,10 @@ final class PageView: QuietWebView, NSTextContent {
         if window != nil, let onWindow {
             self.onWindow = nil
             onWindow()
+        }
+        if window != nil, let pendingTone {
+            self.pendingTone = nil
+            DispatchQueue.main.async { pendingTone() }
         }
         if seenOffscreen, !keepSeen, window?.identifier != Bench.roomID { seenOffscreen = false }
         if window == nil {

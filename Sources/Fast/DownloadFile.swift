@@ -118,7 +118,11 @@ final class DownloadPartial: @unchecked Sendable {
     private var source: Progress?
     private var shown: Progress?
     private var watch: NSKeyValueObservation?
+    #if PHANTOM_RUST
+    private var meter = PhantomProgress()
+    #else
     private var told: CFAbsoluteTime = 0
+    #endif
 
     init(destination: URL, note: URL) {
         self.destination = destination
@@ -165,6 +169,9 @@ final class DownloadPartial: @unchecked Sendable {
             guard !gone else { return }
             hide()
             source = progress
+            #if PHANTOM_RUST
+            meter = PhantomProgress()
+            #endif
             show()
         }
         let observation = progress.observe(\.completedUnitCount) { [weak self] progress, _ in
@@ -194,8 +201,14 @@ final class DownloadPartial: @unchecked Sendable {
         // WebKit reports every chunk it writes, and Finder needs far fewer.
         let now = CFAbsoluteTimeGetCurrent()
         let target: Progress? = lock.withLock {
+            #if PHANTOM_RUST
+            guard source === progress, shown != nil,
+                  meter.pass(now: now, every: 0.25, received: progress.completedUnitCount,
+                             total: progress.totalUnitCount) else { return nil }
+            #else
             guard now - told >= 0.25 else { return nil }
             told = now
+            #endif
             return shown
         }
         guard let target else { return }

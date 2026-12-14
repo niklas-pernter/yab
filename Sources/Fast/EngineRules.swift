@@ -116,11 +116,7 @@ enum EngineRules {
     /// world asking for it. Without it there is no Engine page and no actions.
     /// PageEngineFactory.chromiumAvailable, read off the main actor too.
     static var available: Bool {
-        let requested = PageEngineSelection.requested(defaults: Store.settings.string(forKey: PageEngineSelection.key),
-                                                      environment: ProcessInfo.processInfo.environment["YAB_ENGINE"],
-                                                      permitted: Store.development || Store.testing,
-                                                      bundledChromium: PageEngineSelection.bundledChromium)
-        return PageEngineSelection.supportsChromium && (PageEngineSelection.bundledChromium || requested == .chromium)
+        PageEngineSelection.chromiumAvailable
     }
 
     /// macOS says memory is short (warning or critical), as Sleep reads it.
