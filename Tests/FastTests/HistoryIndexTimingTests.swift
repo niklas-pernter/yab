@@ -24,6 +24,23 @@ import Testing
         waits?.cancel()
     }
 
+    /// Run alone with YAB_HISTORY_BENCH=1. Include the debounce in elapsed
+    /// time and measure CPU separately, across both the main and worker threads.
+    @Test func indexingDuringBrowsingWhenRequested() async {
+        guard ProcessInfo.processInfo.environment["YAB_HISTORY_BENCH"] == "1" else { return }
+        let history = big(20_000)
+        let began = ContinuousClock.now
+        let cpu = clock()
+        for n in 0..<20 {
+            let url = URL(string: "https://notes.example/page-\(n)")!
+            history.record(url, title: "Project summary \(n)")
+            await ready(history)
+            #expect(history.suggestions(for: "notes.example/page-\(n)").first?.url == url)
+        }
+        let spent = Double(clock() - cpu) / Double(CLOCKS_PER_SEC)
+        print("20 history updates, 20,000 places, elapsed \(began.duration(to: .now)), process CPU \(spent)s")
+    }
+
     @Test func aPlaceVisitedNowIsFoundOnceTheIndexIsBack() async {
         let history = big(5_000)
         history.record(URL(string: "https://zebrafish.example/tank")!, title: "Zebrafish tank")
@@ -72,6 +89,89 @@ import Testing
         try? await Task.sleep(nanoseconds: 300_000_000)
         #expect(sent == 1)
         #expect(history.suggestions(for: "quick19").first?.key == "quick19.example")
+    }
+
+    @Test func editsMatchAFreshIndexAcrossHostsPathsTitlesAndBookmarks() async {
+        let history = big(3_000)
+        let old = URL(string: "https://bulk7.example/page-7")!
+        let fresh = URL(string: "https://notes.example/work")!
+        let marks = [Bookmark.site("Old bookmark", old), .site("New bookmark", fresh)]
+        history.keep(bookmarks: marks, revision: 1)
+        _ = history.suggestions(for: "bulk")
+        history.typedIn(old)
+        history.retitle(old, title: "Café window")
+        history.record(fresh, title: "First draft")
+        await ready(history)
+
+        func compare() {
+            let rebuilt = History(history.visits(since: .distantPast))
+            rebuilt.keep(bookmarks: marks, revision: 1)
+            let now = Date()
+            for text in ["bul", "bulk7", "bulk7.example/page-7", "bulk page 7", "café win",
+                         "notes", "notes.example/w", "first dra", "revised", "bookmark", "example"] {
+                for limit in [1, 5, 40] {
+                    #expect(history.suggestions(for: text, limit: limit, now: now)
+                            == rebuilt.suggestions(for: text, limit: limit, now: now), "\(text), limit \(limit)")
+                }
+            }
+        }
+        compare()
+        history.retitle(fresh, "Revised copy")
+        history.record(old, title: "Revised page")
+        await ready(history)
+        compare()
+
+        // Enough distinct pages to fold the edits back into the sorted lists.
+        for n in 0..<70 {
+            history.record(URL(string: "https://notes.example/work-\(n)")!, title: "Revised document \(n)")
+        }
+        await ready(history)
+        compare()
+    }
+
+    @Test func forgettingWhileAnEditIsPendingCannotBringThePageBack() async {
+        let history = big(3_000)
+        let page = URL(string: "https://notes.example/work")!
+        history.record(page, title: "Private draft")
+        await ready(history)
+        #expect(history.suggestions(for: "private dra").first?.url == page)
+        history.retitle(page, "Revised draft")
+        history.forget(History.key(for: page))
+        history.record(URL(string: "https://notes.example/new")!, title: "New document")
+        #expect(history.suggestions(for: "private dra").isEmpty)
+        await ready(history)
+        #expect(history.suggestions(for: "revised dra").isEmpty)
+        #expect(history.suggestions(for: "notes.example/w").isEmpty)
+        #expect(history.suggestions(for: "notes.example/n").first?.title == "New document")
+    }
+
+    @Test func recentMenuMatchesAFullScanAfterVisitsRenamesAndRemoval() {
+        let history = big(3_000)
+        let page = URL(string: "https://notes.example/work")!
+        let original = history.recent()
+        history.typedIn(page)
+        #expect(history.recent() == original)
+        history.record(page, title: "Draft")
+        #expect(history.recent().map(\.url) == [page] + original.prefix(7).map(\.url))
+        history.retitle(page, "Published")
+        #expect(history.recent().first?.title == "Published")
+        history.record(original[3].url, title: "Visited again")
+        #expect(history.recent() == History(history.visits(since: .distantPast)).recent())
+        history.forget(History.key(for: page))
+        #expect(history.recent() == History(history.visits(since: .distantPast)).recent())
+        #expect(history.recent().last == original.last)
+    }
+
+    @Test func aFutureVisitReturningToTodayCanDropOutOfRecent() {
+        let future = Date().addingTimeInterval(3600)
+        let places = (0..<9).map { index in
+            Visit(url: "https://sample.example/\(index)", key: "sample.example/\(index)",
+                  title: "Page \(index)", count: 1, last: future.addingTimeInterval(-Double(index)))
+        }
+        let history = History(places)
+        #expect(history.recent().first?.title == "Page 0")
+        history.record(URL(string: places[0].url)!, title: "Today")
+        #expect(history.recent().map(\.key) == places.dropFirst().map(\.key))
     }
 
     @Test func forgettingDropsAPlaceFromFrequentAtOnce() {

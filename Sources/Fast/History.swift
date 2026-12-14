@@ -184,40 +184,80 @@ final class History: ObservableObject {
     /// Changed in place: an observer that read `oldValue` would copy the
     /// whole dictionary, tens of thousands of places brought in from
     /// another browser, on the main thread at every page load.
-    private var visits: [String: Visit] = [:] {
-        didSet {
-            recentCache = nil
-            // Something forgotten goes from Frequent at once; what is added
-            // waits for tomorrow's list (frequent()).
-            if visits.count < counted {
-                frequentCache = nil
-                spaceFrequent = [:]
-                spaceKeys = nil
-            }
-            // Something forgotten leaves the field at once. Anything else,
-            // a page loaded or a tab's title changing, keeps the last index
-            // answering until the next is ready: dropping it emptied the
-            // field's places for most of a second at every page load, and
-            // the search took the top row.
-            let shrank = visits.count < counted
-            counted = visits.count
-            objectWillChange.send()
-            if shrank || visits.count <= History.cap { dropIndex() }
-            indexed = false
-            markSeen = nil
-            entryMarked = []
-            asked = nil
-            indexGeneration += 1
-            if visits.count > 500 { scheduleIndex() }
-        }
+    private var visits: [String: Visit] = [:]
+
+    private func update(_ visit: Visit) {
+        visits[visit.key] = visit
+        visitsChanged(visit)
     }
-    /// The last few places, for the History menu, made once per change: the
-    /// menu bar is laid out again on every change to the window, a key
-    /// typed into the address field included, and sorting the whole history
-    /// for it each time cost more than the rest of a key press.
+
+    private func replaceVisits(_ all: [String: Visit]) {
+        visits = all
+        visitsChanged()
+    }
+
+    private func visitsChanged(_ visit: Visit? = nil) {
+        if let visit { updateRecent(visit) } else { recentCache = nil }
+        let shrank = visits.count < counted
+        counted = visits.count
+        if shrank {
+            frequentCache = nil
+            spaceFrequent = [:]
+            spaceKeys = nil
+        }
+        // Forgetting a place must take it out of the field immediately.
+        // Otherwise the previous index answers until the update is ready.
+        if shrank || visits.count <= History.cap { dropIndex() }
+        if let key = visit?.key, hasIndex {
+            pendingKeys?.insert(key)
+            if let pendingKeys, pendingKeys.count + changes.count > Self.changeLimit,
+               pendingKeys.union(changes.keys).count > Self.changeLimit {
+                self.pendingKeys = nil
+            }
+        } else {
+            pendingKeys = nil
+        }
+        indexed = false
+        asked = nil
+        indexGeneration += 1
+        if visits.count > 500 { scheduleIndex() }
+        objectWillChange.send()
+    }
+    /// The History menu is laid out again on every change to the window.
+    private static let recentLimit = 8
     private var recentCache: [Trace]?
     /// How many places there were at the last change.
     private var counted = 0
+
+    private func listed(_ visit: Visit) -> Bool {
+        visit.count > 0 && (!visit.title.isEmpty || visit.key.contains("/"))
+    }
+
+    private func trace(_ visit: Visit) -> Trace? {
+        URL(string: visit.url).map { Trace(key: visit.key, title: visit.title, url: $0, last: visit.last, count: visit.count) }
+    }
+
+    /// A visit can enter the newest eight or move up. A title can change
+    /// in place. Only a removal or a date moving back needs the ninth row.
+    private func updateRecent(_ visit: Visit) {
+        guard var rows = recentCache, listed(visit) else { return }
+        if let at = rows.firstIndex(where: { $0.key == visit.key }) {
+            guard visit.last >= rows[at].last else { recentCache = nil; return }
+            if visit.last == rows[at].last {
+                guard let row = trace(visit) else { recentCache = nil; return }
+                rows[at] = row
+                recentCache = rows
+                return
+            }
+            rows.remove(at: at)
+        }
+        let at = rows.firstIndex { visit.last > $0.last } ?? rows.count
+        guard at < Self.recentLimit else { return }
+        guard let row = trace(visit) else { recentCache = nil; return }
+        rows.insert(row, at: at)
+        if rows.count > Self.recentLimit { rows.removeLast() }
+        recentCache = rows
+    }
 
     /// The newest few, for the History menu.
     func recent() -> [Trace] {
@@ -225,16 +265,14 @@ final class History: ObservableObject {
         // One pass keeping the newest eight, not a sort of everything: a
         // history brought in from another browser is tens of thousands.
         var newest: [Visit] = []
-        for visit in visits.values where visit.count > 0 && !(visit.title.isEmpty && !visit.key.contains("/")) {
-            guard newest.count < 8 || visit.last > newest[newest.count - 1].last else { continue }
+        for visit in visits.values where listed(visit) {
+            guard newest.count < Self.recentLimit || visit.last > newest[newest.count - 1].last else { continue }
             let at = newest.firstIndex { visit.last > $0.last } ?? newest.count
             newest.insert(visit, at: at)
-            if newest.count > 8 { newest.removeLast() }
+            if newest.count > Self.recentLimit { newest.removeLast() }
         }
-        let made = newest.compactMap { visit in
-            URL(string: visit.url).map { Trace(key: visit.key, title: visit.title, url: $0, last: visit.last, count: visit.count) }
-        }
-        recentCache = made
+        let made = newest.compactMap(trace)
+        if made.count == newest.count { recentCache = made }
         return made
     }
     /// The empty field's Frequent: the sites gone to most, often and
@@ -365,6 +403,14 @@ final class History: ObservableObject {
     private var titlePrefixes: [String: TitlePostings] = [:]
     private var indexGeneration = 0
     private var indexWork: DispatchWorkItem?
+    /// A small tail of new or changed places follows the sorted entries.
+    /// Retitling a tab replaces its slot. Once full, fold it into a new
+    /// index so a key never has to scan more than this many extra places.
+    private nonisolated static let changeLimit = 64
+    private var changes: [String: Int] = [:]
+    /// Changes waiting for the debounce. Nil requires a full build, even
+    /// if another page lands while an import or a deletion is pending.
+    private var pendingKeys: Set<String>?
     let indexReady = PassthroughSubject<Void, Never>()
     /// No index to answer from yet, the first after launch or after a
     /// place was forgotten: Return waits for it. A rebuild after a visit
@@ -374,6 +420,10 @@ final class History: ObservableObject {
     private var hasIndex = false
 
     private func dropIndex() {
+        changes.removeAll()
+        pendingKeys = nil
+        markSeen = nil
+        entryMarked = []
         entries.removeAll(keepingCapacity: true)
         hostGroups.removeAll(keepingCapacity: true)
         hostList.removeAll(keepingCapacity: true)
@@ -453,6 +503,9 @@ final class History: ObservableObject {
 
     private struct Entry {
         let visit: Visit
+        /// Keep the original in its sorted position for the search bounds.
+        /// Only its replacement can contribute a result.
+        var replaced = false
         /// The key up to its first slash, what follows the host's first
         /// dot, and whether it is a room inside a site.
         let host: String
@@ -503,7 +556,11 @@ final class History: ObservableObject {
 
     private nonisolated static func makeIndex(_ visits: [Visit]) -> SearchIndex {
         let now = Date()
-        var entries = visits.map { Entry($0, now: now) }
+        var entries: [Entry] = []
+        // Leave room for edits so the first append doesn't copy a large
+        // index on the main thread.
+        entries.reserveCapacity(visits.count + changeLimit)
+        for visit in visits { entries.append(Entry(visit, now: now)) }
         entries.sort { $0.sortScore > $1.sortScore }
         var hosts: [String: [Int]] = [:]
         var titles: [String: TitlePostings] = [:]
@@ -526,6 +583,8 @@ final class History: ObservableObject {
     }
 
     private func apply(_ index: SearchIndex) {
+        changes.removeAll()
+        pendingKeys = []
         indexTime = index.time
         entries = index.entries
         hostGroups = index.hosts
@@ -536,25 +595,72 @@ final class History: ObservableObject {
         indexed = true
         hasIndex = true
         markSeen = nil
+        entryMarked = []
         asked = nil
     }
 
-    /// The index made again a moment after the last change, off the main
-    /// thread. The places are taken then, not at each change: a page load
-    /// changes two, and listing tens of thousands of them for each was the
-    /// main thread's work. Taking them is a reference to the dictionary;
-    /// the list is made where the index is.
+    private func apply(_ edits: [Entry]) {
+        for entry in edits {
+            let key = entry.visit.key
+            if let at = changes[key] {
+                entries[at] = entry
+            } else {
+                let position = addressBound(key)
+                if position < addressOrder.count, entries[addressOrder[position]].visit.key == key {
+                    entries[addressOrder[position]].replaced = true
+                }
+                changes[key] = entries.count
+                entries.append(entry)
+            }
+            if marked.contains(key) { markSeen = nil }
+        }
+        pendingKeys = []
+        indexed = true
+        asked = nil
+    }
+
+    private func addressBound(_ needle: String, pastPrefix: Bool = false) -> Int {
+        var low = 0, high = addressOrder.count
+        while low < high {
+            let middle = low + (high - low) / 2
+            let key = entries[addressOrder[middle]].visit.key
+            if key < needle || (pastPrefix && key.hasPrefix(needle)) { low = middle + 1 }
+            else { high = middle }
+        }
+        return low
+    }
+
+    private enum IndexUpdate {
+        case full(SearchIndex)
+        case edits([Entry])
+    }
+
+    /// Combine a page and its front door in one background update. Only
+    /// the latest generation can publish results or clear pending keys.
     private func scheduleIndex() {
         indexWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             let generation = indexGeneration
-            let snapshot = visits
+            // Do not retain the entire dictionary for a small update.
+            // A concurrent visit would have to copy it on the main thread.
+            let changed = pendingKeys?.compactMap { self.visits[$0] }
+            let snapshot = changed == nil ? visits : [:]
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                let index = MainBudget.chunk("history.index.build") { History.makeIndex(Array(snapshot.values)) }
+                let update: IndexUpdate
+                if let changed {
+                    update = MainBudget.chunk("history.index.edit") { .edits(changed.map { Entry($0) }) }
+                } else {
+                    update = MainBudget.chunk("history.index.build") { .full(History.makeIndex(Array(snapshot.values))) }
+                }
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.indexGeneration == generation else { return }
-                    MainBudget.chunk("history.index.apply") { self.apply(index) }
+                    MainBudget.chunk("history.index.apply") {
+                        switch update {
+                        case .full(let index): self.apply(index)
+                        case .edits(let edits): self.apply(edits)
+                        }
+                    }
                     self.indexReady.send(())
                     Self.anyIndexReady.send(self)
                 }
@@ -644,6 +750,7 @@ final class History: ObservableObject {
     /// `code` and `state`. Never in history, so never in sync: mail's own
     /// sign-in would carry the Gmail address there (docs/casa.md).
     static func signInStep(_ url: URL) -> Bool {
+        guard url.query() != nil else { return false }
         let names = Set((URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { $0.name.lowercased() })
         return names.contains("login_hint") || names.isSuperset(of: ["client_id", "redirect_uri"]) || names.isSuperset(of: ["code", "state"])
     }
@@ -672,7 +779,7 @@ final class History: ObservableObject {
             home.count += 1
             home.last = Date()
             History.count(&home, in: space)
-            visits[root] = home
+            update(home)
             noteSpace(space, root)
         }
 
@@ -682,7 +789,7 @@ final class History: ObservableObject {
             seen.url = url.absoluteString
             if !title.isEmpty { seen.title = title }
             History.count(&seen, in: space)
-            visits[key] = seen
+            update(seen)
         } else {
             var fresh = Visit(
                 url: url.absoluteString,
@@ -692,7 +799,7 @@ final class History: ObservableObject {
                 last: Date()
             )
             History.count(&fresh, in: space)
-            visits[key] = fresh
+            update(fresh)
         }
         noteSpace(space, key)
         save()
@@ -716,22 +823,22 @@ final class History: ObservableObject {
     /// A visit counted before its page had a title (Browser.noticeCommit):
     /// the title it has now.
     func retitle(_ url: URL, title: String) {
-        let key = History.key(for: url)
-        guard !title.isEmpty, var seen = visits[key], seen.title != title else { return }
+        guard !title.isEmpty, !History.signInStep(url),
+              var seen = visits[History.key(for: url)], seen.title != title else { return }
         seen.title = title
-        visits[key] = seen
+        update(seen)
         save()
     }
 
     /// Somewhere asked for in the field. The visit itself is counted when
     /// the page lands; this only says it was meant.
     func typedIn(_ url: URL) {
-        guard url.scheme == "http" || url.scheme == "https" else { return }
+        guard url.scheme == "http" || url.scheme == "https", !History.signInStep(url) else { return }
         let key = History.key(for: url)
         guard !key.isEmpty else { return }
         var seen = visits[key] ?? Visit(url: url.absoluteString, key: key, title: "", count: 0, last: Date())
         seen.typed = (seen.typed ?? 0) + 1
-        visits[key] = seen
+        update(seen)
         save()
     }
 
@@ -740,6 +847,7 @@ final class History: ObservableObject {
     /// you switch, the field already knows you.
     func take(_ url: URL, title: String, count: Int, typed: Int = 0, last: Date) {
         History.merge(url, title: title, count: count, typed: typed, last: last, into: &visits)
+        visitsChanged()
     }
 
     nonisolated private static func merge(_ url: URL, title: String, count: Int, typed: Int, last: Date, into visits: inout [String: Visit]) {
@@ -787,7 +895,7 @@ final class History: ObservableObject {
     func take(_ gathered: Gathered) {
         var merged = visits
         History.take(gathered, into: &merged)
-        visits = merged
+        replaceVisits(merged)
         save()
         QuickActions.shared.refresh(from: self)
     }
@@ -818,7 +926,7 @@ final class History: ObservableObject {
     func add(_ gathered: Gathered) -> Int {
         var merged = visits
         let added = History.add(gathered, to: &merged)
-        visits = merged
+        replaceVisits(merged)
         save()
         QuickActions.shared.refresh(from: self)
         return added
@@ -914,15 +1022,11 @@ final class History: ObservableObject {
     }
 
     func retitle(_ url: URL, _ title: String) {
-        let key = History.key(for: url)
-        guard !title.isEmpty, var seen = visits[key], seen.title != title else { return }
-        seen.title = title
-        visits[key] = seen
-        save()
+        retitle(url, title: title)
     }
 
     func forget() {
-        visits = [:]
+        replaceVisits([:])
         save()
         // The icons pages wore name the pages: they go with the visits, as
         // Chrome's favicons go with its history (Favicons.pageIcon).
@@ -940,7 +1044,7 @@ final class History: ObservableObject {
                                 title: "Omnibox bench page \(index)", count: 2,
                                 last: now.addingTimeInterval(-Double(index)), typed: nil)
         }
-        visits = seeded
+        replaceVisits(seeded)
     }
 
     /// Everywhere you have been, newest first, for the window that shows it.
@@ -1038,7 +1142,7 @@ final class History: ObservableObject {
             changed = true
         }
         guard changed else { return }
-        visits = all
+        replaceVisits(all)
         save()
     }
 
@@ -1056,7 +1160,7 @@ final class History: ObservableObject {
             if let url = URL(string: seen.url) { gone.append(url) }
         }
         guard !gone.isEmpty else { return [] }
-        visits = all
+        replaceVisits(all)
         save()
         return gone
     }
@@ -1081,7 +1185,7 @@ final class History: ObservableObject {
 
     /// Every place last been to since a moment.
     func forget(since: Date) {
-        visits = visits.filter { $0.value.last < since }
+        replaceVisits(visits.filter { $0.value.last < since })
         save()
         // Which pages were worn since is not written down: all of them.
         Favicons.shared.forgetPages()
@@ -1093,6 +1197,7 @@ final class History: ObservableObject {
     func forget(_ key: String) {
         if visits[key] != nil { cuts[key] = Date() }
         visits[key] = nil
+        visitsChanged()
         save()
     }
 
@@ -1103,7 +1208,7 @@ final class History: ObservableObject {
         guard !gone.isEmpty else { return [:] }
         let now = Date()
         for key in gone.keys { cuts[key] = now }
-        visits = visits.filter { gone[$0.key] == nil }
+        replaceVisits(visits.filter { gone[$0.key] == nil })
         save()
         return gone
     }
@@ -1116,7 +1221,7 @@ final class History: ObservableObject {
             all[key] = visit
             cuts[key] = nil
         }
-        visits = all
+        replaceVisits(all)
         save()
     }
 
@@ -1204,6 +1309,7 @@ final class History: ObservableObject {
         var found: [(score: Double, at: Int)] = []
         var bestScores: [Double] = []
         func add(_ score: Double, _ at: Int) {
+            if at >= 0, entries[at].replaced { return }
             found.append((score, at))
             if limit > 0 {
                 let position = bestScores.firstIndex { score > $0 } ?? bestScores.count
@@ -1218,6 +1324,16 @@ final class History: ObservableObject {
             }
         }
         let seen = markSeen ?? markPlaces()
+        // The tail isn't in the sorted host, address or title lists. Score
+        // it once, before using the best scores to prune those lists.
+        for at in addressOrder.count..<entries.count {
+            let entry = entries[at]
+            if let rank = History.rank(entry, asked) {
+                add(rank + 4 + frecency(entry.visit, now: now) + mark(at) + (entry.room ? 0 : 1.5), at)
+            } else if mark(at) == 0, History.titled(entry, asked) != nil {
+                add(5 + standing(entry.visit, now: now), at)
+            }
+        }
         // Groups are ordered by their score at indexTime. This is an upper
         // bound at `now`, including visits dated in the future and callers
         // asking about an earlier day. Once even a bookmark at this score
@@ -1236,17 +1352,7 @@ final class History: ObservableObject {
             // place was looked through for each key, and with an imported
             // history of 600,000 that was most of a key (row 1165).
             if let group = hostGroups[String(needle[..<slash])] {
-                func bound(pastPrefix: Bool) -> Int {
-                    var low = 0, high = addressOrder.count
-                    while low < high {
-                        let middle = low + (high - low) / 2
-                        let key = entries[addressOrder[middle]].visit.key
-                        if key < needle || (pastPrefix && key.hasPrefix(needle)) { low = middle + 1 }
-                        else { high = middle }
-                    }
-                    return low
-                }
-                let range = bound(pastPrefix: false)..<bound(pastPrefix: true)
+                let range = addressBound(needle)..<addressBound(needle, pastPrefix: true)
                 if range.count < max(64, group.count / 8) {
                     // A rare path: score only its matches, not the many
                     // better-visited pages at this site which don't match.
@@ -1564,7 +1670,7 @@ final class History: ObservableObject {
         }
         var loaded = Dictionary(list.map { ($0.key, $0) }, uniquingKeysWith: { a, b in a.last >= b.last ? a : b })
         if History.keyPorts(&loaded) { pendingPortKeys = true }
-        visits = loaded
+        replaceVisits(loaded)
     }
 
     /// Set when `load` gave places their ports, to write them down once.

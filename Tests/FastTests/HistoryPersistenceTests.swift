@@ -3,6 +3,36 @@ import Testing
 @testable import Fast
 
 @MainActor struct HistoryPersistenceTests {
+    @Test func typedSignInStepsAndTheirTitlesStayOutOfHistory() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("history.json")
+        let history = History(file: file)
+        let page = URL(string: "https://notes.example/work")!
+        history.record(page, title: "Notes")
+        for query in ["login_hint=person", "client_id=app&redirect_uri=here", "code=123&state=xyz"] {
+            let callback = URL(string: "https://notes.example/return?\(query)")!
+            history.typedIn(callback)
+            history.record(callback, title: "Sign in")
+            // History keys omit the query. A delayed title must not rename
+            // an ordinary visit that shares the callback's path.
+            let samePath = URL(string: page.absoluteString + "?" + query)!
+            history.typedIn(samePath)
+            history.retitle(samePath, title: "Signing in")
+            history.retitle(samePath, "Signed in")
+        }
+        #expect(history.suggestions(for: "notes.example/return").isEmpty)
+        #expect(history.title(of: page) == "Notes")
+        let search = URL(string: "https://notes.example/search?code=swift")!
+        history.typedIn(search)
+        await history.flush()
+        let rows = try JSONDecoder().decode([Visit].self, from: Data(contentsOf: file))
+        #expect(!rows.contains { $0.key == "notes.example/return" })
+        #expect(rows.first { $0.key == "notes.example/work" }?.typed == nil)
+        #expect(rows.first { $0.url == search.absoluteString }?.typed == 1)
+        #expect(History(file: file).title(of: page) == "Notes")
+    }
+
     @Test func importedHistorySurvivesRestartAndForgetting() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
