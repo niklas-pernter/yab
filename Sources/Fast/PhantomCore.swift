@@ -37,7 +37,8 @@ extension Tab {
                       space: space, slot: slot, agent: Switcher.agents(self),
                       retained: pin != nil || kept, asleep: asleep, guest: guest != nil,
                       parent: PhantomID(bytes: (linkedFrom ?? id).uuid), linked: linkedFrom != nil,
-                      pin: pin != nil, kept: kept)
+                      pin: pin != nil, kept: kept, revisited: revisited, has_opener: opener != nil,
+                      opener: PhantomID(bytes: (opener ?? id).uuid), awake: touchedAwake)
     }
 
     func updateCoreRows() {
@@ -62,6 +63,7 @@ final class PhantomBrowserCore {
     private var current: PhantomRowEpoch?
     private var parked: PhantomRowEpoch?
     private var parkedCount = 0
+    private var sleepOrder: [Int]?
     private var splitsDirty = true
     private var reads = 0
     private(set) var rowBuilds = 0
@@ -146,10 +148,86 @@ final class PhantomBrowserCore {
         phantom_core_unlisted(core, unlisted, unlisted.count)
         phantom_core_replace(core, true, rows, rows.count)
         install(browser.parked.filter { $0.key != browser.spaceID }.values.flatMap(\.pairs), parked: true)
+        // The switcher uses space order. Sleep breaks ties in parked.values
+        // order. During a space transfer the dictionary can also hold a
+        // transient row with no space. Use a full snapshot until it settles.
+        let ranks = Dictionary(uniqueKeysWithValues: browser.parked.keys.enumerated().map { ($1, $0) })
+        let order = browser.spaces.map { ranks[$0.id] ?? -1 }
+        let indexed = order.filter { $0 >= 0 }
+        sleepOrder = unlisted.isEmpty && indexed.count == Set(indexed).count ? order : nil
         parkedCount = rows.count
         parked = epoch
         parkedBuilds += 1
     }
+
+    /// Both rows use the same main-actor snapshot as the index. A nil
+    /// result requests the transient-space fallback. Empty means none due.
+    func due(in browser: Browser, now: Double, wait: Double, pressure: Bool, excluding ids: [UUID]) -> [Tab]? {
+        let row = browser.tabs
+        prepare(row)
+        prepareSpaces(browser)
+        guard let order = sleepOrder else { return nil }
+        let excluded = ids.map { PhantomID(bytes: $0.uuid) }
+        let available = row.count + parkedCount
+        var capacity = min(available, 16)
+        while capacity > 0 {
+            var hits = [PhantomHit](repeating: PhantomHit(), count: capacity)
+            let count = phantom_core_due(core, now, wait, pressure, excluded, excluded.count,
+                                         order, order.count, &hits, capacity)
+            guard (0...available).contains(count) else { return nil }
+            if count > capacity { capacity = count; continue }
+            if count == 0 { return [] }
+            var result: [Tab] = []
+            result.reserveCapacity(count)
+            let spaces = browser.spaces, parked = browser.parked
+            for hit in hits.prefix(count) {
+                let source: [Tab]
+                if hit.parked {
+                    guard spaces.indices.contains(hit.space), let home = parked[spaces[hit.space].id] else {
+                        invalidateParked()
+                        return nil
+                    }
+                    source = home.tabs
+                } else {
+                    source = row
+                }
+                guard source.indices.contains(hit.slot), source[hit.slot].id == UUID(uuid: hit.id.bytes) else {
+                    invalidateRow()
+                    invalidateParked()
+                    return nil
+                }
+                result.append(source[hit.slot])
+            }
+            return result
+        }
+        return []
+    }
+
+    func waitingChild(of id: UUID, in tabs: [Tab], matches: (Tab) -> Bool) -> Bool {
+        guard current != nil else { return tabs.contains(where: matches) }
+        let key = PhantomID(bytes: id.uuid)
+        var start = 0
+        while start < tabs.count {
+            let index = phantom_core_child(core, key, start)
+            if index == -1 { return false }
+            guard index >= start, tabs.indices.contains(index), tabs[index].opener == id else {
+                invalidateRow()
+                return tabs.contains(where: matches)
+            }
+            if matches(tabs[index]) { return true }
+            start = index + 1
+        }
+        return false
+    }
+
+    func enqueueProbes(_ tabs: [Tab]) -> Bool {
+        let ids = tabs.map { PhantomID(bytes: $0.id.uuid) }
+        return phantom_core_enqueue(core, ids, ids.count)
+    }
+
+    func takeProbe(width: Int) -> PhantomProbe { phantom_core_take(core, width) }
+    @discardableResult func finishProbe(_ token: UInt64) -> Bool { phantom_core_complete(core, token) }
+    func cancelProbes() { phantom_core_cancel(core) }
 
     func noteLeft(_ id: UUID) {
         var key = PhantomID(bytes: id.uuid)

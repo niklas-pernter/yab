@@ -197,7 +197,7 @@ extension Browser {
     func stopWatching() {
         stoppedWatching = true
         #if PHANTOM_RUST
-        idleQueue.stop()
+        idleQueue.stop(in: self)
         #endif
         dozing?.invalidate(); dozing = nil
         pressure?.cancel(); pressure = nil
@@ -288,11 +288,22 @@ extension Browser {
     /// kept awake. `now` on the awake clock.
     func relief(now: TimeInterval) -> Tab? {
         let used = recentlyUsed()
+        #if PHANTOM_RUST
+        let due = browserCore.due(in: self, now: now, wait: Self.seenGrace, pressure: true, excluding: [])
+            ?? (tabs + parkedTabs).filter { !$0.asleep && $0.idle(at: now) >= Self.seenGrace }
+        let able = passedOver.isEmpty ? due : due.filter { !passedOver.contains($0.id) }
+        #else
         let able = (tabs + parkedTabs).filter { !passedOver.contains($0.id) && $0.idle(at: now) >= Self.seenGrace }
+        #endif
         // Heaviest by what its sleep gives back: a process two tabs share,
         // an opener and the window it opened, halved between them, since
         // one of them asleep leaves it running (PageProcesses).
+        #if PHANTOM_RUST
+        // The Rust shortlist only asks for weights to break a tie.
+        lazy var shares = PageProcesses.shares()
+        #else
         let shares = PageProcesses.shares()
+        #endif
         func weight(_ tab: Tab) -> UInt64 {
             tab.builtPage.flatMap { shares?[ObjectIdentifier($0)] } ?? tab.weight
         }
@@ -352,8 +363,9 @@ extension Browser {
     func idleTabs(within wait: TimeInterval, now: TimeInterval) -> [Tab] {
         let used = recentlyUsed()
         #if PHANTOM_RUST
-        return PhantomTabPolicy.idle(tabs + parkedTabs, recent: used, wait: wait, now: now)
-            .filter { awake(because: $0) == nil }
+        let due = browserCore.due(in: self, now: now, wait: wait, pressure: false, excluding: used)
+            ?? PhantomTabPolicy.idle(tabs + parkedTabs, recent: used, wait: wait, now: now)
+        return due.filter { awake(because: $0) == nil }
         #else
         return (tabs + parkedTabs)
             .filter { $0.idle(at: now) >= wait && !$0.revisited && !used.contains($0.id) && awake(because: $0) == nil }
@@ -389,7 +401,12 @@ extension Browser {
         // in a small window, and still at its sign-in (Tab.waits): the
         // answer comes back to a page that is gone.
         let opened: (Tab) -> Bool = { $0.opener == tab.id && $0.waits(for: tab) }
-        if tabs.contains(where: opened) || outside.contains(where: opened) { return "a window it opened is still open" }
+        #if PHANTOM_RUST
+        let waiting = browserCore.waitingChild(of: tab.id, in: tabs, matches: opened)
+        #else
+        let waiting = tabs.contains(where: opened)
+        #endif
+        if waiting || outside.contains(where: opened) { return "a window it opened is still open" }
         // Audible and native discard are now available on own CEF. They
         // do not establish screen capture/PiP or authenticated draft safety.
         if page.engine == .chromium,

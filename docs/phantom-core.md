@@ -40,12 +40,12 @@ the existing session files. The core keeps no second on-disk database.
 | Switching and activation | Linked and new tab placement, keyboard navigation, activation attempts, close order and Back button availability | Input, permissions, focus, waking and page attachment |
 | [Terminal emulation and scrollback](phantom-grid.md) | Byte scans, complete CSI commands, OSC 7501 reports, UTF-8 print runs, packed writes, trimming, wrap lengths and ring slots | PTY, streaming control parser, cursor and scroll callbacks, combined graphemes, cell storage, images and rendering |
 | Terminal monitoring | Foreground changes, prompt checks, [status indexing and priority](phantom-reports.md), title filtering and timer deduplication | One shared timer, process queries and shell lifetime |
-| Background tasks | Recent tab protection, idle ranking, deduplication of pending and running probes and concurrency limits | Timer delivery, live page safety checks and cancellation |
+| [Background tasks](phantom-sleep.md) | Awake-time index, opener lookup, recent tab protection, pending and running probes, cancellation and concurrency limits | Timer delivery, tab references and live page safety checks |
 | Previews | Full versus reduced size, eviction, proximity and surface residency budgets | IOSurface, capture, scaling and display |
 | Sessions | JSON encoding and decoding, nested and live folders, identity checks, shared rows, split remapping and interrupted pin recovery | File access, atomic writes, compatibility decoding, WebKit restoration and profile selection |
 | Content blocking | [Network and cosmetic rules](phantom-filters.md), cancellations, exception order, list budgets and WebKit JSON | Subscription trust, navigation skips, compatibility conversion and WebKit compilation |
 | Workspaces and folders | Parked membership, split and folder transfers, destination order, nesting and disclosure | Folder objects, building paths and applying moves |
-| Memory pressure | Severity, retry expiry and candidate ranking | Pressure source, protection for live activity and execution |
+| [Memory pressure](phantom-sleep.md) | Severity, retry expiry, eligible rows, priority tiers and memory ranking | Pressure source, live activity checks, process measurements and WebKit discard |
 | [Extensions](phantom-coordination.md) | Per-controller tab ownership, opening, closing, movement, merging property changes and activations | Profile access, private mode, event delivery and WebKit workers |
 | [Downloads](phantom-coordination.md) | Transfer attempt IDs, progress batching across workers, window gauge and combined Dock progress | Network, files, permissions, observation and cancellation |
 | [Tab, bookmark and command search](phantom-search.md) | Open page matching and recency, bookmark prefix index, library substring search and batched command scores | Privacy and split eligibility, live names, Unicode boundaries, catalog definitions, action availability and final row composition |
@@ -91,6 +91,7 @@ python3 -B evals/phantom/sessions.py "build/Yab Phantom.app"
 python3 -B evals/phantom/sessions.py "build/Yab Phantom.app" --recovery
 python3 -B evals/phantom/tabs.py "build/Yab Phantom.app" --restored 510
 python3 -B evals/phantom/lifecycle.py "build/Yab Phantom.app"
+python3 -B evals/phantom/pressure.py "build/Yab Phantom.app"
 ```
 
 The comparison inside PhantomCoreTests measures repeated queries against

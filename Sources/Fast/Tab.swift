@@ -1895,7 +1895,13 @@ final class Tab: ObservableObject, Identifiable, Relaying {
 
     /// The tab whose page opened this one, when a script did. Sign-in flows
     /// hand you back to it when they are done.
-    @ObservationIgnored var opener: Tab.ID?
+    @ObservationIgnored var opener: Tab.ID? {
+        didSet {
+            #if PHANTOM_RUST
+            if opener != oldValue { updateCoreRows() }
+            #endif
+        }
+    }
     /// When the opener's script opened this one, window.open rather than a
     /// link: the two pages can still talk, and a sign-in here hands its
     /// answer back to the opener, which stays awake for it (Sleep.swift).
@@ -2022,7 +2028,13 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     /// How many times it has been the tab on screen, the first time it was
     /// opened in front included; kept in the session. Every one after the
     /// first is a time you came back to it (Sleep.swift).
-    var visits = 0
+    var visits = 0 {
+        didSet {
+            #if PHANTOM_RUST
+            if (oldValue > Browser.keepRevisited + 1) != revisited { updateCoreRows() }
+            #endif
+        }
+    }
     /// Come back to more than `Browser.keepRevisited` times: the timer never
     /// puts it to sleep.
     var revisited: Bool { visits - 1 > Browser.keepRevisited }
@@ -4520,10 +4532,10 @@ final class Tab: ObservableObject, Identifiable, Relaying {
 
     func touch(at when: Date = Date()) {
         touched = when
+        touchedAwake = AwakeClock.since(when)
         #if PHANTOM_RUST
         updateCoreRows()
         #endif
-        touchedAwake = AwakeClock.since(when)
     }
 
     /// How long it has gone unwatched at `now`, on the awake clock.

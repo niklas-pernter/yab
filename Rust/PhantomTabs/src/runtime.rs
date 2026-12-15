@@ -64,25 +64,6 @@ pub struct Job {
     pub(super) slot: usize,
 }
 
-// Keep the first eligible occurrence, and never run the same probe twice
-// when a tab is temporarily present in both a visible and a parked row.
-fn schedule(jobs: &mut [Job], running: &[[u8; 16]]) -> usize {
-    let mut seen: HashSet<_> = running.iter().copied().collect();
-    super::compact(jobs, |j| seen.insert(j.id)).len()
-}
-
-/// # Safety
-/// Lend count exclusive jobs and nrunning disjoint IDs.
-#[no_mangle]
-pub unsafe extern "C" fn phantom_schedule(
-    jobs: *mut Job,
-    count: usize,
-    running: *const [u8; 16],
-    nrunning: usize,
-) -> usize {
-    unsafe { schedule(write(jobs, count), read(running, nrunning)) }
-}
-
 // Only relative moves of survivors warrant new position events. Opening or
 // closing an unrelated tab must not trigger a notification for the whole row.
 pub(super) fn moves(before: &[[u8; 16]], now: &[[u8; 16]], out: &mut [Job]) -> usize {
@@ -272,8 +253,6 @@ mod tests {
         assert_eq!(moves(&old, &[old[2], [7; 16], old[0]], &mut jobs), 2);
         assert_eq!((jobs[0].id, jobs[0].slot), (old[0], 0));
         assert_eq!((jobs[1].id, jobs[1].slot), (old[2], 1));
-        assert_eq!(schedule(&mut jobs[..2], &[old[0]]), 1);
-        assert_eq!(jobs[0].id, old[2]);
     }
 
     #[test]

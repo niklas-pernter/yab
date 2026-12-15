@@ -66,12 +66,16 @@ enum PhantomTabPolicy {
             let protection = reason(tab)
             guard protection == nil || Browser.lastToGo.contains(protection ?? "") else { continue }
             let rank = recent.firstIndex(of: tab.id).map { $0 + 1 } ?? 0
-            rows.append(PhantomSleeper(idle: tab.idle(at: now), bytes: rank == 0 ? weight(tab) : 0,
+            rows.append(PhantomSleeper(idle: tab.idle(at: now), bytes: 0,
                                        slot: candidates.count, recent: rank,
                                        revisited: tab.revisited, last_resort: protection != nil))
             candidates.append(tab)
         }
-        let next = phantom_relief(rows, rows.count)
+        let count = phantom_contenders(&rows, candidates.count)
+        guard count > 0 else { return nil }
+        if count == 1 { return candidates[rows[0].slot] }
+        for i in 0..<count { rows[i].bytes = weight(candidates[rows[i].slot]) }
+        let next = phantom_relief(rows, count)
         return candidates.indices.contains(next) ? candidates[next] : nil
     }
 
@@ -116,41 +120,53 @@ final class PhantomSleepQueue {
         }
     }
 
-    private var waiting: ArraySlice<Ticket> = []
-    private var running: [UUID: Tab] = [:]
+    // Swift owns only references and the document identity captured when
+    // enqueued. Rust owns queue order, exclusivity and attempt lifetimes.
+    private var tickets: [Ticket] = []
+    private var held: [UInt64: Tab] = [:]
 
-    func stop() {
-        waiting = []
-        running.removeAll()
+    func stop(in browser: Browser) {
+        browser.browserCore.cancelProbes()
+        tickets = []
+        held.removeAll()
     }
 
     func schedule(_ tabs: [Tab], in browser: Browser) {
-        waiting = PhantomRuntime.schedule(tabs, running: running.keys).map { Ticket($0) }[...]
+        tickets = browser.browserCore.enqueueProbes(tabs) ? tabs.map { Ticket($0) } : []
         drain(browser)
     }
 
     private func drain(_ browser: Browser) {
-        guard !waiting.isEmpty else { return }
+        guard !tickets.isEmpty else { return }
+        let core = browser.browserCore
         let width = phantom_sleep_width(Thrift.on, Int32(clamping: Pressure.level ?? 1))
         guard width > 0, !browser.stoppedWatching, browser.prefs.sleepsTabs else {
-            waiting = []
+            _ = core.takeProbe(width: 0)
+            tickets = []
             return
         }
-        while running.count < width, let ticket = waiting.popFirst() {
-            guard let tab = ticket.current(in: browser), !browser.recent.prefix(Browser.keepRecent).contains(tab.id) else { continue }
-            let id = tab.id
-            running[id] = tab
+        let recent = browser.recentlyUsed()
+        while !tickets.isEmpty {
+            let probe = core.takeProbe(width: width)
+            guard probe.token != 0 else { return }
+            let ticket = tickets[probe.slot]
+            if !probe.pending { tickets = [] }
+            guard let tab = ticket.current(in: browser), !recent.contains(tab.id) else {
+                core.finishProbe(probe.token)
+                continue
+            }
+            let token = probe.token
+            held[token] = tab
             browser.sleep(tab, reason: .idle) { [weak self, weak browser] _ in
-                // A refused probe can answer synchronously. Yield before
-                // scheduling more, and let user input invalidate tickets.
+                // A refusal can be synchronous. Yield before filling the
+                // next slot so a visit or navigation can cancel the ticket.
                 DispatchQueue.main.async {
-                    guard let self, let browser else { return }
-                    self.running[id] = nil
+                    guard let self, let browser, browser.browserCore.finishProbe(token) else { return }
+                    self.held[token] = nil
                     self.drain(browser)
                 }
             }
         }
-        if waiting.isEmpty { waiting = [] }
     }
 }
 #endif

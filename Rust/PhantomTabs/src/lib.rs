@@ -137,22 +137,24 @@ impl Sleeper {
 // Candidates have already passed the browser's live sleep checks. During
 // critical pressure release just one, then let macOS reassess memory.
 fn relief(tabs: &[Sleeper]) -> Option<usize> {
-    tabs.iter()
-        .min_by(|a, b| {
-            a.tier()
-                .cmp(&b.tier())
-                .then_with(|| {
-                    if a.recent != 0 {
-                        b.recent.cmp(&a.recent)
-                    } else {
-                        b.bytes
-                            .cmp(&a.bytes)
-                            .then_with(|| b.idle.total_cmp(&a.idle))
-                    }
-                })
-                .then(a.slot.cmp(&b.slot))
-        })
-        .map(|t| t.slot)
+    relief_winner(tabs).map(|tab| tab.slot)
+}
+
+fn relief_winner(tabs: &[Sleeper]) -> Option<&Sleeper> {
+    tabs.iter().min_by(|a, b| {
+        a.tier()
+            .cmp(&b.tier())
+            .then_with(|| {
+                if a.recent != 0 {
+                    b.recent.cmp(&a.recent)
+                } else {
+                    b.bytes
+                        .cmp(&a.bytes)
+                        .then_with(|| b.idle.total_cmp(&a.idle))
+                }
+            })
+            .then(a.slot.cmp(&b.slot))
+    })
 }
 
 #[repr(C)]

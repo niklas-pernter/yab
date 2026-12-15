@@ -121,7 +121,9 @@ typedef struct {
     size_t space, slot;
     bool agent, retained, asleep, guest;
     PhantomID parent;
-    bool linked, pin, kept;
+    bool linked, pin, kept, revisited, has_opener;
+    PhantomID opener;
+    double awake;
 } PhantomRecord;
 typedef struct { PhantomID id; size_t space, slot; bool parked; } PhantomHit;
 PhantomCore *phantom_core_new(void);
@@ -139,7 +141,17 @@ void phantom_residency(PhantomSurface *, size_t count, size_t minimum, size_t bu
 typedef struct { uint8_t action; bool reset; } PhantomPressurePlan;
 PhantomPressurePlan phantom_pressure(int32_t level, double elapsed, double expiry);
 typedef struct { PhantomID id; size_t slot; } PhantomJob;
-size_t phantom_schedule(PhantomJob *, size_t count, const PhantomID *, size_t nrunning);
+// Returns required capacity. No partial result on overflow.
+size_t phantom_core_due(const PhantomCore *, double now, double wait, bool pressure,
+                        const PhantomID *excluded, size_t count, const size_t *order, size_t spaces,
+                        PhantomHit *, size_t capacity);
+size_t phantom_core_child(const PhantomCore *, PhantomID opener, size_t start);
+size_t phantom_contenders(PhantomSleeper *, size_t count);
+typedef struct { size_t slot; uint64_t token; bool pending; } PhantomProbe;
+bool phantom_core_enqueue(PhantomCore *, const PhantomID *ids, size_t count);
+PhantomProbe phantom_core_take(PhantomCore *, size_t width);
+bool phantom_core_complete(PhantomCore *, uint64_t token);
+void phantom_core_cancel(PhantomCore *);
 size_t phantom_moves(const PhantomID *, size_t old_count, const PhantomID *, size_t new_count, PhantomJob *);
 typedef struct { double fraction; bool known, started; } PhantomTransferStep;
 double phantom_gauge(const PhantomTransferStep *, size_t count);

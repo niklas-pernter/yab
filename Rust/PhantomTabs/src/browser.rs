@@ -4,6 +4,8 @@ use super::{read, write, Pair};
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+mod sleep;
+
 type Id = [u8; 16];
 
 #[repr(C)]
@@ -21,6 +23,10 @@ pub struct Record {
     linked: bool,
     pin: bool,
     kept: bool,
+    revisited: bool,
+    has_opener: bool,
+    opener: Id,
+    awake: f64,
 }
 
 #[repr(C)]
@@ -76,6 +82,8 @@ pub struct Browser {
     boundary: usize,
     left: Vec<Id>,
     unlisted: HashSet<Id>,
+    sleep: sleep::Index,
+    probes: sleep::Probes,
 }
 
 impl Record {
@@ -95,6 +103,7 @@ impl Browser {
             &mut self.front
         };
         for (offset, tab) in pool.records.iter().enumerate() {
+            self.sleep.remove(tab, parked, offset);
             self.recent.remove(&Rank {
                 touched: tab.touched,
                 parked,
@@ -106,6 +115,7 @@ impl Browser {
         pool.first.clear();
         for (offset, tab) in records.iter().enumerate() {
             pool.first.entry(tab.id).or_insert(offset);
+            self.sleep.insert(tab, parked, offset);
             self.recent.insert(Rank {
                 touched: tab.touched,
                 parked,
@@ -154,6 +164,7 @@ impl Browser {
         if !parked {
             self.boundary = self.boundary - old.above_line() + update.above_line();
         }
+        self.sleep.patch(old, &update, parked, offset);
         *old = update;
         true
     }
@@ -266,6 +277,7 @@ impl Browser {
             }
         }
         for r in &pool.records[at..] {
+            self.sleep.remove(r, false, r.slot);
             self.recent.remove(&Rank {
                 touched: r.touched,
                 parked: false,
@@ -280,6 +292,7 @@ impl Browser {
         pool.records.splice(at..at + removed, added.iter().copied());
         for (i, r) in pool.records.iter_mut().enumerate().skip(at) {
             r.slot = i;
+            self.sleep.insert(r, false, i);
             pool.first.insert(r.id, i);
             self.recent.insert(Rank {
                 touched: r.touched,

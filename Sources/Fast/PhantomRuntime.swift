@@ -15,13 +15,6 @@ enum PhantomRuntime {
         phantom_pressure(Int32(clamping: level), elapsed ?? -1, expiry)
     }
 
-    @MainActor static func schedule(_ tabs: [Tab], running: Dictionary<UUID, Tab>.Keys) -> [Tab] {
-        var jobs = tabs.indices.map { PhantomJob(id: PhantomID(bytes: tabs[$0].id.uuid), slot: $0) }
-        let active = running.map { PhantomID(bytes: $0.uuid) }
-        let count = phantom_schedule(&jobs, tabs.count, active, active.count)
-        return jobs.prefix(count).map { tabs[$0.slot] }
-    }
-
     static func moves(before: [UUID], now: [UUID]) -> [(Int, UUID)] {
         let old = before.map { PhantomID(bytes: $0.uuid) }
         let current = now.map { PhantomID(bytes: $0.uuid) }

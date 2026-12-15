@@ -170,9 +170,15 @@ struct PhantomCoreTests {
 
     @Test func runtimePreservesJobIdentityAndBudgets() {
         let tabs = makeTabs(3)
-        let running = [tabs[1].id: tabs[1]]
-        let queue = PhantomRuntime.schedule(tabs + tabs, running: running.keys)
-        #expect(queue.map(\.id) == [tabs[0].id, tabs[2].id])
+        let core = PhantomBrowserCore()
+        #expect(core.enqueueProbes([tabs[1]]))
+        let running = core.takeProbe(width: 1)
+        #expect(core.enqueueProbes(tabs + tabs))
+        #expect(core.takeProbe(width: 1).token == 0)
+        #expect(core.finishProbe(running.token))
+        #expect(core.takeProbe(width: 2).slot == 0)
+        let last = core.takeProbe(width: 2)
+        #expect(last.slot == 2 && !last.pending)
         let ids = tabs.map(\.id)
         let moves = PhantomRuntime.moves(before: ids, now: [UUID(), ids[2], ids[0]])
         #expect(moves.map { $0.0 } == [0, 1])
