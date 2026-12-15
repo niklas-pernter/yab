@@ -67,13 +67,26 @@ final class Bookmarks: ObservableObject {
     static let shared = Bookmarks()
     private static let writes = DispatchQueue(label: "yab.bookmarks", qos: .utility)
     @Published private(set) var roots: [Bookmark] = [] {
-        didSet { revision &+= 1 }
+        didSet {
+            revision &+= 1
+            #if PHANTOM_RUST
+            fieldPages = nil
+            #endif
+        }
     }
     /// Bumped with every change, for a list made from the tree to know
     /// it is stale without comparing the tree.
     private(set) var revision = 0
     #if PHANTOM_RUST
     let searchIndex = PhantomBookmarkIndex()
+    private var fieldPages: PhantomSavedPages?
+
+    func pageMatches(_ needle: String) -> [Suggestion] {
+        if let fieldPages { return fieldPages.matches(needle) }
+        let pages = PhantomSavedPages(roots)
+        fieldPages = pages
+        return pages.matches(needle)
+    }
     #endif
     private var spotlightRevision: UInt64 = 0
 

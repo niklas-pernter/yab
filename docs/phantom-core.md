@@ -48,14 +48,15 @@ the existing session files. The core keeps no second on-disk database.
 | Memory pressure | Severity, retry expiry and candidate ranking | Pressure source, protection for live activity and execution |
 | Extensions | First positions and relative movement among surviving tabs | Profile access, private mode, event delivery and WebKit workers |
 | Downloads | Progress notification decisions and aggregate gauge | Network, files, permissions and cancellation |
-| Bookmark and command search | ASCII word-prefix scores and batched substring matching | Revision-based text index, Unicode matching, aliases, ranking and presentation |
+| [Tab, bookmark and command search](phantom-search.md) | Open page matching and recency, bookmark prefix index, library substring search and batched command scores | Privacy and split eligibility, live names, Unicode boundaries, catalog definitions, action availability and final row composition |
 
 ## Build and data boundaries
 
 Use the [Phantom build](phantom.md). The Rust crate has no external
 dependencies. The C interface borrows inputs for one synchronous call.
-Rust owns each window handle, terminal status index, encoded buffer, decoded
-row and set of compiled filter lists until Swift releases them. No pointer to an input buffer survives the call.
+Rust owns window handles, terminal status indexes, tab search records, bookmark
+prefix indexes, encoded buffers, decoded rows and compiled filter lists until
+Swift releases them. No pointer to an input buffer survives the call.
 Swift copies the output into Data and releases the Rust allocation before
 writing. A rejected encoding goes through JSONEncoder. Keep the session
 parity test in sync when changing Session.Entry. See [session restoration](phantom-sessions.md)

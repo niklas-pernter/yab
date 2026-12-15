@@ -41,6 +41,24 @@ def wait_for(predicate, message):
     raise RuntimeError(message)
 
 
+def check_search():
+    """Read live OSC titles twice through the field while the web tab stays active."""
+    ask = workday.ask
+    ask({"do": "box", "act": "search-suggest", "on": False})
+    ask({"do": "box", "act": "l"})
+
+    def titles():
+        result = ask({"do": "ui", "typed": "local session"})
+        labels = [name for name, url in zip(result["rows"], result["urls"]) if url.startswith("yab://terminal")]
+        if not labels or not all(name.startswith("Local session ") for name in labels):
+            raise RuntimeError(f"Expected live job titles, got {result['rows']}")
+        return labels
+
+    initial = titles()
+    wait_for(lambda: titles() != initial, "Terminal search kept showing a stale title")
+    ask({"do": "ui", "closeField": True})
+
+
 def exercise(folder, count):
     ask = workday.ask
 
@@ -73,6 +91,7 @@ def exercise(folder, count):
         raise RuntimeError("Web tab did not settle")
     wait_for(lambda: ask({"do": "space"})["asks"] == 1, "No workspace reported a blocked job")
     before = ticks()
+    check_search()
     urls = [base + "/heavy/" + str(i) for i in range(96)]
     ask({"do": "flood", "urls": urls, "asleep": True})
     pages = [tab["id"] for tab in tabs() if tab["url"] in urls]
@@ -126,7 +145,7 @@ def exercise(folder, count):
     final = ticks()
     if set(later) != set(final) or {k for k in now if final[k] > now[k]} != expected:
         raise RuntimeError("Window transfer restarted or stopped a job")
-    return {"workspace_round_trip": True, "split_preserved": True, "blocked_job_reported": True, "terminals": count, "web_tabs_closed": len(pages), "restarted": 0,
+    return {"live_title_search": True, "workspace_round_trip": True, "split_preserved": True, "blocked_job_reported": True, "terminals": count, "web_tabs_closed": len(pages), "restarted": 0,
             "terminals_closed": 2, "original_jobs_still_updating": live}
 
 

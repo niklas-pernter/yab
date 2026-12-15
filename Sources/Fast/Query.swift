@@ -1,6 +1,9 @@
 import AppKit
 import Foundation
 import SwiftUI
+#if PHANTOM_RUST
+import PhantomTabs
+#endif
 
 /// What the address field is saying while it is typed into: the letters, the
 /// rows under them, the gray ending, the row walked to.
@@ -1047,14 +1050,21 @@ enum Command: String, CaseIterable {
     }
 
     @MainActor func matchesExactly(_ text: String, in browser: Browser) -> Bool {
-        guard expanded(in: browser) || [.customizeSite, .customizationOn, .customizationOff, .importYabPasswords,
-                                        .aiOff, .aiOn, .aiWhenAsked, .hideAIRows, .showAIRows, .newTerminal, .terminalWindow].contains(self) else { return false }
-        if matchesExactly(text) { return true }
+        guard acceptsExact(expanded: expanded(in: browser)) else { return false }
+        return matchesExactly(text) || (hasContextName && Self.normalizedName(title(in: browser)) == Self.normalizedName(text))
+    }
+
+    private func acceptsExact(expanded: Bool) -> Bool {
+        expanded || [.customizeSite, .customizationOn, .customizationOff, .importYabPasswords,
+                     .aiOff, .aiOn, .aiWhenAsked, .hideAIRows, .showAIRows, .newTerminal, .terminalWindow].contains(self)
+    }
+
+    private var hasContextName: Bool {
         switch self {
         case .sleepTabs, .keepTab, .releaseTab, .muteTab, .unmuteTab, .moveToFolder, .moveToSpace,
              .resetPinnedTab, .replacePinnedURL, .editPinnedURL, .folderWithTabs, .newTabInFolder, .mail,
              .closeBefore, .closeAfter:
-            return Self.normalizedName(title(in: browser)) == Self.normalizedName(text)
+            return true
         default: return false
         }
     }
@@ -1067,7 +1077,11 @@ enum Command: String, CaseIterable {
     /// Exact names and the fuller wording: the half everyone has, and the
     /// whole catalog once the experiment is on.
     @MainActor private func expanded(in browser: Browser) -> Bool {
-        browser.prefs.menuCommands || MenuCommands.everyone.contains(self) || ChatProjectCommands.commands.contains(self)
+        expanded(menuCommands: browser.prefs.menuCommands)
+    }
+
+    @MainActor private func expanded(menuCommands: Bool) -> Bool {
+        menuCommands || MenuCommands.everyone.contains(self) || ChatProjectCommands.commands.contains(self)
     }
 
     private static let exactNames: [Command: Set<String>] = Dictionary(uniqueKeysWithValues:
@@ -1113,10 +1127,82 @@ enum Command: String, CaseIterable {
     private static let prepared: [Command: Wording.Prepared] = Dictionary(uniqueKeysWithValues: allCases.map { ($0, $0.prepare()) })
     private static let legacyPrepared: [Command: Wording.Prepared] = Dictionary(uniqueKeysWithValues: allCases.map { ($0, $0.prepare(expanded: false)) })
 
-    private func prepare(expanded: Bool = true) -> Wording.Prepared {
-        let titles = expanded ? searchNames.joined(separator: " ") + " " + names : title + " " + names + " " + phrases.joined(separator: " ")
-        return arranges ? Wording.Prepared(title: "", words: words) : Wording.Prepared(title: titles, words: words)
+    private func searchTitle(expanded: Bool) -> String {
+        if arranges { return "" }
+        return expanded ? searchNames.joined(separator: " ") + " " + names : title + " " + names + " " + phrases.joined(separator: " ")
     }
+
+    private func prepare(expanded: Bool = true) -> Wording.Prepared {
+        Wording.Prepared(title: searchTitle(expanded: expanded), words: words)
+    }
+
+    /// Preserve catalog order for ties. Action availability and names such
+    /// as "New Tab in Work" always come from the current window.
+    @MainActor static func fieldMatches(_ text: String, in browser: Browser) -> [(Command, Double)] {
+        #if PHANTOM_RUST
+        let needle = text.trimmingCharacters(in: .whitespaces).lowercased()
+        if PhantomField.supports(needle) {
+            let catalog = browser.prefs.menuCommands ? Catalog.full : Catalog.standard
+            return catalog.matches(needle, text: text, in: browser)
+        }
+        #endif
+        return allCases.compactMap { command in
+            guard command.available(in: browser), let rank = command.score(text, in: browser) else { return nil }
+            return (command, rank)
+        }
+    }
+
+    #if PHANTOM_RUST
+    @MainActor private struct Catalog {
+        static let full = Catalog(menuCommands: true)
+        static let standard = Catalog(menuCommands: false)
+
+        private var bytes: [UInt8] = []
+        private var ends: [PhantomCommandEnds] = []
+        private var contextual: [Bool] = []
+
+        init(menuCommands: Bool) {
+            for command in Command.allCases {
+                let expanded = command.expanded(menuCommands: menuCommands)
+                let exact = command.acceptsExact(expanded: expanded)
+                contextual.append(exact && command.hasContextName)
+                let start = bytes.count
+                let title = append(command.searchTitle(expanded: expanded).lowercased())
+                let words = append(command.words.lowercased())
+                let aliases = append(exact ? (Command.exactNames[command] ?? []).joined(separator: "\0") : "")
+                let layouts = append(command.arranges ? (command.phrases + [command.title.lowercased()]).joined(separator: "\0") : "")
+                let asks = append(command.asks.joined(separator: "\0"))
+                if bytes[start...].allSatisfy({ $0 < 128 }) {
+                    ends.append(PhantomCommandEnds(title: title, words: words, aliases: aliases, layouts: layouts, asks: asks))
+                } else {
+                    // A zero-length entry requests the Unicode scorer.
+                    bytes.removeSubrange(start...)
+                    ends.append(PhantomCommandEnds(title: start, words: start, aliases: start, layouts: start, asks: start))
+                }
+            }
+        }
+
+        private mutating func append(_ value: String) -> Int {
+            bytes.append(contentsOf: value.utf8)
+            return bytes.count
+        }
+
+        func matches(_ needle: String, text: String, in browser: Browser) -> [(Command, Double)] {
+            let typed = Array(needle.utf8)
+            let normalized = Command.normalizedName(text)
+            let exact = Array(normalized.utf8)
+            var scores = [Double](repeating: 0, count: ends.count)
+            phantom_commands(bytes, bytes.count, ends, ends.count, typed, typed.count, exact, exact.count, &scores)
+            return Command.allCases.enumerated().compactMap { slot, command in
+                let rank = scores[slot]
+                guard rank != 0 || contextual[slot], command.available(in: browser) else { return nil }
+                if rank < 0 { return command.score(text, in: browser).map { (command, $0) } }
+                if contextual[slot], Command.normalizedName(command.title(in: browser)) == normalized { return (command, 4) }
+                return rank > 0 ? (command, rank) : nil
+            }
+        }
+    }
+    #endif
 
     /// The same, worked out from the words each time, for tests.
     func scoreUnprepared(_ needle: String) -> Double? {

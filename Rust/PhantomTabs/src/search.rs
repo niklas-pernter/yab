@@ -7,7 +7,7 @@ fn word(text: &[u8], token: &[u8]) -> bool {
         .any(|w| w.starts_with(token))
 }
 
-fn score(title: &[u8], keywords: &[u8], query: &[u8]) -> f64 {
+pub(super) fn score(title: &[u8], keywords: &[u8], query: &[u8]) -> f64 {
     if title.starts_with(query) {
         return 3.0;
     }

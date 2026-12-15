@@ -317,6 +317,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     let id: UUID
     #if PHANTOM_RUST
     @ObservationIgnored var coreRows: [PhantomLinkToRow] = []
+    @ObservationIgnored var fieldName: PhantomTabName?
     #endif
     /// Browser-specific observers are replaced when this live tab moves to
     /// another window and end with the tab when it closes.

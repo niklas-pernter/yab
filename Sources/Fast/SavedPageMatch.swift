@@ -14,6 +14,14 @@ extension Browser {
     /// Saved names get their own pass so a frequent history entry cannot
     /// crowd a bookmark out of the history provider's limited result set.
     func savedPageRows(matching text: String) -> [Suggestion] {
+        #if PHANTOM_RUST
+        let needle = text.lowercased()
+        if PhantomField.supports(needle) { return bookmarks.pageMatches(needle) }
+        #endif
+        return Self.savedPageRows(in: bookmarks.roots, matching: text)
+    }
+
+    static func savedPageRows(in roots: [Bookmark], matching text: String) -> [Suggestion] {
         var rows: [Suggestion] = []
         var seen = Set<String>()
         func walk(_ nodes: [Bookmark]) {
@@ -26,7 +34,7 @@ extension Browser {
                 rows.append(Suggestion(key: key, title: node.title, url: url, kind: .visited, bookmarked: true))
             }
         }
-        walk(bookmarks.roots)
+        walk(roots)
         return rows
     }
 }

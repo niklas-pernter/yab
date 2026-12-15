@@ -233,6 +233,24 @@ PhantomJoined phantom_reconcile(uint8_t mode, bool today, const PhantomSessionIt
                                  const PhantomSavedPair *, size_t npairs, size_t pin_pairs, intptr_t active, bool selected,
                                  PhantomChoice *, PhantomSavedPair *);
 
+// Field records own their bytes. The tab lends its record only for open_pages.
+typedef struct PhantomPageName PhantomPageName;
+PhantomPageName *phantom_page_name(const uint8_t *, size_t, const uint8_t *, size_t);
+void phantom_page_name_free(PhantomPageName *);
+typedef struct { const PhantomPageName *name; double touched; bool here, loose; } PhantomOpenPage;
+typedef struct { size_t count; bool named; } PhantomPageMatches;
+// Output has six slots, three for this space and three for elsewhere.
+PhantomPageMatches phantom_open_pages(const PhantomOpenPage *, size_t, const uint8_t *, size_t, size_t *);
+typedef struct PhantomSavedNames PhantomSavedNames;
+PhantomSavedNames *phantom_saved_names(const uint8_t *, size_t, const size_t *ends, size_t count);
+void phantom_saved_names_free(PhantomSavedNames *);
+// Output has one slot per indexed page. Positions are in original tree order.
+size_t phantom_saved_matches(const PhantomSavedNames *, const uint8_t *, size_t, size_t *, size_t capacity);
+
+// Fields are consecutive slices of the catalog. Lists use a zero separator.
+typedef struct { size_t title, words, aliases, layouts, asks; } PhantomCommandEnds;
+void phantom_commands(const uint8_t *, size_t, const PhantomCommandEnds *, size_t,
+                      const uint8_t *, size_t, const uint8_t *, size_t, double *);
 double phantom_word_score(const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t);
 size_t phantom_bookmarks(const uint8_t *, size_t, const size_t *, size_t, const uint8_t *, size_t, size_t *);
 bool phantom_poll(double last, double now, bool periodic);

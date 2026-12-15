@@ -71,13 +71,16 @@ function quality() {
 </script>"""
 
 
-def start_app(path, shell, unthrottled, trace, *, test_engine_override=False, watchdog=True, idle_sleep=False, session=None):
+def start_app(path, shell, unthrottled, trace, *, test_engine_override=False, watchdog=True, idle_sleep=False,
+              session=None, bookmarks=None):
     assert not Path(load["FOLDER"]).exists()
-    if session is not None:
+    if session is not None or bookmarks is not None:
         folder = Path(load["FOLDER"])
         folder.mkdir(mode=0o700)
-        with (folder / "session.json").open("xb") as target:
-            target.write(session)
+        for name, data in [("session", session), ("bookmarks", bookmarks)]:
+            if data is not None:
+                with (folder / (name + ".json")).open("xb") as target:
+                    target.write(data)
     for key, value in [("bench", "true"), ("welcomed", "true"), ("tabs.sleep", "true" if idle_sleep else "false")]:
         subprocess.run(["defaults", "write", load["SUITE"], key, "-bool", value], check=True)
     if unthrottled:

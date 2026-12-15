@@ -7507,24 +7507,21 @@ final class Browser: NSObject, ObservableObject, Relaying {
     private func actionRows(_ words: String) -> [Suggestion] {
         let first: [Command] = [.copyAddress, .duplicate, .reload, .splitView, .closeTab, .bookmarkPage, .reader,
                                 .find, .capture, .privateTab, .reopen, .closeOthers]
-        let here = Command.allCases.filter { $0.available(in: self) }
-        let ordered: [Command]
+        let matches: [(Command, Double)]
         if words.isEmpty {
-            ordered = first.filter(here.contains) + here.filter { !first.contains($0) }
+            let here = Command.allCases.filter { $0.available(in: self) }
+            matches = (first.filter(here.contains) + here.filter { !first.contains($0) }).map { ($0, 0) }
         } else {
-            ordered = here.compactMap { command in command.score(words, in: self).map { (command, $0) } }
-                .sorted { $0.1 > $1.1 }.map(\.0)
+            matches = Command.fieldMatches(words, in: self)
         }
         let pageMatches = pageActionMatches(words)
-        let commands = ordered.filter { command in
-            !pageMatches.contains { $0.0.kind == .page("page-action:" + command.rawValue) }
-        }.map { Suggestion(key: $0.title(in: self), title: $0.keys, url: nil, kind: .command($0)) }
+        let commands = matches.compactMap { command, score -> (Suggestion, Double)? in
+            guard !pageMatches.contains(where: { $0.0.kind == .page("page-action:" + command.rawValue) }) else { return nil }
+            return (Suggestion(key: command.title(in: self), title: command.keys, url: nil, kind: .command(command)), score)
+        }
         let targets = MenuCommands.targets(in: self)
-        if words.isEmpty { return commands + pageMatches.map(\.0) + targets.map(\.offer) }
-        return (commands.compactMap { row in
-            if case .command(let command) = row.kind, let score = command.score(words, in: self) { return (row, score) }
-            return nil
-        } + pageMatches + targets.compactMap { target in target.score(words).map { (target.offer, $0) } })
+        if words.isEmpty { return commands.map(\.0) + pageMatches.map(\.0) + targets.map(\.offer) }
+        return (commands + pageMatches + targets.compactMap { target in target.score(words).map { (target.offer, $0) } })
             .sorted { $0.1 > $1.1 }.map(\.0)
     }
 
@@ -7643,9 +7640,11 @@ final class Browser: NSObject, ObservableObject, Relaying {
         let placeNamed = address ? nil : FieldPlace.named(text).flatMap { $0 == .mail ? nil : $0 }
         let pageMatches = address || !FieldUnder.shared.commands ? [] : typedPageRows(text)
         let exactPage = pageMatches.first { Command.normalizedName($0.0.key) == Command.normalizedName(text) }?.0
-        let availableCommands = address ? [] : Command.allCases.filter { $0.available(in: self) }
+        let matchingCommands = MainBudget.chunk("field.commandScores") {
+            address ? [] : Command.fieldMatches(text, in: self)
+        }
         let menuTargets = address ? [] : MenuCommands.targets(in: self)
-        let exactCommand = FieldUnder.shared.commands ? availableCommands.first { $0.matchesExactly(text, in: self) } : nil
+        let exactCommand = FieldUnder.shared.commands ? matchingCommands.first { $0.1 == 4 }?.0 : nil
         let exactTarget = FieldUnder.shared.commands && placeNamed == nil ? menuTargets.first { $0.matchesExactly(text) } : nil
         let projectNamed = text.count >= 3 ? menuTargets.first {
             $0.operation == .openChatProject && ($0.score(text) ?? 0) >= 2
@@ -7670,9 +7669,8 @@ final class Browser: NSObject, ObservableObject, Relaying {
         var things: [(Suggestion, Double)] = pageMatches
         let commandsSpan = MainBudget.begin("field.commands")
         if !address {
-            for command in availableCommands {
+            for (command, score) in matchingCommands {
                 guard !pageMatches.contains(where: { $0.0.kind == .page("page-action:" + command.rawValue) }) else { continue }
-                guard let score = command.score(text, in: self) else { continue }
                 things.append((Suggestion(key: command.title(in: self), title: command.keys, url: nil, kind: .command(command)), score))
             }
             for target in menuTargets {
@@ -8127,11 +8125,21 @@ final class Browser: NSObject, ObservableObject, Relaying {
                 }
             }
         }
-        var named = false
-        let rows = pool
+        let eligible = pool
             .filter { owner, tab, _ in (owner !== self || tab.id != activeID) && !tab.isBlank && tab.shy == privately && !Agents.shared.sealed(tab) }
             // Split View's field: only the ones that can go beside the page.
             .filter { _, tab, _ in asked != .split || splitTakes(tab) }
+        #if PHANTOM_RUST
+        if PhantomField.supports(needle) {
+            return PhantomTabName.matches(needle, in: self, pool: eligible)
+        }
+        #endif
+        return swiftPageMatches(needle, pool: eligible)
+    }
+
+    func swiftPageMatches(_ needle: String, pool: [(owner: Browser, tab: Tab, space: UUID?)]) -> (rows: [Suggestion], named: Bool) {
+        var named = false
+        let rows = pool
             .filter { _, tab, _ in
                 guard let url = tab.address else { return false }
                 let address = Address.pretty(url)
