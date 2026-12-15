@@ -78,6 +78,48 @@ struct DownloadPipelineTests {
         #expect(browser.completedDownloadIDs.contains(download.downloadID) || browser.failedDownloadIDs.contains(download.downloadID))
     }
 
+    #if PHANTOM_RUST
+    @Test func aBurstEndingBeforeTheNextTickShowsTheLastBytes() async throws {
+        _ = NSApplication.shared
+        let hoard = Hoard(), download = Download()
+        hoard.expect(download)
+        hoard.begin(download, name: "burst.bin", from: "download.invalid")
+        defer { hoard.finish(download) }
+        download.progress.completedUnitCount = 2
+        download.progress.completedUnitCount = 5
+        let key = ObjectIdentifier(download)
+        for _ in 0..<100 where hoard.meter.steps[key]?.got != 5 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(hoard.meter.steps[key] == Hoard.Step(fraction: 0.5, got: 5, total: 10))
+        #expect(hoard.gauge.whole == 0.5)
+    }
+    #endif
+
+    @Test func simultaneousTransfersKeepTheirOwnProgressThroughAnEarlyFinish() async throws {
+        _ = NSApplication.shared
+        let hoard = Hoard()
+        let downloads = (0..<16).map { _ in Download() }
+        for (slot, download) in downloads.enumerated() {
+            download.progress.completedUnitCount = Int64(slot % 9)
+            hoard.expect(download)
+            hoard.begin(download, name: "sample-\(slot)", from: "download.invalid")
+        }
+        defer { for download in downloads.dropFirst() { hoard.finish(download) } }
+        hoard.finish(downloads[0])
+        // A late progress callback from a retired transfer must stay out.
+        for download in downloads { download.progress.completedUnitCount = 10 }
+        let active = Set(downloads.dropFirst().map { ObjectIdentifier($0) })
+        for _ in 0..<100 {
+            if hoard.gauge.whole == 1 && Set(hoard.meter.steps.keys) == active { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(Set(hoard.meter.steps.keys) == active)
+        #expect(hoard.gauge.whole == 1)
+        #expect(hoard.meter.steps.values.allSatisfy { $0 == Hoard.Step(fraction: 1, got: 10, total: 10) })
+        #expect(hoard.going.count == 15)
+    }
+
     @Test func explicitSavePanelReplacementPublishesCompleteBytes() async throws {
         let world = try World(); defer { world.close() }
         let target = world.root.appendingPathComponent("existing.bin")

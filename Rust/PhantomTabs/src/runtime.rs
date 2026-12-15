@@ -60,8 +60,8 @@ pub extern "C" fn phantom_pressure(level: i32, elapsed: f64, expiry: f64) -> Pre
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
 pub struct Job {
-    id: [u8; 16],
-    slot: usize,
+    pub(super) id: [u8; 16],
+    pub(super) slot: usize,
 }
 
 // Keep the first eligible occurrence, and never run the same probe twice
@@ -85,7 +85,7 @@ pub unsafe extern "C" fn phantom_schedule(
 
 // Only relative moves of survivors warrant new position events. Opening or
 // closing an unrelated tab must not trigger a notification for the whole row.
-fn moves(before: &[[u8; 16]], now: &[[u8; 16]], out: &mut [Job]) -> usize {
+pub(super) fn moves(before: &[[u8; 16]], now: &[[u8; 16]], out: &mut [Job]) -> usize {
     let mut slots = HashMap::with_capacity(before.len());
     for &id in before {
         slots.insert(id, None);

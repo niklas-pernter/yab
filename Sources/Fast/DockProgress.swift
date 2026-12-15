@@ -22,7 +22,11 @@ final class DockProgress {
     }
 
     /// What each window's downloads button has under way (Hoard.toldDock).
+    #if PHANTOM_RUST
+    private let index = PhantomDockIndex()
+    #else
     private var windows: [ObjectIdentifier: [Bytes]] = [:]
+    #endif
     /// The bar's fill as drawn, nil while the tile is the plain icon.
     private(set) var shown: Double?
     private var view: DockProgressView?
@@ -32,19 +36,27 @@ final class DockProgress {
     /// the half percent and never ahead. Nil when nothing is under way; 0
     /// while none has said its size, so the bar still says something is.
     nonisolated static func fraction(_ downloads: [Bytes]) -> Double? {
+        #if PHANTOM_RUST
+        return PhantomDockIndex.fraction(downloads)
+        #else
         guard !downloads.isEmpty else { return nil }
         let known = downloads.filter { $0.total > 0 }
         let total = known.reduce(Int64(0)) { $0 + $1.total }
         guard total > 0 else { return 0 }
         let got = known.reduce(Int64(0)) { $0 + min(max($1.got, 0), $1.total) }
         return (Double(got) / Double(total) * 200).rounded(.down) / 200
+        #endif
     }
 
     /// A window's downloads now; an empty list when it has none going, or
     /// has closed.
     func report(_ window: ObjectIdentifier, _ downloads: [Bytes]) {
+        #if PHANTOM_RUST
+        show(index.report(window, downloads))
+        #else
         windows[window] = downloads.isEmpty ? nil : downloads
         show(Self.fraction(windows.values.flatMap { $0 }))
+        #endif
     }
 
     private func show(_ fraction: Double?) {

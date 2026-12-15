@@ -279,7 +279,11 @@ if [ "$PHANTOM" = 1 ]; then
   symbols="$(nm -gU "$BINARY" | awk '/ _phantom_/ { print $NF }')"
   for symbol in _phantom_core_recent _phantom_encode _phantom_decode _phantom_reconcile _phantom_compile_filters _phantom_filters_free _phantom_scan _phantom_ring _phantom_status _phantom_csi _phantom_reports_replace _phantom_reports_clear _phantom_clean_title \
     _phantom_page_name _phantom_page_name_free _phantom_open_pages _phantom_saved_names _phantom_saved_names_free _phantom_saved_matches _phantom_commands \
-    _phantom_unicode _phantom_glyphs _phantom_ascii_cells _phantom_put_cells _phantom_text_end _phantom_reflow; do
+    _phantom_unicode _phantom_glyphs _phantom_ascii_cells _phantom_put_cells _phantom_text_end _phantom_reflow \
+    _phantom_ext_new _phantom_ext_free _phantom_ext_release _phantom_ext_place _phantom_ext_close _phantom_ext_home _phantom_ext_tabs \
+    _phantom_ext_row _phantom_ext_activate _phantom_ext_changed _phantom_ext_drain \
+    _phantom_downloads_new _phantom_downloads_free _phantom_downloads_start _phantom_downloads_stop _phantom_downloads_offer \
+    _phantom_downloads_drain _phantom_dock_new _phantom_dock_free _phantom_dock_report; do
     if ! grep -Fx "$symbol" >/dev/null <<< "$symbols"; then
       echo "Phantom binary is missing $symbol" >&2
       exit 1

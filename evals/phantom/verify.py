@@ -34,7 +34,11 @@ def check_bundle(app):
                            "reports_new", "reports_free", "reports_replace", "reports_clear", "clean_title",
                            "page_name", "page_name_free", "open_pages", "saved_names", "saved_names_free",
                            "saved_matches", "commands", "unicode", "glyphs",
-                           "ascii_cells", "put_cells", "text_end", "reflow")}
+                           "ascii_cells", "put_cells", "text_end", "reflow",
+                           "ext_new", "ext_free", "ext_release", "ext_place", "ext_close", "ext_home", "ext_tabs",
+                           "ext_row", "ext_activate", "ext_changed", "ext_drain", "downloads_new", "downloads_free",
+                           "downloads_start", "downloads_stop", "downloads_offer", "downloads_drain",
+                           "dock_new", "dock_free", "dock_report")}
     missing = expected_functions - {line.split()[-1] for line in symbols.splitlines() if line.strip()}
     if missing:
         raise RuntimeError(f"Rust tab functions missing from the app: {sorted(missing)}")

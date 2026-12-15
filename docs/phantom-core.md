@@ -46,15 +46,16 @@ the existing session files. The core keeps no second on-disk database.
 | Content blocking | [Network and cosmetic rules](phantom-filters.md), cancellations, exception order, list budgets and WebKit JSON | Subscription trust, navigation skips, compatibility conversion and WebKit compilation |
 | Workspaces and folders | Parked membership, split and folder transfers, destination order, nesting and disclosure | Folder objects, building paths and applying moves |
 | Memory pressure | Severity, retry expiry and candidate ranking | Pressure source, protection for live activity and execution |
-| Extensions | First positions and relative movement among surviving tabs | Profile access, private mode, event delivery and WebKit workers |
-| Downloads | Progress notification decisions and aggregate gauge | Network, files, permissions and cancellation |
+| [Extensions](phantom-coordination.md) | Per-controller tab ownership, opening, closing, movement, merging property changes and activations | Profile access, private mode, event delivery and WebKit workers |
+| [Downloads](phantom-coordination.md) | Transfer attempt IDs, progress batching across workers, window gauge and combined Dock progress | Network, files, permissions, observation and cancellation |
 | [Tab, bookmark and command search](phantom-search.md) | Open page matching and recency, bookmark prefix index, library substring search and batched command scores | Privacy and split eligibility, live names, Unicode boundaries, catalog definitions, action availability and final row composition |
 
 ## Build and data boundaries
 
 Use the [Phantom build](phantom.md). The Rust crate has no external
 dependencies. The C interface borrows inputs for one synchronous call.
-Rust owns window handles, terminal status indexes, tab search records, bookmark
+Rust owns window handles, terminal status indexes, extension indexes, detached
+events, download queues, Dock totals, tab search records, bookmark
 prefix indexes, encoded buffers, decoded rows and compiled filter lists until
 Swift releases them. No pointer to an input buffer survives the call.
 Swift copies the output into Data and releases the Rust allocation before
@@ -85,6 +86,7 @@ YAB_TAB_BENCH=1 scripts/phantom-rust test --scratch-path .build/dev-optimized -X
 bash evals/phantom/terminal-buffer.sh
 python3 -B evals/phantom/verify.py "build/Yab Phantom.app"
 python3 -B evals/phantom/terminals.py "build/Yab Phantom.app"
+python3 -B evals/phantom/coordination.py "build/Yab Phantom.app"
 python3 -B evals/phantom/sessions.py "build/Yab Phantom.app"
 python3 -B evals/phantom/sessions.py "build/Yab Phantom.app" --recovery
 python3 -B evals/phantom/tabs.py "build/Yab Phantom.app" --restored 510

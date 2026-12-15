@@ -342,3 +342,45 @@ PhantomReportEdit phantom_reports_clear(PhantomReports *, const uint8_t *id, siz
 // scalars the host provides its Unicode category: 1 hidden, 2 symbol, 0 other.
 typedef uint8_t (*PhantomTitleClass)(uint32_t);
 size_t phantom_clean_title(const uint8_t *input, size_t size, uint8_t *output, PhantomTitleClass);
+
+// Extension coordination. Copy borrowed rows before callbacks. Event
+// batches are detached from the index and require one release each.
+typedef struct PhantomExtensionIndex PhantomExtensionIndex;
+typedef struct { PhantomID window, tab; bool link; } PhantomClaim;
+typedef struct {
+    PhantomID tab, window, previous;
+    size_t index, slot;
+    uintptr_t properties;
+    uint8_t kind; // 1 close, 2 open, 3 move, 4 activate, 5 change
+    bool from, to;
+} PhantomExtensionEvent;
+typedef struct { const PhantomExtensionEvent *data; size_t count; bool row; } PhantomExtensionEvents;
+PhantomExtensionIndex *phantom_ext_new(void);
+void phantom_ext_free(PhantomExtensionIndex *);
+void phantom_ext_release(PhantomExtensionEvents);
+PhantomExtensionEvents phantom_ext_place(PhantomExtensionIndex *, const PhantomID *windows, size_t count,
+                                          const PhantomClaim *, size_t claims);
+void phantom_ext_close(PhantomExtensionIndex *, PhantomID window);
+bool phantom_ext_home(const PhantomExtensionIndex *, PhantomID tab, PhantomID *window);
+const PhantomID *phantom_ext_tabs(const PhantomExtensionIndex *, PhantomID window, size_t *count);
+bool phantom_ext_row(PhantomExtensionIndex *, bool mark);
+void phantom_ext_activate(PhantomExtensionIndex *, PhantomID window, PhantomID old, bool from, PhantomID next, bool to);
+void phantom_ext_changed(PhantomExtensionIndex *, PhantomID tab, uintptr_t properties);
+PhantomExtensionEvents phantom_ext_drain(PhantomExtensionIndex *, const PhantomID *windows, size_t count);
+
+// One synchronized queue per browser window. Workers may only offer
+// samples. Registration, retirement and delivery run on the main actor.
+typedef struct PhantomDownloads PhantomDownloads;
+typedef struct { uint64_t token; int64_t got, total; double fraction; bool known; } PhantomDownloadSample;
+PhantomDownloads *phantom_downloads_new(void);
+void phantom_downloads_free(PhantomDownloads *);
+uint64_t phantom_downloads_start(const PhantomDownloads *);
+void phantom_downloads_stop(const PhantomDownloads *, uint64_t token);
+bool phantom_downloads_offer(const PhantomDownloads *, PhantomDownloadSample sample);
+size_t phantom_downloads_drain(const PhantomDownloads *, bool timer, PhantomDownloadSample *, size_t capacity);
+
+typedef struct PhantomDock PhantomDock;
+typedef struct { int64_t got, total; } PhantomDownloadBytes;
+PhantomDock *phantom_dock_new(void);
+void phantom_dock_free(PhantomDock *);
+double phantom_dock_report(PhantomDock *, uintptr_t key, const PhantomDownloadBytes *, size_t count);

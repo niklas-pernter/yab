@@ -196,8 +196,12 @@ final class Hoard: ObservableObject {
     private var touchdown: CFTimeInterval = 0
     /// Steps heard since the Meter was last told, and whether telling it is
     /// already on its way.
+    #if PHANTOM_RUST
+    private let progressQueue = PhantomDownloadQueue()
+    #else
     private var heard: [ObjectIdentifier: Step] = [:]
     private var telling = false
+    #endif
 
     /// Anything going on that the chip should be out for.
     var calling: Bool {
@@ -250,13 +254,19 @@ final class Hoard: ObservableObject {
         if !shown { withAnimation(Motion.arrive) { shown = true } }
         settleForNext()
 
-        // WebKit reports every chunk it writes, thousands a second on a
-        // fast line, on its own thread. One in every 50 ms per download
-        // reaches the main thread, and the Meter hears them ten times a
-        // second all together.
+        // WebKit reports every chunk on its own thread. Keep the latest
+        // step per transfer and schedule one delivery for the window.
+        #if PHANTOM_RUST
+        let ticket = progressQueue.start(id)
+        watches[id] = Self.observeProgress(download.progress) { [weak self] step in
+            guard ticket.offer(step) else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.tell(timer: true) }
+        }
+        #else
         watches[id] = Self.observeProgress(download.progress) { [weak self] step in
             DispatchQueue.main.async { self?.moved(id, step) }
         }
+        #endif
 
         let fetch = Fetch(id: id, name: name, from: host)
         arriving[id] = fetch
@@ -295,11 +305,13 @@ final class Hoard: ObservableObject {
     /// (a compressed stream, as Vercel Blob once sent our DMG) keeps its
     /// fraction at 0 to the end, and the row then never moved.
     static func observeProgress(_ progress: Progress, report: @escaping (Step) -> Void) -> NSKeyValueObservation {
+        #if !PHANTOM_RUST
         let gate = Gate()
+        #endif
         return progress.observe(\.completedUnitCount, options: [.initial, .new]) { progress, _ in
-            #if PHANTOM_RUST
-            guard gate.pass(received: progress.completedUnitCount, total: progress.totalUnitCount) else { return }
-            #else
+            // Phantom batches at delivery. Dropping a sample here could
+            // hide the last bytes before a stalled transfer or a pause.
+            #if !PHANTOM_RUST
             guard gate.pass(done: progress.fractionCompleted >= 1) else { return }
             #endif
             let total = progress.totalUnitCount
@@ -347,6 +359,7 @@ final class Hoard: ObservableObject {
         }
     }
 
+    #if !PHANTOM_RUST
     private func moved(_ id: ObjectIdentifier, _ step: Step) {
         guard downloads[id] != nil else { return }
         heard[id] = step
@@ -354,10 +367,19 @@ final class Hoard: ObservableObject {
         telling = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.tell() }
     }
+    #endif
 
     /// The Meter is told what was heard, and the ring how far everything
     /// under way has got.
-    private func tell() {
+    private func tell(timer: Bool = false) {
+        #if PHANTOM_RUST
+        var steps = meter.steps
+        if progressQueue.drain(timer: timer, into: &steps) {
+            meter.steps = steps
+        } else if timer {
+            return
+        }
+        #else
         telling = false
         if !heard.isEmpty {
             var steps = meter.steps
@@ -366,6 +388,7 @@ final class Hoard: ObservableObject {
             steps = steps.filter { id, _ in downloads[id] != nil }
             meter.steps = steps
         }
+        #endif
         gaugeNow()
         toldDock()
     }
@@ -1066,7 +1089,12 @@ final class Hoard: ObservableObject {
         downloads[id] = nil
         resume[id] = nil
         origins[id] = nil
+        #if PHANTOM_RUST
+        progressQueue.stop(id)
+        if meter.steps[id] != nil { meter.steps[id] = nil }
+        #else
         heard[id] = nil
+        #endif
     }
 
     /// Where a file in the air is headed, in window coordinates: the chip
@@ -1086,24 +1114,14 @@ final class Hoard: ObservableObject {
     }
 }
 
+#if !PHANTOM_RUST
 /// Lets a progress report through at most once in `every`, and always the
 /// last one. Called on whatever thread WebKit reports on.
 private final class Gate: @unchecked Sendable {
     private var lock = os_unfair_lock()
-    #if PHANTOM_RUST
-    private var meter = PhantomProgress()
-    #else
     private var last: CFTimeInterval = 0
-    #endif
     private let every: CFTimeInterval = 0.05
 
-    #if PHANTOM_RUST
-    func pass(received: Int64, total: Int64) -> Bool {
-        os_unfair_lock_lock(&lock)
-        defer { os_unfair_lock_unlock(&lock) }
-        return meter.pass(now: CACurrentMediaTime(), every: every, received: received, total: total)
-    }
-    #else
     func pass(done: Bool) -> Bool {
         os_unfair_lock_lock(&lock)
         defer { os_unfair_lock_unlock(&lock) }
@@ -1112,8 +1130,8 @@ private final class Gate: @unchecked Sendable {
         last = now
         return true
     }
-    #endif
 }
+#endif
 
 // MARK: - the button
 

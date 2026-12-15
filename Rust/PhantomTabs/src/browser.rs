@@ -575,7 +575,7 @@ pub unsafe extern "C" fn phantom_core_find(core: *const Browser, id: IdWrapper) 
 
 #[repr(C)]
 pub struct IdWrapper {
-    bytes: Id,
+    pub(super) bytes: Id,
 }
 
 /// # Safety

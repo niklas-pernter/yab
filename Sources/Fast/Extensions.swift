@@ -178,11 +178,26 @@ final class Extensions: NSObject, ObservableObject {
     /// no window is in front, and the one Settings speaks through.
     weak var browser: Browser?
     private var adapters: [Tab.ID: ExtensionTab] = [:]
+    #if PHANTOM_RUST
+    private let news = PhantomExtensions()
+    private func toldIDs(_ key: UUID) -> [Tab.ID] { news.tabs(key) }
+    private func toldWindow(_ id: Tab.ID) -> UUID? { news.home(id) }
+    private func forgetWindow(_ key: UUID) -> [Tab.ID] { news.close(key) }
+    #else
     /// Each window's tabs as WebKit was last told them, in order, by the
     /// window's id (BrowserWindows.primaryID for the first).
     private var placed: [UUID: [Tab.ID]] = [:]
     /// The window each told tab is in.
     private var home: [Tab.ID: UUID] = [:]
+    private func toldIDs(_ key: UUID) -> [Tab.ID] { placed[key] ?? [] }
+    private func toldWindow(_ id: Tab.ID) -> UUID? { home[id] }
+    private func forgetWindow(_ key: UUID) -> [Tab.ID] {
+        turns[key] = nil
+        let ids = placed.removeValue(forKey: key) ?? []
+        for id in ids { home[id] = nil }
+        return ids
+    }
+    #endif
     private var watching: [Tab.ID: [AnyCancellable]] = [:]
     private var bag = Set<AnyCancellable>()
     /// One for each browser window WebKit knows, in the order they opened.
@@ -826,7 +841,11 @@ final class Extensions: NSObject, ObservableObject {
                     if let browser, [pair.0, pair.1].contains(where: { id in
                         browser.tabs.contains { $0.id == id && $0.unopened && ($0.kept || $0.pin != nil) }
                     }) { self?.news.rowChanged() }
+                    #if PHANTOM_RUST
+                    self?.news.activated(in: key, from: pair.0, to: pair.1)
+                    #else
                     self?.turns[key, default: TabNews()].activated(from: pair.0, to: pair.1)
+                    #endif
                     self?.tellSoon()
                 },
         ]
@@ -852,9 +871,7 @@ final class Extensions: NSObject, ObservableObject {
         windows[key] = nil
         windowOrder.removeAll { $0 == key }
         rows[key] = nil
-        turns[key] = nil
-        for id in placed.removeValue(forKey: key) ?? [] {
-            home[id] = nil
+        for id in forgetWindow(key) {
             watching[id] = nil
             if let adapter = adapters.removeValue(forKey: id) { controller.didCloseTab(adapter, windowIsClosing: true) }
         }
@@ -912,7 +929,7 @@ final class Extensions: NSObject, ObservableObject {
         guard telling else { return }
         let fresh = windowOrder.contains { key in
             guard let browser = windows[key]?.browser else { return false }
-            return (browser.tabs + browser.outside).contains { home[$0.id] == nil && $0.address?.scheme == Extensions.scheme && offered($0, in: browser) }
+            return (browser.tabs + browser.outside).contains { toldWindow($0.id) == nil && $0.address?.scheme == Extensions.scheme && offered($0, in: browser) }
         }
         if fresh { tell() }
     }
@@ -1091,19 +1108,19 @@ final class Extensions: NSObject, ObservableObject {
 
     /// A small window's tabs as last told, so they agree with each tab's window (`home`).
     fileprivate func toldTabs(_ link: LinkWindow) -> [Tab] {
-        placed[link.extensionKey]?.contains(link.tab.id) == true ? [link.tab] : []
+        toldWindow(link.tab.id) == link.extensionKey ? [link.tab] : []
     }
 
     /// The window a tab is in: where WebKit was told it is, else the one
     /// whose row has it (a tab just opened for an extension), else the first.
     func window(of tab: Tab) -> ExtensionWindow? {
-        if let key = home[tab.id], let window = windows[key] { return window }
+        if let key = toldWindow(tab.id), let window = windows[key] { return window }
         if let window = windows.values.first(where: { !$0.isLink && $0.browser?.tabs.contains { $0 === tab } == true }) { return window }
         return browser.flatMap { windows[Self.key(of: $0)] }
     }
 
     /// Whether WebKit was told of this tab, and in which window.
-    func told(_ tab: Tab) -> UUID? { home[tab.id] }
+    func told(_ tab: Tab) -> UUID? { toldWindow(tab.id) }
 
     /// The tab whose page this is, in any window, in its row or outside it.
     func tab(showing web: WKWebView) -> Tab? {
@@ -1116,8 +1133,10 @@ final class Extensions: NSObject, ObservableObject {
 
     /// What happened to the rows that WebKit hasn't been told yet, and, by
     /// window, the switch from the tab first in front to the one now.
+    #if !PHANTOM_RUST
     private var news = TabNews<Tab.ID>()
     private var turns: [UUID: TabNews<Tab.ID>] = [:]
+    #endif
     private var telling = false
 
     /// WebKit told of the rows a moment after they change, everything that
@@ -1137,6 +1156,19 @@ final class Extensions: NSObject, ObservableObject {
         telling = false
         // Told once the extensions that act on pages are in (`holdingTabs`).
         guard holdingTabs.isEmpty else { return }
+        #if PHANTOM_RUST
+        let delivery = news.drain(order: windowOrder)
+        if delivery.row { place() }
+        for event in delivery.events {
+            switch event {
+            case let .activate(key, old, new):
+                activated(from: old, to: new, in: key)
+            case let .change(id, properties):
+                if let adapter = adapters[id] { controller.didChangeTabProperties(properties, for: adapter) }
+            default: preconditionFailure("Unexpected extension notification")
+            }
+        }
+        #else
         let told = news, switches = turns
         news = TabNews()
         turns = [:]
@@ -1149,6 +1181,7 @@ final class Extensions: NSObject, ObservableObject {
             guard let adapter = adapters[id] else { continue }
             controller.didChangeTabProperties(properties, for: adapter)
         }
+        #endif
     }
 
     /// Every tab WebKit was told of, open for a context that just loaded.
@@ -1167,7 +1200,7 @@ final class Extensions: NSObject, ObservableObject {
         var open = Set<ObjectIdentifier>()
         for case let tab as ExtensionTab in context.openTabs { open.insert(ObjectIdentifier(tab)) }
         for key in windowOrder {
-            for id in placed[key] ?? [] {
+            for id in toldIDs(key) {
                 guard let adapter = adapters[id], !open.contains(ObjectIdentifier(adapter)) else { continue }
                 context.didOpenTab(adapter)
             }
@@ -1178,7 +1211,7 @@ final class Extensions: NSObject, ObservableObject {
     /// Row/property notifications remain coalesced, but tab identity must be
     /// in WebKit before that document runs, including pages outside the row.
     func willLoad(_ tab: Tab) {
-        guard home[tab.id] == nil, seen(tab) else { return }
+        guard toldWindow(tab.id) == nil, seen(tab) else { return }
         place()
     }
 
@@ -1188,6 +1221,42 @@ final class Extensions: NSObject, ObservableObject {
     /// WebKit, one outside the row at no place in it, as a parked one is. A
     /// small window's page is the one tab of its own window (`follow(_:)`).
     private func place() {
+        #if PHANTOM_RUST
+        let order = windowOrder
+        var candidates: [Tab] = []
+        var claims = PhantomExtensions.Claims()
+        for key in order {
+            guard let window = windows[key] else { continue }
+            if window.isLink {
+                guard let link = window.link else { continue }
+                for tab in linkTabs(link) {
+                    candidates.append(tab)
+                    claims.append(tab.id, in: key, link: true)
+                }
+            } else if let browser = window.browser {
+                for tab in visibleTabs(in: browser) + browser.parkedTabs + browser.outside where offered(tab, in: browser) {
+                    candidates.append(tab)
+                    claims.append(tab.id, in: key, link: false)
+                }
+            }
+        }
+        // The entire new index is visible before the first WebKit callback.
+        for event in news.place(claims, order: order) {
+            switch event {
+            case let .close(id):
+                if let adapter = adapters.removeValue(forKey: id) { controller.didCloseTab(adapter, windowIsClosing: false) }
+                watching[id] = nil
+            case let .open(slot):
+                let tab = candidates[slot]
+                controller.didOpenTab(adapter(for: tab))
+                watch(tab)
+            case let .move(id, slot, source, index, within):
+                let moved = within ? adapters[id] : adapter(for: candidates[slot])
+                if let moved { controller.didMoveTab(moved, from: index, in: windows[source]) }
+            default: preconditionFailure("Unexpected extension placement")
+            }
+        }
+        #else
         // A row and a parked space can carry the same tab while changing
         // spaces, and two rows a tab moving between windows. WebKit knows a
         // tab once, in one window, and its positions must be unique too.
@@ -1232,11 +1301,6 @@ final class Extensions: NSObject, ObservableObject {
             // Moves: anything whose position changed among the ones that
             // stayed in this window.
             let ids = tabs.map(\.id)
-            #if PHANTOM_RUST
-            for (index, id) in PhantomRuntime.moves(before: before[key] ?? [], now: ids) {
-                if let adapter = adapters[id] { controller.didMoveTab(adapter, from: index, in: windows[key]) }
-            }
-            #else
             let idSet = Set(ids)
             let stayed = (before[key] ?? []).filter { idSet.contains($0) }
             let stayedSet = Set(stayed)
@@ -1245,8 +1309,8 @@ final class Extensions: NSObject, ObservableObject {
             for (index, id) in stayed.enumerated() where positions[id] != index {
                 if let adapter = adapters[id] { controller.didMoveTab(adapter, from: index, in: windows[key]) }
             }
-            #endif
         }
+        #endif
     }
 
     private func watch(_ tab: Tab) {
