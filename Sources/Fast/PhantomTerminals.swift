@@ -3,8 +3,8 @@ import Foundation
 import PhantomTabs
 import SwiftTerm
 
-/// Pass only process group numbers and status codes. Shell I/O, command
-/// lines, and titles remain inside the session.
+/// The session owns the PTY, process information and displayed values.
+/// Rust borrows title bytes only for the duration of sanitization.
 enum PhantomTerminals {
     enum State: UInt8 {
         case absent, blocked, working, done, failed, idle
@@ -31,6 +31,22 @@ enum PhantomTerminals {
         }
     }
 
+    static func cleanTitle(_ text: String) -> String {
+        if text.isEmpty { return "" }
+        var input = text
+        return input.withUTF8 { bytes in
+            String(unsafeUninitializedCapacity: bytes.count) { output in
+                phantom_clean_title(bytes.baseAddress, bytes.count, output.baseAddress) { value in
+                    switch Unicode.Scalar(value)?.properties.generalCategory {
+                    case .format, .control: return 1
+                    case .otherSymbol: return 2
+                    default: return 0
+                    }
+                }
+            }
+        }
+    }
+
     static func foreground(previous: pid_t, shell: pid_t, group: pid_t) -> PhantomForeground {
         phantom_foreground(previous, shell, group)
     }
@@ -47,6 +63,15 @@ enum PhantomTerminals {
 
     static func indicator(previous: State, current: State, active: Bool, running: Bool, unseen: Bool) -> PhantomIndicator {
         phantom_indicator(previous.rawValue, current.rawValue, active, running, unseen)
+    }
+
+    // Resolve the live window only if the transition can leave an unseen
+    // result. A working or blocked report alone never needs that walk.
+    static func needsVisit(previous: State, current: State, running: Bool, unseen: Bool,
+                           inFront: @autoclosure () -> Bool) -> Bool {
+        let pending = indicator(previous: previous, current: current,
+                                active: false, running: running, unseen: unseen).unseen
+        return pending && !inFront()
     }
 
     static func pose(_ status: TerminalProgramStatusState?, running: Bool, unseen: Bool) -> FacePose? {

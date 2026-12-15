@@ -6,6 +6,14 @@ import SwiftTerm
 
 final class Sink: TerminalDelegate {
     func send(source: Terminal, data: ArraySlice<UInt8>) {}
+
+    // The app retains the most recent published snapshot across writes.
+    var latest: [TerminalProgramStatus] = []
+    var events = 0
+    func programStatusChanged(source: Terminal, records: [TerminalProgramStatus]) {
+        latest = records
+        events += 1
+    }
 }
 
 let sink = Sink()
@@ -31,6 +39,13 @@ if CommandLine.arguments.contains("--measure") {
     measure("status", records: (0..<4096).map { i in
         "\u{1b}]7501;state=working:id=job/\(i % 16):app=agent:progress=\(i % 101):title=QnVpbGQ=:msg=V29ya2luZw==\u{7}"
     }) { $0.programStatus(id: "job/15")?.progress == 4095 % 101 && $0.programStatusRecords.count == 16 }
+    measure("single", records: (0..<4096).map { i in
+        "\u{1b}]7501;state=working:progress=\(i % 101):app=agent\u{7}"
+    }) { $0.programStatusRecords.count == 1 && $0.programStatus()?.progress == 4095 % 101 }
+    measure("nested", records: (0..<4096).map { i in
+        if i.isMultiple(of: 128) { return "\u{1b}]7501;state=working:app=agent\(i)\u{7}" }
+        return "\u{1b}]7501;state=working:id=run/group/\(i % 64):progress=\(i % 101)\u{7}"
+    }) { $0.programStatusRecords.count == 65 && $0.programStatus(id: "run/group/63")?.effectiveApp == "agent3968" }
     exit(0)
 }
 
@@ -131,3 +146,65 @@ for (i, report) in reports.enumerated() {
     }
 }
 print("reports", reports.count)
+
+// Compare every published record in update order, including inherited names.
+// A retained snapshot must keep its original values after the next change.
+let tree = Terminal(delegate: sink, options: TerminalOptions(cols: 80, rows: 12, scrollback: 4))
+let startEvents = sink.events
+var checkpoints = 0
+func verifyTree() {
+    let rows = tree.programStatusRecords
+    precondition(rows == sink.latest && rows.count <= 256)
+    print("change", sink.events - startEvents, rows.count)
+    for item in rows {
+        print(item.id, item.state.rawValue, item.app ?? "-", item.effectiveApp ?? "-", item.progress ?? -1)
+    }
+    checkpoints += 1
+}
+func update(_ report: String) {
+    let bytes = Array(("\u{1b}]7501;" + report + "\u{7}").utf8)
+    let cut = (checkpoints * 13) % bytes.count
+    tree.feed(buffer: bytes[..<cut])
+    tree.feed(buffer: bytes[cut...])
+    verifyTree()
+}
+update("state=idle:app=root")
+update("state=done:id=job/1/step/a")
+update("state=error:id=job/10/step")
+let kept = tree.programStatusRecords
+update("state=working:id=job:app=builder")
+update("state=blocked:id=job/1:app=agent")
+precondition(tree.programStatus(id: "job/1/step/a")?.effectiveApp == "agent")
+update("state=working:id=job/1:app=other")
+update("state=idle:id=job/1")
+precondition(tree.programStatus(id: "job/1/step/a")?.effectiveApp == "builder")
+tree.programStatusProcessExited()
+verifyTree()
+precondition(tree.programStatus(id: "job/1/step/a")?.effectiveApp == "root")
+update("state=clear:id=job/1")
+precondition(tree.programStatus(id: "job/10/step") != nil && tree.programStatus(id: "job/1/step/a") == nil)
+update("state=clear:id=job//10")
+update("state=blocked:id=K:app=tool")
+tree.clearProgramStatus(id: "\u{212a}")
+verifyTree()
+precondition(tree.programStatus(id: "K") == nil)
+tree.clearProgramStatus()
+verifyTree()
+precondition(kept.map(\.effectiveApp) == ["root", "root", "root"])
+
+update("state=working:app=parent")
+for i in 0..<255 { update("state=done:id=branch/\(i)") }
+precondition(tree.programStatusRecords.count == 256)
+update("state=done:id=branch/0")
+precondition(tree.programStatusRecords.last?.id == "branch/0")
+update("state=blocked:id=new")
+precondition(tree.programStatus() == nil && tree.programStatus(id: "branch/0")?.effectiveApp == nil)
+update("state=working:id=branch:app=late")
+precondition(tree.programStatus(id: "branch/1") == nil && tree.programStatus(id: "branch/0")?.effectiveApp == "late")
+tree.clearProgramStatus(id: "branch")
+verifyTree()
+precondition(tree.programStatusRecords.map(\.id) == ["new"])
+tree.programStatusProcessExited()
+verifyTree()
+precondition(tree.programStatusRecords.isEmpty && kept.count == 3)
+print("checkpoints", checkpoints)

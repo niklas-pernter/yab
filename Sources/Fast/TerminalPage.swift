@@ -112,7 +112,11 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
     var title: String {
         let here = folder == NSHomeDirectory() ? "~" : (folder as NSString).lastPathComponent
         guard let command else { return here }
+        #if PHANTOM_RUST
+        let own = statusTitle ?? (saidBy == front ? said : nil) ?? ""
+        #else
         let own = Self.plain(status?.title ?? (saidBy == front ? said : nil) ?? "")
+        #endif
         if !own.isEmpty { return own }
         return agent.flatMap { Self.agents[$0] } ?? (command.isEmpty ? here : command)
     }
@@ -146,6 +150,14 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
     /// A program's own words, fit to show outside the terminal: nothing
     /// invisible in them, and without the star or spinner an agent puts first.
     static func plain(_ text: String) -> String {
+        #if PHANTOM_RUST
+        return PhantomTerminals.cleanTitle(text)
+        #else
+        return plainInSwift(text)
+        #endif
+    }
+
+    static func plainInSwift(_ text: String) -> String {
         let seen = text.unicodeScalars.filter { ![.format, .control].contains($0.properties.generalCategory) }
         return String(String.UnicodeScalarView(seen.drop { $0.properties.generalCategory == .otherSymbol || $0 == " " }))
     }
@@ -153,10 +165,13 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
     // MARK: - what is in front
 
     #if PHANTOM_RUST
+    // Observed separately so progress and messages can change without
+    // invalidating a row whose displayed title stayed the same.
+    private var statusTitle: String?
     @ObservationIgnored private var lastSample = -Double.infinity
     #endif
 
-    private func look(periodic: Bool = false) {
+    private func look(periodic: Bool = false, checkUnseen: Bool = true) {
         guard let process = view.process, process.running else { return }
         #if PHANTOM_RUST
         let sample = ProcessInfo.processInfo.systemUptime
@@ -185,7 +200,7 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
             agent = Self.agents.keys.first(where: names.contains)
             command = now == 0 ? nil : words.map { ($0 as NSString).lastPathComponent }.joined(separator: " ")
         }
-        if unseen, tab.map(AgentFeed.shared.inFront) ?? false { unseen = false }
+        if checkUnseen, unseen, tab.map(AgentFeed.shared.inFront) ?? false { unseen = false }
     }
 
     static func needsFolder(previous: pid_t, current: pid_t) -> Bool {
@@ -228,19 +243,24 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
     }
 
     func programStatusChanged(source: TerminalView, records: [TerminalProgramStatus]) {
-        look()
         // Of several, the one that most needs you leads: asking, failed, at work, done.
         #if PHANTOM_RUST
+        look(checkUnseen: false)
         let lead = PhantomTerminals.lead(in: records)
-        if lead?.state != status?.state {
+        if lead?.title != status?.title {
+            let next = lead?.title.map(Self.plain)
+            if next != statusTitle { statusTitle = next }
+        }
+        if unseen || lead?.state != status?.state {
             let previous = status.map { PhantomTerminals.State($0.state) } ?? .absent
             let current = lead.map { PhantomTerminals.State($0.state) } ?? .absent
-            let plan = PhantomTerminals.indicator(previous: previous, current: current,
-                                                  active: tab.map(AgentFeed.shared.inFront) ?? false,
-                                                  running: command != nil, unseen: unseen)
-            if plan.unseen != unseen { unseen = plan.unseen }
+            let next = PhantomTerminals.needsVisit(previous: previous, current: current,
+                                                   running: command != nil, unseen: unseen,
+                                                   inFront: tab.map(AgentFeed.shared.inFront) ?? false)
+            if next != unseen { unseen = next }
         }
         #else
+        look()
         let order: [TerminalProgramStatusState] = [.blocked, .error, .working, .done, .idle]
         let lead = records.min { order.firstIndex(of: $0.state) ?? 9 < order.firstIndex(of: $1.state) ?? 9 }
         if let state = lead?.state, state != status?.state, state == .done || state == .error {

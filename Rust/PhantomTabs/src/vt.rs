@@ -105,7 +105,7 @@ fn segment(text: &[u8]) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"_.+-".contains(c))
 }
 
-fn valid_id(value: &[u8]) -> bool {
+pub(super) fn valid_id(value: &[u8]) -> bool {
     value.len() <= 128
         && value
             .split(|&c| c == b'/')

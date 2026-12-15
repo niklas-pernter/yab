@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 // Swift lends inputs synchronously. The window core, encoded bytes,
-// compiled filters and decoded session each have an explicit release call.
+// terminal status index, compiled filters and decoded session each have an explicit release call.
 // Slots refer to positions before sorting. No tab or page pointers cross.
 typedef struct { uint8_t bytes[16]; } PhantomID;
 typedef struct { PhantomID first, second; } PhantomPair;
@@ -287,3 +287,23 @@ typedef struct {
     uint8_t state, kind;
 } PhantomStatus;
 PhantomStatus phantom_status(const uint8_t *, size_t size, uint8_t *output, size_t capacity);
+
+// A terminal owns one index under SwiftTerm's terminal lock. Apply removals
+// from back to front, append a replacement, then update inherited app names.
+// The two slices expire at the next mutation or when the index is released.
+typedef struct PhantomReports PhantomReports;
+typedef struct { uint16_t row; int16_t provider; } PhantomAppBinding;
+typedef struct {
+    const uint16_t *removed; size_t removals;
+    const PhantomAppBinding *bindings; size_t changes;
+    bool accepted;
+} PhantomReportEdit;
+PhantomReports *phantom_reports_new(void);
+void phantom_reports_free(PhantomReports *);
+PhantomReportEdit phantom_reports_replace(PhantomReports *, const uint8_t *id, size_t length, bool active, bool named);
+PhantomReportEdit phantom_reports_clear(PhantomReports *, const uint8_t *id, size_t length, bool exiting);
+
+// Strip controls, formatting and leading spinner symbols. For non-ASCII
+// scalars the host provides its Unicode category: 1 hidden, 2 symbol, 0 other.
+typedef uint8_t (*PhantomTitleClass)(uint32_t);
+size_t phantom_clean_title(const uint8_t *input, size_t size, uint8_t *output, PhantomTitleClass);

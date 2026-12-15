@@ -1,6 +1,6 @@
 #!/bin/bash
-# Build both sides with the same optimizer. Leave the scanner and ring
-# enabled for the baseline so only the two parser changes vary.
+# Both sides use the native scanners and parsers. Isolate record storage
+# with the same generated parser, Swift compiler and optimization flags.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 out=build/phantom-scheduling/terminal-compare
@@ -10,31 +10,23 @@ mkdir -p "$out"
 if [ "${1:-}" != --skip-build ]; then
     archive="$(scripts/phantom-rust)"
     overlay="$(python3 -B scripts/phantom-terminal.py "$scratch")"
-    python3 - "$overlay" "$out/before.json" <<'PY'
-import json
-import sys
-from pathlib import Path
-
-overlay = json.loads(Path(sys.argv[1]).read_text())
-keep = {"CircularList.swift", "ByteRunScanner.swift"}
-overlay["roots"] = [r for r in overlay["roots"] if Path(r["name"]).name in keep]
-assert len(overlay["roots"]) == len(keep)
-Path(sys.argv[2]).write_text(json.dumps(overlay))
-PY
+    baseline="$(python3 -B scripts/phantom-terminal.py "$scratch" --reference-store)"
     list="$(find "$scratch/out" -path "*/$(uname -m)/SwiftTerm.SwiftFileList" -print -quit)"
     test -s "$list" || { echo 'Build Phantom first.' >&2; exit 1; }
     for mode in before after; do
         dir="$out/$mode"
         mkdir -p "$dir"
         config="$overlay"
-        if [ "$mode" = before ]; then config="$PWD/$out/before.json"; fi
+        if [ "$mode" = before ]; then config="$baseline"; fi
         xcrun swiftc -swift-version 6 -O -whole-module-optimization -target "$target" \
             -module-name SwiftTerm -parse-as-library -I Rust/PhantomTabs/include \
             -vfsoverlay "$config" -emit-module -emit-module-path "$dir/SwiftTerm.swiftmodule" \
             -emit-object @"$list" -o "$dir/SwiftTerm.o"
         symbols="$(nm -u "$dir/SwiftTerm.o" | awk '/^_phantom_/ { print $1 }' | sort)"
-        expected="_phantom_ring _phantom_scan"
-        if [ "$mode" = after ]; then expected="_phantom_csi $expected _phantom_status"; fi
+        expected="_phantom_csi _phantom_ring _phantom_scan _phantom_status"
+        if [ "$mode" = after ]; then
+            expected="_phantom_csi _phantom_reports_clear _phantom_reports_free _phantom_reports_new _phantom_reports_replace _phantom_ring _phantom_scan _phantom_status"
+        fi
         if [ "$(echo "$symbols" | paste -sd ' ' -)" != "$expected" ]; then
             echo "Unexpected SwiftTerm imports for $mode: $symbols" >&2
             exit 1

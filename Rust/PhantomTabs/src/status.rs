@@ -1,0 +1,431 @@
+//! OSC 7501 record index. SwiftTerm keeps the actual values and publishes
+//! copy-on-write snapshots. Only validated IDs and flags live here.
+use super::{read, vt::valid_id};
+use std::collections::HashMap;
+
+const MAX_RECORDS: usize = 256;
+
+struct Entry {
+    id: Box<[u8]>,
+    active: bool,
+    named: bool,
+}
+
+#[derive(Default)]
+pub struct Reports {
+    rows: Vec<Entry>,
+    removed: Vec<u16>,
+    bindings: Vec<Binding>,
+}
+
+#[derive(Debug, PartialEq)]
+#[repr(C)]
+pub struct Binding {
+    row: u16,
+    provider: i16,
+}
+
+#[derive(Default)]
+#[repr(C)]
+pub struct Edit {
+    removed: *const u16,
+    removals: usize,
+    bindings: *const Binding,
+    changes: usize,
+    accepted: bool,
+}
+
+// Match a path component, so clearing job/1 leaves job/10 intact.
+fn below(id: &[u8], parent: &[u8]) -> bool {
+    parent.is_empty()
+        || id
+            .strip_prefix(parent)
+            .is_some_and(|rest| rest.starts_with(b"/"))
+}
+
+fn parent(id: &[u8]) -> &[u8] {
+    id.iter()
+        .rposition(|&b| b == b'/')
+        .map_or(&[], |end| &id[..end])
+}
+
+impl Reports {
+    fn begin(&mut self) {
+        self.removed.clear();
+        self.bindings.clear();
+    }
+
+    fn edit(&self) -> Edit {
+        Edit {
+            removed: self.removed.as_ptr(),
+            removals: self.removed.len(),
+            bindings: self.bindings.as_ptr(),
+            changes: self.bindings.len(),
+            accepted: true,
+        }
+    }
+
+    // A changed or evicted ancestor can affect a whole branch. Resolve
+    // against the final order because a provider can follow its children.
+    fn resolve(&mut self, affected: impl Fn(&[u8]) -> bool) {
+        let mut names = None;
+        for (i, row) in self.rows.iter().enumerate() {
+            if row.named || !affected(&row.id) {
+                continue;
+            }
+            let providers = names.get_or_insert_with(|| {
+                self.rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| r.named)
+                    .map(|(at, r)| (&*r.id, at as i16))
+                    .collect::<HashMap<_, _>>()
+            });
+            let mut id = &*row.id;
+            let mut provider = -1;
+            while !id.is_empty() {
+                id = parent(id);
+                if let Some(at) = providers.get(id) {
+                    provider = *at;
+                    break;
+                }
+            }
+            self.bindings.push(Binding {
+                row: i as u16,
+                provider,
+            });
+        }
+    }
+
+    fn replace(&mut self, id: &[u8], active: bool, named: bool) -> Edit {
+        self.begin();
+        if !id.is_empty() && !valid_id(id) {
+            return Edit::default();
+        }
+        let index = self
+            .rows
+            .iter()
+            .position(|r| &*r.id == id)
+            .or_else(|| (self.rows.len() == MAX_RECORDS).then_some(0));
+        let mut evicted = None;
+        let mut changed_name = named;
+        let key = if let Some(i) = index {
+            self.removed.push(i as u16);
+            let old = self.rows.remove(i);
+            if &*old.id == id {
+                changed_name |= old.named;
+                old.id
+            } else {
+                if old.named {
+                    evicted = Some(old.id);
+                }
+                id.into()
+            }
+        } else {
+            id.into()
+        };
+        self.rows.push(Entry {
+            id: key,
+            active,
+            named,
+        });
+
+        // New values start with effectiveApp equal to their own app.
+        // Resolve just the appended value for ordinary progress updates.
+        if !named && !id.is_empty() {
+            if let Some((at, _)) = self
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.named && below(id, &r.id))
+                .max_by_key(|(_, r)| r.id.len())
+            {
+                self.bindings.push(Binding {
+                    row: (self.rows.len() - 1) as u16,
+                    provider: at as i16,
+                });
+            }
+        }
+        if changed_name || evicted.is_some() {
+            self.resolve(|key| {
+                key != id
+                    && ((changed_name && below(key, id))
+                        || evicted.as_deref().is_some_and(|old| below(key, old)))
+            });
+        }
+        self.edit()
+    }
+
+    fn clear(&mut self, id: &[u8], exiting: bool) -> Edit {
+        self.begin();
+        if !exiting && !id.is_empty() && !valid_id(id) {
+            return Edit::default();
+        }
+        let mut index = 0;
+        let mut lost_provider = false;
+        self.rows.retain(|r| {
+            let remove = if exiting {
+                r.active
+            } else {
+                &*r.id == id || below(&r.id, id)
+            };
+            if remove {
+                self.removed.push(index);
+                lost_provider |= r.named;
+            }
+            index += 1;
+            !remove
+        });
+        self.removed.reverse();
+        // Clearing a subtree takes every dependent with it. A process
+        // exit keeps completed records even when their parent was active.
+        if exiting && lost_provider {
+            self.resolve(|_| true);
+        }
+        self.edit()
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn phantom_reports_new() -> *mut Reports {
+    Box::into_raw(Box::<Reports>::default())
+}
+
+/// # Safety
+/// Release an owned index once, after its last edit has been consumed.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_reports_free(store: *mut Reports) {
+    if !store.is_null() {
+        drop(unsafe { Box::from_raw(store) });
+    }
+}
+
+/// # Safety
+/// Exclusively borrow the live index and lend length readable ID bytes.
+/// Consume the returned edit before mutating or freeing the index.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_reports_replace(
+    store: *mut Reports,
+    id: *const u8,
+    length: usize,
+    active: bool,
+    named: bool,
+) -> Edit {
+    unsafe { (&mut *store).replace(read(id, length), active, named) }
+}
+
+/// # Safety
+/// Same ownership and input requirements as phantom_reports_replace.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_reports_clear(
+    store: *mut Reports,
+    id: *const u8,
+    length: usize,
+    exiting: bool,
+) -> Edit {
+    unsafe { (&mut *store).clear(read(id, length), exiting) }
+}
+
+// Swift's Unicode tables classify non-ASCII scalars, including invisible
+// direction marks. Keep combining marks, internal spaces and later symbols.
+fn clean_title(input: &str, classify: impl Fn(u32) -> u8, mut append: impl FnMut(&[u8])) {
+    let mut used = 0;
+    let mut start = 0;
+    for (at, ch) in input.char_indices() {
+        let kind = match ch {
+            '\0'..='\u{1f}' | '\u{7f}' => 1,
+            ' ' => 2,
+            _ if ch.is_ascii() => 0,
+            _ => classify(ch as u32),
+        };
+        if kind == 1 || (kind == 2 && used == 0 && at == start) {
+            let kept = at - start;
+            if kept != 0 {
+                append(&input.as_bytes()[start..at]);
+            }
+            used += kept;
+            start = at + ch.len_utf8();
+        }
+    }
+    if start < input.len() {
+        append(&input.as_bytes()[start..]);
+    }
+}
+
+/// # Safety
+/// Lend size bytes and an equally large disjoint writable buffer. The
+/// callback is synchronous. Neither the title nor the result is retained.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_clean_title(
+    input: *const u8,
+    size: usize,
+    output: *mut u8,
+    classify: extern "C" fn(u32) -> u8,
+) -> usize {
+    let Ok(input) = std::str::from_utf8(unsafe { read(input, size) }) else {
+        return 0;
+    };
+    let mut written = 0;
+    clean_title(
+        input,
+        |scalar| classify(scalar),
+        |part| {
+            // Swift provides uninitialized String storage. Write each kept run
+            // exactly once, without forming a reference to uninitialized bytes.
+            unsafe {
+                std::ptr::copy_nonoverlapping(part.as_ptr(), output.add(written), part.len())
+            };
+            written += part.len();
+        },
+    );
+    written
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct Snapshot {
+        id: String,
+        active: bool,
+        app: Option<usize>,
+        effective: Option<usize>,
+    }
+
+    // Apply only the edits visible to the host. Compare every intermediate
+    // publication with a full rebuild, including old snapshots after moves.
+    fn apply(edit: Edit, snapshots: &mut Vec<Snapshot>, replacement: Option<Snapshot>) {
+        assert!(edit.accepted);
+        for &i in unsafe { read(edit.removed, edit.removals) } {
+            snapshots.remove(i as usize);
+        }
+        if let Some(row) = replacement {
+            snapshots.push(row);
+        }
+        for b in unsafe { read(edit.bindings, edit.changes) } {
+            let value = if b.provider < 0 {
+                None
+            } else {
+                snapshots[b.provider as usize].app
+            };
+            snapshots[b.row as usize].effective = value;
+        }
+    }
+
+    fn refresh(snapshots: &mut [Snapshot]) {
+        let names: HashMap<_, _> = snapshots
+            .iter()
+            .filter_map(|r| r.app.map(|app| (r.id.clone(), app)))
+            .collect();
+        for row in snapshots {
+            let mut key = row.id.as_str();
+            row.effective = loop {
+                if let Some(app) = names.get(key) {
+                    break Some(*app);
+                }
+                if key.is_empty() {
+                    break None;
+                }
+                key = key.rsplit_once('/').map_or("", |(head, _)| head);
+            };
+        }
+    }
+
+    #[test]
+    fn incremental_bindings_match_rebuilding_the_tree() {
+        let mut store = Reports::default();
+        let mut expected: Vec<Snapshot> = vec![];
+        let mut published = Vec::new();
+        let mut seed = 23717_u64;
+        for step in 0..3200 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let branch = (seed >> 24) % 20;
+            let id = if step == 0 || step % 91 == 0 {
+                String::new()
+            } else if step < 360 {
+                format!("job/{step}")
+            } else if step % 13 == 0 {
+                format!("job/{branch}")
+            } else if step % 67 == 0 {
+                "job".to_owned()
+            } else {
+                format!("job/{branch}/{}", seed % 23)
+            };
+            if step > 360 && step % 101 == 0 {
+                expected.retain(|s| !s.active);
+                let edit = store.clear(&[], true);
+                apply(edit, &mut published, None);
+            } else if step > 360 && step % 17 == 0 {
+                expected.retain(|s| {
+                    !id.is_empty() && s.id != id && !s.id.starts_with(&format!("{id}/"))
+                });
+                let edit = store.clear(id.as_bytes(), false);
+                apply(edit, &mut published, None);
+            } else {
+                let active = (seed >> 11).is_multiple_of(5);
+                let app = ((seed >> 17).is_multiple_of(5) || step == 0).then_some(step);
+                let row = Snapshot {
+                    id,
+                    active,
+                    app,
+                    effective: app,
+                };
+                expected.retain(|s| s.id != row.id);
+                if expected.len() == MAX_RECORDS {
+                    expected.remove(0);
+                }
+                expected.push(row.clone());
+                let edit = store.replace(row.id.as_bytes(), active, app.is_some());
+                apply(edit, &mut published, Some(row));
+            }
+            refresh(&mut expected);
+            assert_eq!(published, expected, "publication {step}");
+        }
+    }
+
+    #[test]
+    fn invalid_ids_do_not_evict_clear_or_select_the_root() {
+        let mut store = Reports::default();
+        store.replace(b"", false, true);
+        store.replace(b"job/a", false, false);
+        for bad in [
+            b"/".as_slice(),
+            b"job//a",
+            b"job/",
+            b"bad\n",
+            b"\xff",
+            &[b'a'; 129],
+        ] {
+            assert!(!store.replace(bad, true, true).accepted);
+            assert!(!store.clear(bad, false).accepted);
+            assert_eq!(store.rows.len(), 2);
+        }
+        assert_eq!(store.clear(b"", false).removals, 2);
+        assert_eq!(store.removed, [1, 0]);
+        assert_eq!(store.clear(b"", false).removals, 0);
+    }
+
+    #[test]
+    fn strip_invisible_scalars_and_only_leading_symbols() {
+        for (raw, want) in [
+            (" \0 \t", ""),
+            ("⠋ \u{202e}⠹ 🚀 run\n 🚀", "run 🚀"),
+            ("x \n y\0", "x  y"),
+            ("\u{7f}  test", "test"),
+            ("e\u{301}⠇中文", "e\u{301}⠇中文"),
+        ] {
+            let mut got = vec![];
+            clean_title(
+                raw,
+                |c| match char::from_u32(c).unwrap() {
+                    '\u{202e}' => 1,
+                    '🚀' | '⠋' | '⠹' | '⠇' => 2,
+                    _ => 0,
+                },
+                |part| got.extend_from_slice(part),
+            );
+            assert_eq!(got, want.as_bytes());
+        }
+    }
+}

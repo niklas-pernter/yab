@@ -9,6 +9,7 @@ mod runtime;
 mod scheduler;
 mod search;
 mod services;
+mod status;
 mod storage;
 mod stream;
 mod terminals;

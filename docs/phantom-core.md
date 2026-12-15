@@ -39,7 +39,7 @@ the existing session files. The core keeps no second on-disk database.
 | Persistent tab state | Current and parked rows, incremental insertions and removals, focus and recency | Tab objects, window lifetime and edits |
 | Switching and activation | Linked and new tab placement, keyboard navigation, activation attempts, close order and Back button availability | Input, permissions, focus, waking and page attachment |
 | Terminal emulation and scrollback | Byte scans, complete CSI commands, OSC 7501 status reports, ring slots, rollover and trim | PTY, streaming parser, command dispatch, cells, images and rendering |
-| Terminal monitoring | Foreground changes, prompt checks, status priority and suppression of a timer sample within 250 ms of an event | One shared timer, process queries and shell lifetime |
+| Terminal monitoring | Foreground changes, prompt checks, [status indexing and priority](phantom-reports.md), title filtering and timer deduplication | One shared timer, process queries and shell lifetime |
 | Background tasks | Recent tab protection, idle ranking, deduplication of pending and running probes and concurrency limits | Timer delivery, live page safety checks and cancellation |
 | Previews | Full versus reduced size, eviction, proximity and surface residency budgets | IOSurface, capture, scaling and display |
 | Sessions | JSON encoding and decoding, nested and live folders, identity checks, shared rows, split remapping and interrupted pin recovery | File access, atomic writes, compatibility decoding, WebKit restoration and profile selection |
@@ -54,8 +54,8 @@ the existing session files. The core keeps no second on-disk database.
 
 Use the [Phantom build](phantom.md). The Rust crate has no external
 dependencies. The C interface borrows inputs for one synchronous call.
-Rust owns the window handle, encoded bytes, decoded row and compiled filter
-lists until Swift releases them. No pointer to an input buffer survives the call.
+Rust owns each window handle, terminal status index, encoded buffer, decoded
+row and set of compiled filter lists until Swift releases them. No pointer to an input buffer survives the call.
 Swift copies the output into Data and releases the Rust allocation before
 writing. A rejected encoding goes through JSONEncoder. Keep the session
 parity test in sync when changing Session.Entry. See [session restoration](phantom-sessions.md)
@@ -65,8 +65,9 @@ The Phantom builder verifies the SHA-256 hashes of five pinned SwiftTerm
 1.99.6 files and generates a Swift compiler file overlay in the scratch
 directory. The dependency checkout stays unchanged. Review the substitutions
 and rerun the replay check before updating the pin. Raw terminal bytes may
-contain sensitive data. Rust borrows the bytes for each call and keeps
-no copy or log. SwiftTerm continues partial sequences across reads.
+contain sensitive data. Rust borrows each input buffer synchronously. Only
+validated OSC 7501 record IDs and flags persist in the terminal index.
+SwiftTerm continues partial sequences across reads.
 The [transition checks](phantom-transitions.md) compare the two parsers
 and exercise the same terminal jobs across workspace moves.
 

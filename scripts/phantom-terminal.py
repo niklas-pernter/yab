@@ -94,7 +94,12 @@ def parser(source):
                     }""" + source[j:]
 
 
-def status(source):
+def status(source, reference_store):
+    if not reference_store:
+        start = source.index("struct TerminalProgramStatusStore {")
+        end = source.index("extension Terminal {", start)
+        bridge = Path(__file__).parent / "phantom/TerminalProgramStatusStore.swift"
+        source = source[:start] + bridge.read_text() + "\n" + source[end:]
     i = source.index("    static func parse(_ data: ArraySlice<UInt8>) -> ProgramStatusReport? {")
     return "import PhantomTabs\n" + source[:i] + """    static func parse(_ data: ArraySlice<UInt8>) -> ProgramStatusReport? {
         // ID, app, title and message limits in bytes. Swift owns the
@@ -139,13 +144,13 @@ def status(source):
 """
 
 
-def prepare(scratch):
+def prepare(scratch, reference_store=False):
     root = scratch.resolve() / "checkouts/SwiftTerm/Sources/SwiftTerm"
     files = {"CircularList.swift": ring(checked(root / "CircularList.swift", LIST)),
              "ByteRunScanner.swift": scanner(checked(root / "ByteRunScanner.swift", SCANNER)),
              "CsiParameters.swift": parameters(checked(root / "CsiParameters.swift", PARAMETERS)),
              "EscapeSequenceParser.swift": parser(checked(root / "EscapeSequenceParser.swift", PARSER)),
-             "ProgramStatus.swift": status(checked(root / "ProgramStatus.swift", STATUS))}
+             "ProgramStatus.swift": status(checked(root / "ProgramStatus.swift", STATUS), reference_store)}
     digest = hashlib.sha256("".join(files.values()).encode()).hexdigest()[:20]
     folder = scratch.resolve() / "phantom-terminal" / digest
     folder.mkdir(exist_ok=True, parents=True)
@@ -163,4 +168,4 @@ def prepare(scratch):
 
 
 if __name__ == "__main__":
-    print(prepare(Path(sys.argv[1])))
+    print(prepare(Path(sys.argv[1]), reference_store="--reference-store" in sys.argv[2:]))

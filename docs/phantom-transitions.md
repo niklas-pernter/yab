@@ -35,7 +35,8 @@ The [parser](../Rust/PhantomTabs/src/vt.rs) decodes complete CSI sequences
 directly into SwiftTerm's parameter buffer. Split or unsupported sequences
 go through SwiftTerm's streaming parser. Agent status reports use OSC 7501.
 Rust checks IDs, repeated fields, progress, base64 and UTF-8 before SwiftTerm
-updates an agent's record. It keeps no terminal output between calls.
+updates an agent's record. The [status index](phantom-reports.md) keeps
+validated IDs and flags for live records.
 
 The [replay](../evals/phantom/terminal-buffer.sh) compares the original and
 Phantom builds of the pinned SwiftTerm dependency. The outputs matched for
@@ -76,8 +77,9 @@ searched the row for each link.
 
 ### Terminal replay timing
 
-Run `bash evals/phantom/terminal-compare.sh` after the optimized build.
-The script compiles two versions of the same SwiftTerm checkout with the
+The measurements below used `evals/phantom/terminal-compare.sh` at
+`76ff3a1`. The current script isolates [record storage](phantom-reports.md).
+The original script compiles two versions of the same SwiftTerm checkout with the
 same whole-module optimization flags. Both use Rust for the byte scanner
 and ring buffer. Only the second uses the new CSI and OSC 7501 parsers.
 The script checks the imported symbols and compares replay output before

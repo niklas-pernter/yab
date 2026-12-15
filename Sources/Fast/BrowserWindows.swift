@@ -226,7 +226,7 @@ final class BrowserWindows: ObservableObject {
 
     func owner(of tabID: Tab.ID) -> (browser: Browser, window: NSWindow)? {
         for id in order {
-            guard let entry = entries[id], entry.browser.tabs.contains(where: { $0.id == tabID }) else { continue }
+            guard let entry = entries[id], entry.browser.tab(id: tabID) != nil else { continue }
             return (entry.browser, entry.window)
         }
         return nil
@@ -519,7 +519,7 @@ final class BrowserWindows: ObservableObject {
 
     @discardableResult
     func focus(tab id: Tab.ID) -> Bool {
-        guard let owner = owner(of: id), let tab = owner.browser.tabs.first(where: { $0.id == id }) else { return false }
+        guard let owner = owner(of: id), let tab = owner.browser.tab(id: id) else { return false }
         owner.window.makeKeyAndOrderFront(nil)
         NSApp.activate()
         owner.browser.select(tab)
