@@ -3,7 +3,7 @@ import Foundation
 import PhantomTabs
 
 /// Each registration describes one occurrence of a tab in a window. A
-/// row edit releases its token, even if the replacement has the same ID.
+/// removal detaches it, even if the replacement has the same saved ID.
 /// A tab temporarily visible in two windows can notify both without
 /// holding either window or any of its other tabs alive.
 @MainActor
@@ -35,7 +35,9 @@ extension Tab {
     private func coreRecord(space: Int, slot: Int) -> PhantomRecord {
         PhantomRecord(id: PhantomID(bytes: id.uuid), touched: touched.timeIntervalSinceReferenceDate,
                       space: space, slot: slot, agent: Switcher.agents(self),
-                      retained: pin != nil || kept, asleep: asleep, guest: guest != nil)
+                      retained: pin != nil || kept, asleep: asleep, guest: guest != nil,
+                      parent: PhantomID(bytes: (linkedFrom ?? id).uuid), linked: linkedFrom != nil,
+                      pin: pin != nil, kept: kept)
     }
 
     func updateCoreRows() {
@@ -63,9 +65,33 @@ final class PhantomBrowserCore {
     private var splitsDirty = true
     private var reads = 0
     private(set) var rowBuilds = 0
+    private(set) var rowEdits = 0
     private(set) var parkedBuilds = 0
 
     func invalidateRow() { current = nil; reads = 0 }
+    /// Keep a warm index across a single insertion or removal (including
+    /// a batch). Identity, rather than a saved UUID, defines the shared
+    /// prefix and suffix. A simultaneous reorder gets a new epoch.
+    func changed(from old: [Tab], to next: [Tab]) {
+        guard let epoch = current, old.count != next.count else { invalidateRow(); return }
+        let common = min(old.count, next.count)
+        var start = 0
+        while start < common, old[start] === next[start] { start += 1 }
+        let removed = max(0, old.count - next.count)
+        let inserted = max(0, next.count - old.count)
+        for i in start..<common where old[i + removed] !== next[i + inserted] {
+            invalidateRow()
+            return
+        }
+        let added = (start..<(start + inserted)).map { next[$0].index(in: epoch, offset: $0, space: 0, slot: $0) }
+        guard phantom_core_splice(core, old.count, start, removed, added, added.count) else {
+            invalidateRow()
+            return
+        }
+        for i in start..<(start + removed) { old[i].coreRows.removeAll { $0.epoch === epoch } }
+        rowEdits += 1
+    }
+
     func invalidateParked() { parked = nil }
     func invalidateSplits() { splitsDirty = true }
 
@@ -113,11 +139,41 @@ final class PhantomBrowserCore {
                 rows.append(tab.index(in: epoch, offset: rows.count, space: space, slot: i))
             }
         }
+        let listed = Set(browser.spaces.lazy.map(\.id).filter { $0 != browser.spaceID })
+        let unlisted = browser.parked.filter { !listed.contains($0.key) }.values.flatMap { row in
+            row.tabs.map { PhantomID(bytes: $0.id.uuid) }
+        }
+        phantom_core_unlisted(core, unlisted, unlisted.count)
         phantom_core_replace(core, true, rows, rows.count)
         install(browser.parked.filter { $0.key != browser.spaceID }.values.flatMap(\.pairs), parked: true)
         parkedCount = rows.count
         parked = epoch
         parkedBuilds += 1
+    }
+
+    func noteLeft(_ id: UUID) {
+        var key = PhantomID(bytes: id.uuid)
+        phantom_core_left(core, &key, Browser.keepRecent * 3)
+    }
+
+    var left: [UUID] {
+        get { history(openOnly: false, capacity: Browser.keepRecent * 3) }
+        set {
+            phantom_core_left(core, nil, 0)
+            for id in newValue.reversed() { noteLeft(id) }
+        }
+    }
+
+    func protected(in browser: Browser) -> [UUID] {
+        prepare(browser.tabs)
+        prepareSpaces(browser)
+        return history(openOnly: true, capacity: Browser.keepRecent)
+    }
+
+    private func history(openOnly: Bool, capacity: Int) -> [UUID] {
+        var ids = [PhantomID](repeating: PhantomID(), count: capacity)
+        let count = phantom_core_history(core, openOnly, &ids, capacity)
+        return ids.prefix(count).map { UUID(uuid: $0.bytes) }
     }
 
     func gather(_ row: [PhantomTreeTab], paths: [Int], tasks: [PhantomID], order: inout [Int]) -> Bool {
@@ -136,6 +192,19 @@ final class PhantomBrowserCore {
             return Set(row.indices.compactMap { activity[$0].nearby ? row[$0].id : nil })
         }
         return Set(slots.prefix(count).map { row[$0].id })
+    }
+
+    func index(of tab: Tab, in tabs: [Tab]) -> Int? {
+        if let slot = find(tab.id, in: tabs) {
+            if tabs[slot] === tab { return slot }
+            return tabs.firstIndex { $0 === tab }
+        }
+        return nil
+    }
+
+    func place(in tabs: [Tab], source: Int? = nil, paired: Bool = false, atEnd: Bool = false) -> Int {
+        prepare(tabs)
+        return phantom_core_place(core, source ?? tabs.count, paired, atEnd)
     }
 
     func find(_ id: UUID, in tabs: [Tab]) -> Int? {
@@ -182,6 +251,21 @@ final class PhantomBrowserCore {
             result.append(tab)
         }
         return (result, homes)
+    }
+
+    func afterClose(in tabs: [Tab], leaving: Tab, consecutive: Bool, mail: Bool, sealed: (Tab) -> Bool) -> Tab? {
+        prepare(tabs)
+        let key = PhantomID(bytes: leaving.id.uuid)
+        var parent = PhantomID(bytes: (leaving.from ?? leaving.id).uuid)
+        var capacity = min(8, tabs.count)
+        while capacity > 0 {
+            var slots = [Int](repeating: 0, count: capacity)
+            let used = phantom_core_after_close(core, key, &parent, consecutive, mail, &slots, capacity)
+            for index in slots.prefix(used) where !sealed(tabs[index]) { return tabs[index] }
+            guard used == capacity, capacity < tabs.count else { break }
+            capacity = tabs.count
+        }
+        return nil
     }
 
     func back(in tabs: [Tab], leaving: UUID, liveOnly: Bool, sealed: (Tab) -> Bool) -> Tab? {

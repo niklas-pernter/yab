@@ -1414,13 +1414,21 @@ extension Browser {
         settleNow()
         cancelTabEdit()
         var ids = Set(picked.map(\.id))
+        #if PHANTOM_RUST
+        let plan = PhantomTransitions.depart(tabs, pairs: pairs, picked: ids, movable: sendable,
+                                             shared: { pinnedAlready($0, in: target) })
+        let moving = plan.moving
+        let alreadyPinned = plan.alreadyPinned
+        #else
         for tab in picked { if let other = partner(of: tab) { ids.insert(other.id) } }
         // Nor the shared pins, for a space that has them already.
         let moving = tabs.filter { ids.contains($0.id) && sendable($0) && !pinnedAlready($0, in: target) }
+        let alreadyPinned = moving.isEmpty && say && tabs.contains { ids.contains($0.id) && pinnedAlready($0, in: target) }
+        #endif
         guard !moving.isEmpty else {
             // Only shared pins picked: nothing moves, and the corner says
             // where they are, rather than nothing at all.
-            if say, tabs.contains(where: { ids.contains($0.id) && pinnedAlready($0, in: target) }) {
+            if say, alreadyPinned {
                 toaster.pop("Already pinned in \(to.name)", mark: to.icon, undo: { [weak self] in
                     self?.switchSpace(to: target)
                 }, act: "Go There")
@@ -1431,17 +1439,29 @@ extension Browser {
         if let floating, ids.contains(floating) { land() }
         moving.forEach { dropPeek(of: $0) }
         let from = spaceID
-        let places = moving.map { tab in tabs.firstIndex { $0.id == tab.id } ?? 0 }
         let wasActive = activeID
+        #if PHANTOM_RUST
+        let places = plan.places
+        let going = plan.going
+        #else
+        let places = moving.map { tab in tabs.firstIndex { $0.id == tab.id } ?? 0 }
         let going = pairs.filter { ids.contains($0.first) && ids.contains($0.second) }
+        #endif
         // A folder is in one space only: one all of whose tabs go goes with
         // them, out of a folder that stays; a tab whose folder stays
         // leaves it, as in Arc, and lands loose.
         var cuts: [(nest: Nest, parent: Nest)] = [], unnested: [Tab.ID: Nest] = [:], gone: [Nest] = []
+        #if !PHANTOM_RUST
         func whole(_ nest: Nest) -> Bool { !tabs.contains { $0.nest?.within(nest) == true && !ids.contains($0.id) } }
+        #endif
         for tab in moving {
             guard let nest = tab.nest else { continue }
-            guard let top = nest.chain.first(where: whole) else {
+            #if PHANTOM_RUST
+            let root = plan.whole[tab.id]
+            #else
+            let root = nest.chain.first(where: whole)
+            #endif
+            guard let top = root else {
                 unnested[tab.id] = nest
                 tab.nest = nil
                 continue
@@ -1473,17 +1493,19 @@ extension Browser {
         let left = tabs.filter { !ids.contains($0.id) }
         lay(left)
         if let wasActive, ids.contains(wasActive) {
-            let own = left.filter { !$0.bench }
+            #if PHANTOM_RUST
+            let next = plan.target.flatMap { left.indices.contains($0) ? left[$0] : nil }
+            #else
+            let next = left.contains { !$0.bench } ? left[min(places.min() ?? 0, left.count - 1)] : nil
+            #endif
             if inMail, let mail = mailPageTab {
                 // Out of mail's space: mail, as it was left (MailTabRows).
                 select(mail)
-            } else if own.isEmpty {
-                // Nothing left here: the field, on the window's own ground.
+            } else if let next {
+                select(next)
+            } else {
                 activeID = nil
                 askNew()
-            } else {
-                let first = places.min() ?? 0
-                select(left[min(first, left.count - 1)])
             }
         }
         // The row it left, written now as the row it went to was (send):
@@ -1626,6 +1648,12 @@ extension Browser {
             return fresh
         }
         // The blank tab an empty space was given makes way for them.
+        #if PHANTOM_RUST
+        let merged = PhantomTransitions.arrival(row.tabs, adding: arrived, active: row.active, top: top)
+        row.tabs = merged.row
+        row.active = merged.active
+        merged.blanks.forEach { $0.close() }
+        #else
         let blanks = row.tabs.filter { $0.isBlank && !$0.bench }
         row.tabs.removeAll { tab in blanks.contains { $0 === tab } }
         blanks.forEach { $0.close() }
@@ -1641,11 +1669,14 @@ extension Browser {
         } else {
             row.tabs.append(contentsOf: today)
         }
+        #endif
         row.pairs += going.compactMap { pair in
             guard let a = map[pair.first], let b = map[pair.second] else { return nil }
             return Pair(first: a, second: b, share: pair.share)
         }
+        #if !PHANTOM_RUST
         if row.active.map({ id in !row.tabs.contains { $0.id == id } }) ?? true { row.active = arrived.first?.id }
+        #endif
         parked[target] = row
         writeRow(row.tabs, active: row.active, space: target, pairs: row.pairs, now: true)
         return arrived

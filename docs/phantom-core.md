@@ -16,13 +16,18 @@ Yab build uses the original Swift paths and unmodified SwiftTerm.
    agents and sleeping pins, collapses eligible split partners and resolves
    shared IDs in space order. Swift checks each returned position and ID
    before using the live tab. A mismatch invokes the snapshot path.
-4. A structural edit invalidates the affected row. Each tab has weak
-   registrations for its current rows. An old object cannot update a new
-   tab that reused the same saved ID. Another window can still observe the
-   original until the transfer finishes.
-5. Closing a tab queries recent candidates. Swift checks the live agent
-   seal before returning one and falls back to the full selection if the
-   first eight are sealed. Closing the window releases its core.
+4. A contiguous insertion or removal updates the current index in place.
+   Swift checks the unchanged prefix and suffix by object identity. Rust
+   checks the old count and IDs and updates shifted positions. A reorder
+   or a failed check rebuilds the affected row on the next read. Removing
+   a tab detaches it even if a replacement uses the same saved ID.
+5. Rust advances the keyboard selection within the frozen switcher order
+   and computes the visible range. A separate attempt number identifies
+   each pending switch so an old first-frame callback cannot end a new one.
+6. When a tab closes, Rust ranks the previous page, opener and neighbors.
+   Swift checks the live agent seal and requests the full list if the first
+   eight are sealed. Mail can return straight to its own page. Closing the
+   window releases its core.
 
 The index lasts for the window's lifetime. Recovery after relaunch uses
 the existing session files. The core keeps no second on-disk database.
@@ -31,15 +36,15 @@ the existing session files. The core keeps no second on-disk database.
 
 | Area | What runs in Rust | What remains with Swift and macOS |
 | --- | --- | --- |
-| Persistent tab state | Current and parked rows, first occurrence lookup, focus and recency | Tab objects, window lifetime and edits |
-| Switching and activation | Recent order, split selection, fallback after close and live neighbors | Input, permissions, focus, waking and page attachment |
-| Terminal emulation and scrollback | Long byte runs up to control, non-ASCII and OSC boundaries, ring slot selection, rollover and trim | PTY, escape state machine, text decoding, cells, images and rendering |
+| Persistent tab state | Current and parked rows, incremental insertions and removals, focus and recency | Tab objects, window lifetime and edits |
+| Switching and activation | Linked and new tab placement, keyboard navigation, activation attempts, close order and Back button availability | Input, permissions, focus, waking and page attachment |
+| Terminal emulation and scrollback | Byte scans, complete CSI commands, OSC 7501 status reports, ring slots, rollover and trim | PTY, streaming parser, command dispatch, cells, images and rendering |
 | Terminal monitoring | Foreground changes, prompt checks, status priority and suppression of a timer sample within 250 ms of an event | One shared timer, process queries and shell lifetime |
-| Background tasks | Idle ranking, deduplication of pending and running probes and concurrency limits | Timer delivery, live page safety checks and cancellation |
+| Background tasks | Recent tab protection, idle ranking, deduplication of pending and running probes and concurrency limits | Timer delivery, live page safety checks and cancellation |
 | Previews | Full versus reduced size, eviction, proximity and surface residency budgets | IOSurface, capture, scaling and display |
-| Sessions | JSON envelope, simple tab records, split validation and restored positions | Complex nested records, decoding, atomic writes, migration and lazy WebKit restoration |
+| Sessions | JSON envelope, simple tab records, split validation and restored pin, kept and ordinary tab order | Complex nested records, decoding, atomic writes, migration and lazy WebKit restoration |
 | Content blocking | Batched list scanning and WebKit partition boundaries with action limits and exception resets | Rule interpretation, trust checks, canonical keys, JSON emission and WebKit compilation |
-| Workspaces and folders | Parked membership, terminal transfers, nested order, disclosure and one cached ordering plan per window | Folder objects, building paths and applying moves |
+| Workspaces and folders | Parked membership, split and folder transfers, destination order, nesting and disclosure | Folder objects, building paths and applying moves |
 | Memory pressure | Severity, retry expiry and candidate ranking | Pressure source, protection for live activity and execution |
 | Extensions | First positions and relative movement among surviving tabs | Profile access, private mode, event delivery and WebKit workers |
 | Downloads | Progress notification decisions and aggregate gauge | Network, files, permissions and cancellation |
@@ -54,12 +59,14 @@ Swift copies the output into Data and releases the Rust allocation before
 writing. A rejected encoding goes through JSONEncoder. Keep the session
 parity test in sync when changing Session.Entry.
 
-The Phantom builder verifies the SHA-256 hashes of two pinned SwiftTerm
+The Phantom builder verifies the SHA-256 hashes of five pinned SwiftTerm
 1.99.6 files and generates a Swift compiler file overlay in the scratch
-directory. The dependency checkout stays unchanged. Review both substitutions
+directory. The dependency checkout stays unchanged. Review the substitutions
 and rerun the replay check before updating the pin. Raw terminal bytes may
-contain sensitive data. The parser lends them only until the next boundary
-is found. Rust neither stores nor logs those bytes.
+contain sensitive data. Rust borrows the bytes for each call and keeps
+no copy or log. SwiftTerm continues partial sequences across reads.
+The [transition checks](phantom-transitions.md) compare the two parsers
+and exercise the same terminal jobs across workspace moves.
 
 ## Reproduce
 
@@ -69,7 +76,7 @@ The live checks use disposable profiles. Keep the test window visible.
 
 ```sh
 swift test --filter PhantomTests
-YAB_TAB_BENCH=1 scripts/phantom-rust test --scratch-path .build/dev-optimized -Xswiftc -O --no-parallel --filter 'PhantomCoreTests|PhantomRowTests|PhantomTabPolicyTests|PhantomTests'
+YAB_TAB_BENCH=1 scripts/phantom-rust test --scratch-path .build/dev-optimized -Xswiftc -O --no-parallel --filter 'PhantomTransitionTests|PhantomCoreTests|PhantomRowTests|PhantomTabPolicyTests|PhantomTests'
 ./build.sh phantom
 bash evals/phantom/terminal-buffer.sh
 python3 -B evals/phantom/verify.py "build/Yab Phantom.app"
@@ -85,7 +92,7 @@ disk I/O. The separate tabs.py test includes the automation round trip,
 switcher work and serialization of the returned tiles. It checks both
 directions, cancel, landing, close and which pages remained asleep.
 
-## Local measurements
+## Local measurements at c5c63bb
 
 The 512-tab in-process benchmark used three optimized runs after the builds
 finished. The table gives the median of those runs in microseconds per call.

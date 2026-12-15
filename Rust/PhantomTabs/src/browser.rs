@@ -17,6 +17,10 @@ pub struct Record {
     retained: bool,
     asleep: bool,
     guest: bool,
+    parent: Id,
+    linked: bool,
+    pin: bool,
+    kept: bool,
 }
 
 #[repr(C)]
@@ -69,10 +73,22 @@ pub struct Browser {
     away: Pool,
     recent: BTreeSet<Rank>,
     focus: Option<Id>,
+    boundary: usize,
+    left: Vec<Id>,
+    unlisted: HashSet<Id>,
+}
+
+impl Record {
+    fn above_line(&self) -> usize {
+        usize::from(self.pin) + usize::from(self.kept)
+    }
 }
 
 impl Browser {
     fn replace(&mut self, parked: bool, records: &[Record]) {
+        if !parked {
+            self.boundary = records.iter().map(Record::above_line).sum();
+        }
         let pool = if parked {
             &mut self.away
         } else {
@@ -134,6 +150,9 @@ impl Browser {
                 parked,
                 offset,
             });
+        }
+        if !parked {
+            self.boundary = self.boundary - old.above_line() + update.above_line();
         }
         *old = update;
         true
@@ -219,6 +238,210 @@ impl Browser {
             n += 1;
         }
         n
+    }
+}
+
+// A contiguous insertion or removal keeps the row epoch alive. The
+// host detaches removed objects before their IDs can be reused. Complex
+// reorders and transient duplicates take the normal snapshot path.
+impl Browser {
+    fn splice(&mut self, previous: usize, at: usize, removed: usize, added: &[Record]) -> bool {
+        let pool = &mut self.front;
+        if previous != pool.records.len()
+            || pool.first.len() != previous
+            || at > previous
+            || removed > previous - at
+            || (removed != 0 && !added.is_empty())
+        {
+            return false;
+        }
+        let mut seen = HashSet::new();
+        for (i, r) in added.iter().enumerate() {
+            if r.slot != at + i
+                || r.space != 0
+                || pool.first.contains_key(&r.id)
+                || (added.len() > 1 && !seen.insert(r.id))
+            {
+                return false;
+            }
+        }
+        for r in &pool.records[at..] {
+            self.recent.remove(&Rank {
+                touched: r.touched,
+                parked: false,
+                offset: r.slot,
+            });
+        }
+        for r in &pool.records[at..at + removed] {
+            pool.first.remove(&r.id);
+            self.boundary -= r.above_line();
+        }
+        self.boundary += added.iter().map(Record::above_line).sum::<usize>();
+        pool.records.splice(at..at + removed, added.iter().copied());
+        for (i, r) in pool.records.iter_mut().enumerate().skip(at) {
+            r.slot = i;
+            pool.first.insert(r.id, i);
+            self.recent.insert(Rank {
+                touched: r.touched,
+                parked: false,
+                offset: i,
+            });
+        }
+        true
+    }
+
+    fn place(&self, source: usize, paired: bool, at_end: bool) -> usize {
+        let row = &self.front.records;
+        if at_end {
+            return row.len();
+        }
+        super::workspace::landing(row.len(), source, self.boundary, paired, |i| {
+            let tab = &row[i];
+            (tab.id, tab.linked.then_some(tab.parent))
+        })
+    }
+}
+
+/// # Safety
+/// Exclusive window with a separate readable input of count records.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_core_splice(
+    core: *mut Browser,
+    previous: usize,
+    at: usize,
+    removed: usize,
+    added: *const Record,
+    count: usize,
+) -> bool {
+    unsafe { (&mut *core).splice(previous, at, removed, read(added, count)) }
+}
+
+/// # Safety
+/// Borrow a live window for the call. A source past the row means no opener.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_core_place(
+    core: *const Browser,
+    source: usize,
+    paired: bool,
+    at_end: bool,
+) -> usize {
+    unsafe { (&*core).place(source, paired, at_end) }
+}
+
+/// Retain a small MRU independently of touches (which also include
+/// pages opened in the background). A null ID clears the window history.
+///
+/// # Safety
+/// Exclusive core and a disjoint readable ID, or null.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_core_left(core: *mut Browser, id: *const Id, limit: usize) {
+    let core = unsafe { &mut *core };
+    if let Some(id) = unsafe { id.as_ref() } {
+        core.left.retain(|old| old != id);
+        core.left.insert(0, *id);
+        core.left.truncate(limit);
+    } else {
+        core.left.clear();
+    }
+}
+
+/// Some parked rows belong to the transient Mail space or are still
+/// being restored. They can be protected from sleep but never offered.
+///
+/// # Safety
+/// Exclusive core and count disjoint readable IDs.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_core_unlisted(core: *mut Browser, ids: *const Id, count: usize) {
+    let core = unsafe { &mut *core };
+    core.unlisted.clear();
+    core.unlisted.extend(unsafe { read(ids, count) });
+}
+
+/// # Safety
+/// Live core and a separate writable output with capacity ID slots.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_core_history(
+    core: *const Browser,
+    open_only: bool,
+    out: *mut Id,
+    capacity: usize,
+) -> usize {
+    let core = unsafe { &*core };
+    let mut n = 0;
+    for (slot, id) in unsafe { write(out, capacity) }
+        .iter_mut()
+        .zip(core.left.iter().filter(|id| {
+            !open_only
+                || (Some(**id) != core.focus
+                    && (core.front.first.contains_key(*id)
+                        || core.away.first.contains_key(*id)
+                        || core.unlisted.contains(*id)))
+        }))
+    {
+        *slot = *id;
+        n += 1;
+    }
+    n
+}
+
+// Closing the first page returns to the most recent eligible tab. On
+// consecutive closes prefer the original opener, then the neighbor above
+// and finally the one below. Only the host can check a live agent seal.
+impl Browser {
+    fn close_order(
+        &self,
+        leaving: Id,
+        source: Option<Id>,
+        repeat: bool,
+        mail: bool,
+        out: &mut [usize],
+    ) -> usize {
+        if !repeat && !mail {
+            return self.back(leaving, false, out);
+        }
+        let row = &self.front.records;
+        let Some(&at) = self.front.first.get(&leaving) else {
+            return 0;
+        };
+        let opener = source
+            .and_then(|id| self.front.first.get(&id).copied())
+            .filter(|&i| {
+                let r = &row[i];
+                r.id != leaving && !r.agent && !(r.retained && r.asleep)
+            });
+        let adjacent = (0..at).rev().chain(at + 1..row.len()).filter(|&i| {
+            let r = &row[i];
+            Some(i) != opener && r.id != leaving && (mail || (!r.retained && !r.agent))
+        });
+        let mut n = 0;
+        for (slot, i) in out.iter_mut().zip(opener.into_iter().chain(adjacent)) {
+            *slot = i;
+            n += 1;
+        }
+        n
+    }
+}
+
+/// # Safety
+/// Live window, optional readable opener and capacity distinct writable slots.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_core_after_close(
+    core: *const Browser,
+    leaving: IdWrapper,
+    source: *const Id,
+    repeat: bool,
+    mail: bool,
+    out: *mut usize,
+    capacity: usize,
+) -> usize {
+    unsafe {
+        (&*core).close_order(
+            leaving.bytes,
+            source.as_ref().copied(),
+            repeat,
+            mail,
+            write(out, capacity),
+        )
     }
 }
 
@@ -315,7 +538,20 @@ pub unsafe extern "C" fn phantom_core_patch(
     offset: usize,
     record: Record,
 ) -> bool {
-    unsafe { (&mut *core).patch(parked, offset, record) }
+    let window = unsafe { &mut *core };
+    let mut record = record;
+    // Front registrations may have shifted during an insertion/removal.
+    // Parked slots remain relative to their own space and never shift.
+    let offset = if !parked && window.front.records.get(offset).map(|t| t.id) != Some(record.id) {
+        let Some(&slot) = window.front.first.get(&record.id) else {
+            return false;
+        };
+        record.slot = slot;
+        slot
+    } else {
+        offset
+    };
+    window.patch(parked, offset, record)
 }
 
 /// # Safety
@@ -377,6 +613,91 @@ mod tests {
             touched: i as f64,
             slot: i as usize,
             ..Record::default()
+        }
+    }
+
+    #[test]
+    fn splicing_round_trips_a_warm_row_including_shifted_touches() {
+        for at in 0..=24 {
+            let mut core = Browser::default();
+            let mut row: Vec<_> = (0..24).map(record).collect();
+            core.replace(false, &row);
+            let mut extra = record(99);
+            extra.slot = at;
+            extra.pin = true;
+            extra.retained = true;
+            assert!(core.splice(row.len(), at, 0, &[extra]));
+            assert_eq!(core.boundary, 1);
+            let mut shifted = row[23];
+            shifted.touched = 999.0;
+            shifted.kept = true;
+            shifted.retained = true;
+            assert!(unsafe { phantom_core_patch(&mut core, false, 23, shifted) });
+            assert_eq!(core.boundary, 2);
+            assert_eq!(core.front.first[&shifted.id], 23 + usize::from(at <= 23));
+            let mut hits = [Hit::default(); 25];
+            assert_eq!(core.walk(false, &mut hits), 25);
+            assert_eq!(hits[0].id, shifted.id);
+            assert_eq!(hits[1].id, extra.id);
+            assert!(!core.splice(25, at, 0, &[extra]));
+            assert!(!core.splice(24, at, 1, &[]));
+            assert!(core.splice(25, at, 1, &[]));
+            assert_eq!(core.boundary, 1);
+            row[23] = shifted;
+            assert_eq!(core.walk(false, &mut hits), 24);
+            for (i, hit) in hits[..24].iter().enumerate() {
+                assert_eq!((hit.id, hit.slot), (row[23 - i].id, 23 - i));
+            }
+        }
+    }
+
+    #[test]
+    fn closing_uses_recent_then_opener_and_neighbors() {
+        let mut core = Browser::default();
+        let mut row: Vec<_> = (0..7).map(record).collect();
+        row[0].retained = true;
+        row[2].agent = true;
+        row[5].retained = true;
+        row[5].asleep = true;
+        core.replace(false, &row);
+        let mut out = [0; 7];
+        for (repeat, mail, expected) in [
+            (false, false, vec![6, 4, 1, 0]),
+            (true, false, vec![0, 1, 4, 6]),
+            (true, true, vec![0, 2, 1, 4, 5, 6]),
+        ] {
+            let n = core.close_order([3; 16], Some([0; 16]), repeat, mail, &mut out);
+            assert_eq!(&out[..n], expected);
+        }
+        let n = core.close_order([3; 16], Some([5; 16]), true, false, &mut out);
+        assert_eq!(&out[..n], &[1, 4, 6]);
+    }
+
+    #[test]
+    fn session_mru_ignores_missing_and_focused_tabs_but_protects_transient_rows() {
+        let mut core = Browser::default();
+        core.replace(false, &[record(1), record(2)]);
+        core.replace(true, &[record(3)]);
+        core.focus = Some([2; 16]);
+        let transient = [[4; 16]];
+        let mut output = [[0; 16]; 5];
+        unsafe {
+            phantom_core_unlisted(&mut core, transient.as_ptr(), 1);
+            for id in [9, 1, 2, 3, 4, 3, 5] {
+                phantom_core_left(&mut core, &[id; 16], 5);
+            }
+            assert_eq!(
+                phantom_core_history(&core, false, output.as_mut_ptr(), 5),
+                5
+            );
+            assert_eq!(output.map(|id| id[0]), [5, 3, 4, 2, 1]);
+            assert_eq!(phantom_core_history(&core, true, output.as_mut_ptr(), 5), 3);
+            assert_eq!(&output[..3], &[[3; 16], [4; 16], [1; 16]]);
+            phantom_core_left(&mut core, std::ptr::null(), 0);
+            assert_eq!(
+                phantom_core_history(&core, false, output.as_mut_ptr(), 5),
+                0
+            );
         }
     }
 

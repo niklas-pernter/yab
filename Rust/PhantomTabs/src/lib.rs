@@ -1,4 +1,5 @@
 //! Persistent browser state and policy. The host owns UI objects and input buffers.
+mod activation;
 mod browser;
 mod folders;
 mod rows;
@@ -9,6 +10,8 @@ mod services;
 mod storage;
 mod stream;
 mod terminals;
+mod transitions;
+mod vt;
 mod workspace;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};

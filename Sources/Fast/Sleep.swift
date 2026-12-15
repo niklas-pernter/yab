@@ -131,16 +131,24 @@ extension Browser {
     /// used. A short list, a few more than are kept, so a closed tab in it
     /// leaves enough behind.
     func noteLeft(_ id: Tab.ID) {
+        #if PHANTOM_RUST
+        browserCore.noteLeft(id)
+        #else
         recent.removeAll { $0 == id }
         recent.insert(id, at: 0)
         if recent.count > Self.keepRecent * 3 { recent.removeLast(recent.count - Self.keepRecent * 3) }
+        #endif
     }
 
     /// The last few tabs you were on, the one just left first, the one on
     /// screen aside: what you go back and forth between.
     func recentlyUsed() -> [Tab.ID] {
+        #if PHANTOM_RUST
+        return browserCore.protected(in: self)
+        #else
         let open = Set((tabs + parkedTabs).map(\.id))
         return Array(recent.lazy.filter { $0 != self.activeID && open.contains($0) }.prefix(Self.keepRecent))
+        #endif
     }
 
     /// Started once, at launch.

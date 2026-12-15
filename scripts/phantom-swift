@@ -1,5 +1,5 @@
 #!/bin/bash
-# Apply the two SwiftTerm overrides to Phantom only. Never edit a checkout.
+# Apply SwiftTerm overrides to Phantom only. Never edit a checkout.
 set -euo pipefail
 action="$1"
 shift

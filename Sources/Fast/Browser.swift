@@ -177,7 +177,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         willSet { relay.send(\.tabs, newValue) }
         didSet {
             #if PHANTOM_RUST
-            browserCore.invalidateRow()
+            browserCore.changed(from: oldValue, to: tabs)
             #endif
             ChromiumTabGroups.shared.changed()
             refreshBackSources()
@@ -2975,7 +2975,14 @@ final class Browser: NSObject, ObservableObject, Relaying {
     @ObservationIgnored var stoppedWatching = false
     /// The tabs you were last on, the one just left first (Sleep.swift:
     /// the few you go back and forth between are not put to sleep).
+    #if PHANTOM_RUST
+    var recent: [Tab.ID] {
+        get { browserCore.left }
+        set { browserCore.left = newValue }
+    }
+    #else
     @ObservationIgnored var recent: [Tab.ID] = []
+    #endif
     /// The tab ⌘W last landed on, while it is still the one in front: ⌘W
     /// again there goes to a neighbor, not further back (`close`).
     @ObservationIgnored var closeLanded: Tab.ID?
@@ -3497,9 +3504,13 @@ final class Browser: NSObject, ObservableObject, Relaying {
             Store.settings.set(unflattened + [space.uuidString], forKey: "folders.unflattened")
         }
         // The kept after the pins, whatever order the file had them in.
+        #if PHANTOM_RUST
+        row = PhantomTransitions.arrival([], adding: row, active: nil, top: false).row
+        #else
         let pins = row.filter { $0.pin != nil }
         let kept = row.filter(\.kept)
         row = pins + kept + row.filter { $0.pin == nil && !$0.kept }
+        #endif
         // Two that were side by side, side by side again, never one tab
         // in two pairs, whatever the file says (Pair.restore).
         let pairs = Pair.restore(saved.pairs ?? [], made: made)
@@ -4483,7 +4494,11 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// The switch, written: the tab in front, the window redrawn for it.
     private func finishSelect(_ tab: Tab) {
         releaseSwitch()
+        #if PHANTOM_RUST
+        guard tab.id != activeID, browserCore.index(of: tab, in: tabs) != nil else { return }
+        #else
         guard tab.id != activeID, tabs.contains(where: { $0 === tab }) else { return }
+        #endif
         cancelVideoRequest(for: tab)
         // Coming back to the tab whose video is out brings it home first, so
         // it is never lifted and landed in the same breath.
@@ -4692,6 +4707,17 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // step only: on a tab ⌘W just landed on, the one before it has
         // gone, and Arc takes the neighbor rather than walking further back
         // (evals/close-order/close_order.py).
+        #if PHANTOM_RUST
+        let next: Tab?
+        if activeID == tab.id {
+            let mail = inMail ? mailPageTab : nil
+            next = mail ?? browserCore.afterClose(in: tabs, leaving: tab, consecutive: closeLanded == tab.id,
+                                                 mail: inMail, sealed: { Agents.shared.sealed($0) })
+        } else {
+            next = nil
+        }
+        let needsField = activeID == tab.id && !inMail && next == nil
+        #else
         let agents = Agents.shared
         let previous: Tab? = activeID == tab.id && !inMail && closeLanded != tab.id ? backTo(leaving: tab) : nil
 
@@ -4711,8 +4737,10 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // window's own ground, unless this tab came from one of them or one
         // still open was the page just before it. Nor an agent's own tabs,
         // which aren't yours to land on.
-        if activeID == tab.id, !inMail, source == nil, previous == nil,
-           !tabs.contains(where: { $0.id != tab.id && $0.pin == nil && !$0.kept && !agents.sealed($0) && !Switcher.agents($0) }) {
+        let needsField = activeID == tab.id && !inMail && source == nil && previous == nil &&
+           !tabs.contains(where: { $0.id != tab.id && $0.pin == nil && !$0.kept && !agents.sealed($0) && !Switcher.agents($0) })
+        #endif
+        if needsField {
             // An empty private tab: the window goes with it. So does a
             // Blank Window's last tab, as Arc's ⌘W shuts that window
             // (evals/blank-window/arc_more.py); ⇧⌘T brings it back whole.
@@ -4734,6 +4762,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         }
 
         let marks = CloseMarks(Store.testing)
+        #if !PHANTOM_RUST
         // A tab of mail's space goes back to mail, as it was left, rather
         // than on to the next of its tabs: mail is what the space is for.
         // A link goes back to the tab it came from, even when that tab is
@@ -4746,6 +4775,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         let anywhere = inMail
         let today: (Tab) -> Bool = { anywhere || ($0.pin == nil && !$0.kept && !Switcher.agents($0)) }
         let next = activeID == tab.id ? mail ?? previous ?? source ?? nearestOpen(to: index, in: tabs.filter { $0.id != tab.id }, where: today, aboveFirst: true) : nil
+        #endif
         // The next page on screen first, from its last frame, as in Dia:
         // the closed page's teardown and the window's redraw for the switch
         // come after it, not before (Narrow.closeFirst).
@@ -5702,8 +5732,13 @@ final class Browser: NSObject, ObservableObject, Relaying {
                 // First among today's, under New Tab: never among the pins or
                 // the kept, which the new tab isn't one of. With the tabs across
                 // the top, last, beside the plus.
+                #if PHANTOM_RUST
+                let position = self.browserCore.place(in: self.tabs, atEnd: atEnd || !self.prefs.sidebar)
+                self.tabs.insert(tab, at: position)
+                #else
                 self.tabs.insert(tab, at: atEnd ? self.tabs.count
                                  : Browser.askedLanding(count: self.tabs.count, keptEnd: self.keptEnd, strip: !self.prefs.sidebar))
+                #endif
             }
             // New Tab in Folder's, its row added late: on its way already.
             if let nest, tab.address != nil { self.land(tab, in: nest) }

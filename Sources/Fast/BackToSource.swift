@@ -18,10 +18,14 @@ extension Browser {
     /// Closing or moving a source updates the toolbar and menu immediately,
     /// including a link whose source lives in a Small Window.
     func refreshBackSources() {
+        #if PHANTOM_RUST
+        PhantomTransitions.refreshSources(outside.isEmpty ? tabs : tabs + outside)
+        #else
         for tab in tabs + outside where tab.backLinkSource != nil {
             let available = backSource(for: tab) != nil
             if tab.backSourceAvailable != available { tab.backSourceAvailable = available }
         }
+        #endif
     }
 
     @discardableResult

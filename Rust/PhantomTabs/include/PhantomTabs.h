@@ -120,6 +120,8 @@ typedef struct {
     double touched;
     size_t space, slot;
     bool agent, retained, asleep, guest;
+    PhantomID parent;
+    bool linked, pin, kept;
 } PhantomRecord;
 typedef struct { PhantomID id; size_t space, slot; bool parked; } PhantomHit;
 PhantomCore *phantom_core_new(void);
@@ -170,3 +172,50 @@ bool phantom_poll(double last, double now, bool periodic);
 bool phantom_core_gather(PhantomCore *, const PhantomTreeTab *, size_t, const size_t *, size_t,
                          const PhantomID *, size_t, size_t *);
 size_t phantom_core_near(const PhantomCore *, const PhantomID *, size_t visible, size_t count, size_t *, size_t capacity);
+
+bool phantom_core_splice(PhantomCore *, size_t previous, size_t at, size_t removed, const PhantomRecord *, size_t added);
+size_t phantom_core_place(const PhantomCore *, size_t source, bool paired, bool at_end);
+void phantom_core_left(PhantomCore *, const PhantomID *, size_t limit);
+void phantom_core_unlisted(PhantomCore *, const PhantomID *, size_t count);
+size_t phantom_core_history(const PhantomCore *, bool open_only, PhantomID *, size_t capacity);
+
+typedef struct { size_t count, at, lower, upper; } PhantomCursor;
+PhantomCursor phantom_begin(size_t count, bool leads, intptr_t by, size_t page);
+PhantomCursor phantom_advance(PhantomCursor, intptr_t by, size_t columns, size_t page);
+PhantomCursor phantom_pick(PhantomCursor, size_t index, bool remove, size_t page);
+typedef struct { PhantomID id; intptr_t attempt; bool pending; } PhantomHold;
+intptr_t phantom_hold(PhantomHold *, const PhantomID *);
+bool phantom_holds(const PhantomHold *, const PhantomID *, intptr_t attempt);
+
+typedef struct {
+    PhantomID id;
+    size_t start, length;
+    bool movable, shared, bench, requested, moving;
+    size_t whole;
+} PhantomDeparture;
+typedef struct { size_t target; bool already_pinned; } PhantomMovePlan;
+PhantomMovePlan phantom_departure(PhantomDeparture *, size_t count, const PhantomPair *, size_t npairs,
+                                  const size_t *paths, size_t npaths, bool *going);
+typedef struct { bool pin, kept, discard, active; } PhantomArrival;
+typedef struct { size_t count; bool kept_active; } PhantomMerge;
+PhantomMerge phantom_arrival(const PhantomArrival *, size_t count, size_t existing, bool top, size_t *);
+typedef struct { PhantomID id, parent; bool linked, available, gone, eligible; } PhantomSource;
+size_t phantom_sources(const PhantomSource *, size_t count, size_t *changed);
+size_t phantom_core_after_close(const PhantomCore *, PhantomID leaving, const PhantomID *source,
+                                bool consecutive, bool mail, size_t *slots, size_t capacity);
+
+typedef struct {
+    size_t length, count, intermediate;
+    uint64_t colons;
+    bool prefix;
+} PhantomCSI;
+PhantomCSI phantom_csi(const uint8_t *, size_t size, intptr_t *parameters, size_t capacity);
+
+// OSC 7501. Output holds id, app, title, message in order. A negative
+// length denotes an absent optional string. State zero rejects the report.
+typedef struct {
+    size_t id;
+    intptr_t app, title, message, progress;
+    uint8_t state, kind;
+} PhantomStatus;
+PhantomStatus phantom_status(const uint8_t *, size_t size, uint8_t *output, size_t capacity);

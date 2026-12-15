@@ -1,5 +1,8 @@
 import SwiftUI
 import AppKit
+#if PHANTOM_RUST
+import PhantomTabs
+#endif
 
 // ⌃Tab, the way Arc and Dia have it: the tabs in the order you last looked at
 // them, not the order they sit in the row. From every space, as in Arc: one
@@ -57,7 +60,12 @@ final class Switcher: ObservableObject {
     /// there first, and its tile wears that space's emoji.
     private(set) var homes: [Tab.ID: Space] = [:]
     /// Where the walk has got to.
+    #if PHANTOM_RUST
+    @Published private var cursor = PhantomCursor()
+    var at: Int { cursor.at }
+    #else
     @Published var at = 0
+    #endif
     /// False for the beat before the grid appears, so a tap never shows it.
     @Published private(set) var showing = false
     /// The last picture of each page. Kept between openings, so a page that
@@ -106,8 +114,12 @@ final class Switcher: ObservableObject {
     var picked: Tab? { order.indices.contains(at) ? order[at] : nil }
 
     var visibleIndices: Range<Int> {
+        #if PHANTOM_RUST
+        return min(cursor.lower, order.count)..<min(cursor.upper, order.count)
+        #else
         let start = min((max(0, at) / Self.most) * Self.most, order.count)
         return start..<min(start + Self.most, order.count)
+        #endif
     }
 
     private func pictureVisibleTabs(refresh: Bool = false) {
@@ -124,15 +136,20 @@ final class Switcher: ObservableObject {
         }
     }
 
-    fileprivate func begin(_ tabs: [Tab], at start: Int, homes: [Tab.ID: Space] = [:]) {
+    fileprivate func begin(_ tabs: [Tab], direction: Int, leads: Bool, homes: [Tab.ID: Space] = [:]) {
         open = true
         self.homes = homes
         pointerAtOpen = NSEvent.mouseLocation
         pointerMoved = false
         order = tabs
-        at = start
+        #if PHANTOM_RUST
+        cursor = phantom_begin(tabs.count, leads, direction, Self.most)
+        // pictureVisibleTabs immediately trims to the five visible IDs.
+        #else
+        at = direction > 0 ? min(leads ? 1 : 0, tabs.count - 1) : tabs.count - 1
         let wanted = Set(tabs.map(\.id))
         pictures = pictures.filter { wanted.contains($0.key) }
+        #endif
         pictureVisibleTabs(refresh: true)
         let reveal = DispatchWorkItem { [weak self] in
             guard let self, self.open else { return }
@@ -151,12 +168,25 @@ final class Switcher: ObservableObject {
             guard hypot(now.x - pointerAtOpen.x, now.y - pointerAtOpen.y) > 2 else { return }
             pointerMoved = true
         }
-        if at != index { at = index }
+        guard at != index else { return }
+        #if PHANTOM_RUST
+        cursor = phantom_pick(cursor, index, false, Self.most)
+        #else
+        at = index
+        #endif
     }
 
-    fileprivate func step(_ by: Int) {
+    fileprivate func step(_ by: Int, vertically: Bool = false) {
         guard order.count > 1 else { return }
-        at = ((at + by) % order.count + order.count) % order.count
+        #if PHANTOM_RUST
+        cursor = phantom_advance(cursor, by, vertically ? max(1, across) : 0, Self.most)
+        #else
+        var delta = by
+        if vertically {
+            delta = by > 0 ? min(across, max(1, order.count - at - 1)) : -min(across, max(1, at))
+        }
+        at = ((at + delta) % order.count + order.count) % order.count
+        #endif
         pictureVisibleTabs()
         // A second press is a walk, so show the experimental row immediately.
         if SwitcherStrip.on, open, !showing, let reveal {
@@ -171,7 +201,11 @@ final class Switcher: ObservableObject {
         order.remove(at: index)
         homes[tab.id] = nil
         pictures[tab.id] = nil
+        #if PHANTOM_RUST
+        cursor = phantom_pick(cursor, index, true, Self.most)
+        #else
         if at > index || at == order.count { at = max(0, at - 1) }
+        #endif
         pictureVisibleTabs()
     }
 
@@ -288,8 +322,7 @@ extension Browser {
             // With the one you are on alone, held, the grid still comes up
             // with its one tile, so the key never seems dead.
             let leads = recent.first?.id == activeID
-            let first = direction > 0 ? min(leads ? 1 : 0, recent.count - 1) : recent.count - 1
-            switcher.begin(recent, at: first, homes: homes)
+            switcher.begin(recent, direction: direction, leads: leads, homes: homes)
             return
         }
         switcher.step(direction)
@@ -300,8 +333,8 @@ extension Browser {
         switch key {
         case 123: switcher.step(-1)
         case 124: switcher.step(1)
-        case 125: switcher.step(min(switcher.across, max(1, switcher.order.count - switcher.at - 1)))
-        case 126: switcher.step(-min(switcher.across, max(1, switcher.at)))
+        case 125: switcher.step(1, vertically: true)
+        case 126: switcher.step(-1, vertically: true)
         default: break
         }
     }

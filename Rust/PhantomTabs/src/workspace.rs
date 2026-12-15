@@ -23,22 +23,39 @@ pub unsafe extern "C" fn phantom_landing(
     paired: bool,
 ) -> usize {
     let row = unsafe { read(row, count) };
+    landing(count, source, top, paired, |i| {
+        let item = row[i];
+        (item.id, item.linked.then_some(item.parent))
+    })
+}
+
+// The cold path reads an array of links. An indexed window already owns
+// these values, so it only has to walk the contiguous descendant run.
+pub(super) fn landing(
+    count: usize,
+    source: usize,
+    top: usize,
+    paired: bool,
+    link: impl Fn(usize) -> (Id, Option<Id>),
+) -> usize {
     let top = top.min(count);
-    let Some(from) = row.get(source) else {
+    if source >= count {
         return top;
-    };
+    }
+    let from = link(source).0;
     let mut at = if source < top {
         top
     } else {
         (source + 1 + usize::from(paired)).min(count)
     };
-    // No allocation for the common case of a single link.
     let mut descendants = HashSet::new();
-    for next in &row[at..] {
-        if !next.linked || (next.parent != from.id && !descendants.contains(&next.parent)) {
+    while at < count {
+        let (id, parent) = link(at);
+        let Some(parent) = parent else { break };
+        if parent != from && !descendants.contains(&parent) {
             break;
         }
-        descendants.insert(next.id);
+        descendants.insert(id);
         at += 1;
     }
     at

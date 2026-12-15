@@ -277,7 +277,7 @@ fi
 BINARY="$(swift build -c "$BUILD_CONFIG" --scratch-path "$SCRATCH" --show-bin-path)/Fast"
 if [ "$PHANTOM" = 1 ]; then
   symbols="$(nm -gU "$BINARY" | awk '/ _phantom_/ { print $NF }')"
-  for symbol in _phantom_core_recent _phantom_encode _phantom_scan _phantom_ring; do
+  for symbol in _phantom_core_recent _phantom_encode _phantom_scan _phantom_ring _phantom_status _phantom_csi; do
     if ! grep -Fx "$symbol" >/dev/null <<< "$symbols"; then
       echo "Phantom binary is missing $symbol" >&2
       exit 1

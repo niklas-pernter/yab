@@ -13,8 +13,9 @@ for mode in regular phantom; do
     fi
     references="$(nm -u "$modules/SwiftTerm.o" | awk '/^_phantom_/ {print $1}')"
     if [ "$mode" = phantom ]; then
-        grep -Fx _phantom_scan <<< "$references" >/dev/null
-        grep -Fx _phantom_ring <<< "$references" >/dev/null
+        for symbol in _phantom_scan _phantom_ring _phantom_csi _phantom_status; do
+            grep -Fx "$symbol" <<< "$references" >/dev/null
+        done
     elif [ -n "$references" ]; then
         echo "Regular SwiftTerm unexpectedly links to Phantom" >&2
         exit 1

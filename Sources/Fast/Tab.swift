@@ -1564,7 +1564,13 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     /// The tab whose page opened this one beside it, a ⌘-click, a middle
     /// click, a link to a new tab or window.open: the next such tab from
     /// the same page goes after this one (Placement.swift).
-    @ObservationIgnored var linkedFrom: Tab.ID?
+    @ObservationIgnored var linkedFrom: Tab.ID? {
+        didSet {
+            #if PHANTOM_RUST
+            if linkedFrom != oldValue { updateCoreRows() }
+            #endif
+        }
+    }
     /// That tab's title while it is open, and bringing it to the front, the
     /// browser's to answer.
     @ObservationIgnored var fromTitle: ((Tab) -> String?)?

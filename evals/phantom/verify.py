@@ -28,7 +28,9 @@ def check_bundle(app):
                            "core_new", "core_free", "core_replace", "core_splits", "core_patch", "core_focus",
                            "core_find", "core_recent", "core_back", "core_gather", "core_near",
                            "residency", "pressure", "schedule", "moves", "gauge", "partition", "scan", "ring",
-                           "encode", "bytes_free", "word_score", "bookmarks", "poll")}
+                           "encode", "bytes_free", "word_score", "bookmarks", "poll",
+                           "core_splice", "core_place", "core_after_close", "core_left", "core_history", "core_unlisted",
+                           "begin", "advance", "pick", "hold", "holds", "departure", "arrival", "sources", "csi", "status")}
     missing = expected_functions - {line.split()[-1] for line in symbols.splitlines() if line.strip()}
     if missing:
         raise RuntimeError(f"Rust tab functions missing from the app: {sorted(missing)}")

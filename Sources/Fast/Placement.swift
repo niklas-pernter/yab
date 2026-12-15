@@ -48,11 +48,19 @@ extension Browser {
 
     /// Where a tab `source`'s page opens goes now.
     func linkLanding(from source: Tab?) -> Int {
+        #if PHANTOM_RUST
+        let at = source.flatMap { browserCore.index(of: $0, in: tabs) }
+        #else
         let at = source.flatMap { source in tabs.firstIndex { $0 === source } }
+        #endif
         // The pair's other half right after the page: past both.
         let paired = at.map { at in
             tabs.indices.contains(at + 1) && source.flatMap { partner(of: $0) } === tabs[at + 1]
         } ?? false
+        #if PHANTOM_RUST
+        return browserCore.place(in: tabs, source: at, paired: paired)
+        #else
         return Browser.linkLanding(source: at, linkedFrom: tabs.map(\.linkedFrom), ids: tabs.map(\.id), keptEnd: keptEnd, paired: paired)
+        #endif
     }
 }
