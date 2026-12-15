@@ -44,7 +44,7 @@ enum SpaceRecovery {
             } else { id = nil }
             guard let id, !excluding.contains(id), !known.contains(id),
                   let bytes = try? Data(contentsOf: row),
-                  let shape = try? JSONDecoder().decode(Session.Shape.self, from: bytes),
+                  let shape = try? Session.decoded(bytes),
                   shape.tabs.contains(where: { entry in
                       URL(string: entry.url).map { Session.writes($0, pinned: entry.pin != nil) } == true
                   }) else { continue }

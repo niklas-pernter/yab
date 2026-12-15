@@ -585,6 +585,11 @@ struct SyncStaleReturnTests {
         first.signInWith = profile
         let work = Space(id: UUID(), name: "Work", icon: "💼", ownSignIns: true)
         Spaces.write([first, work])
+        // Spaces.read adds the built-in Terminal to the saved spaces.
+        // Pin recovery must preserve both the saved index and the live list.
+        let savedSpaces = try Data(contentsOf: Store.file("spaces.json"))
+        let expectedSpaces = TerminalSpace.on ? [first, work, .terminal] : [first, work]
+        #expect(Spaces.read() == expectedSpaces)
         let store = Spaces.store(for: first.id)
         #expect(store.identifier == profile)
         let cookie = try #require(HTTPCookie(properties: [.name: "pins909-session", .value: "fixture-only", .domain: "profile.909.test", .path: "/"]))
@@ -602,7 +607,8 @@ struct SyncStaleReturnTests {
         #expect(restored.front == 1)
         #expect(Session.read(space: Space.pinsID).tabs.isEmpty)
         #expect(!SharedPins.handBack(to: first.id))
-        #expect(Spaces.read() == [first, work])
+        #expect(Spaces.read() == expectedSpaces)
+        #expect(try Data(contentsOf: Store.file("spaces.json")) == savedSpaces)
         #expect(Spaces.store(for: first.id) === store)
         let cookies = await store.httpCookieStore.allCookies()
         #expect(cookies.contains { $0.name == cookie.name && $0.value == cookie.value })

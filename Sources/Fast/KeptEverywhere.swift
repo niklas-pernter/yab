@@ -127,6 +127,15 @@ enum KeptEverywhere {
     /// while they were its own, join the list as they are, none taken for
     /// another at the same address.
     nonisolated static func joined(_ own: Session.Shape, list: [Session.Entry], today shares: Bool = KeptEverywhere.today) -> Joined {
+        #if PHANTOM_RUST
+        let result = PhantomSessionRows.plan(.join, own, list: list, today: shares)
+        return Joined(shape: result.shape, keyed: result.keyed, strays: result.strays, fresh: own.tabs.isEmpty)
+        #else
+        return referenceJoined(own, list: list, today: shares)
+        #endif
+    }
+
+    nonisolated static func referenceJoined(_ own: Session.Shape, list: [Session.Entry], today shares: Bool = KeptEverywhere.today) -> Joined {
         var restored = list
         var at: [Int: Int] = [:]
         var strays: [Session.Entry] = []
@@ -184,6 +193,14 @@ enum KeptEverywhere {
     /// `list` in its kept's place: its today's stay as they were, the tab in
     /// front and the pairs with them.
     nonisolated static func replaced(_ shape: Session.Shape, with list: [Session.Entry], today: Bool = KeptEverywhere.today) -> Session.Shape {
+        #if PHANTOM_RUST
+        return PhantomSessionRows.plan(.replace, shape, list: list, today: today).shape
+        #else
+        return referenceReplaced(shape, with: list, today: today)
+        #endif
+    }
+
+    nonisolated static func referenceReplaced(_ shape: Session.Shape, with list: [Session.Entry], today: Bool = KeptEverywhere.today) -> Session.Shape {
         var at: [Int: Int] = [:]
         var rest: [Session.Entry] = []
         for (index, entry) in shape.tabs.enumerated() {

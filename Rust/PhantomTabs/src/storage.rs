@@ -1,5 +1,6 @@
-//! Write the existing Session.Shape JSON schema. Complex folder/live records
-//! are encoded by Codable. UTF-8 and all offsets belong to a single call.
+//! The existing Session.Shape wire format. All variable-length data uses
+//! checked spans into a flat buffer. Plain tabs have no side records.
+mod decode;
 use super::read;
 use std::io::Write;
 
@@ -11,7 +12,7 @@ pub struct Text {
     present: bool,
 }
 impl Text {
-    fn bytes(self, data: &[u8]) -> Option<&[u8]> {
+    fn get<T>(self, data: &[T]) -> Option<&[T]> {
         data.get(self.start..self.start.checked_add(self.length)?)
     }
 }
@@ -27,7 +28,7 @@ pub struct Entry {
     home: Text,
     home_title: Text,
     engine: Text,
-    raw: Text,
+    detail: usize,
     seen: f64,
     depth: f64,
     visits: isize,
@@ -38,10 +39,102 @@ pub struct Entry {
     shared: u8,
 }
 #[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Split {
-    first: isize,
-    second: isize,
-    share: f64,
+    pub(super) first: isize,
+    pub(super) second: isize,
+    pub(super) share: f64,
+}
+
+#[derive(Default)]
+#[repr(C)]
+struct Step {
+    id: Text,
+    name: Text,
+    mark: Text,
+    color: Text,
+    open: u8,
+}
+
+#[derive(Default)]
+#[repr(C)]
+struct Said {
+    text: Text,
+    loud: bool,
+    gone: bool,
+}
+
+#[derive(Default)]
+#[repr(C)]
+struct Live {
+    source: Text,
+    host: Text,
+    query: Text,
+    show: Text,
+    hidden: Text,
+    days: isize,
+    has_days: bool,
+}
+
+#[derive(Default)]
+#[repr(C)]
+struct Mark {
+    key: Text,
+    words: Text,
+    seen: Text,
+    folder: Text,
+    said: Said,
+    heard: Said,
+    came: f64,
+    has_came: bool,
+    yours: u8,
+    moved: u8,
+    news: u8,
+}
+
+#[derive(Default)]
+#[repr(C)]
+struct Detail {
+    folder: Text,
+    name: Text,
+    search: Text,
+    custom_mark: Text,
+    mark: Text,
+    color: Text,
+    path: Text,
+    open: u8,
+    today: u8,
+    ordinary: u8,
+    linked: u8,
+    feed: Live,
+    live: Mark,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct Session {
+    data: *const u8,
+    size: usize,
+    tabs: *const Entry,
+    count: usize,
+    pairs: *const Split,
+    npairs: usize,
+    details: *const Detail,
+    ndetails: usize,
+    steps: *const Step,
+    nsteps: usize,
+    items: *const Text,
+    nitems: usize,
+    active: isize,
+    nothing: u8,
+    has_pairs: bool,
+}
+
+#[derive(Default)]
+struct Extra<'a> {
+    details: &'a [Detail],
+    steps: &'a [Step],
+    items: &'a [Text],
 }
 
 fn quoted(out: &mut Vec<u8>, text: &[u8]) {
@@ -82,6 +175,7 @@ fn encode(
     nothing: u8,
     pairs: &[Split],
     has_pairs: bool,
+    extra: Extra,
 ) -> Option<Vec<u8>> {
     std::str::from_utf8(data).ok()?;
     let mut out = Vec::with_capacity(data.len());
@@ -110,16 +204,11 @@ fn encode(
         if i > 0 {
             out.push(b',');
         }
-        if t.raw.present {
-            // Only the host's typed JSONEncoder output reaches this branch.
-            out.extend_from_slice(t.raw.bytes(data)?);
-            continue;
-        }
         if !t.url.present || !t.title.present {
             return None;
         }
         out.extend_from_slice(b"{\"url\":");
-        quoted(&mut out, t.url.bytes(data)?);
+        quoted(&mut out, t.url.get(data)?);
         for (key, text) in [
             ("title", t.title),
             ("pin", t.pin),
@@ -131,7 +220,7 @@ fn encode(
         ] {
             if text.present {
                 write!(&mut out, ",\"{key}\":").ok()?;
-                quoted(&mut out, text.bytes(data)?);
+                quoted(&mut out, text.get(data)?);
             }
         }
         for (key, has, value) in [
@@ -150,6 +239,9 @@ fn encode(
         }
         flag(&mut out, "kept", t.kept)?;
         flag(&mut out, "shared", t.shared)?;
+        if t.detail != 0 {
+            extra.encode(&mut out, data, extra.details.get(t.detail - 1)?)?;
+        }
         out.push(b'}');
     }
     out.extend_from_slice(b"]}");
@@ -163,28 +255,23 @@ pub struct Bytes {
 }
 
 /// # Safety
-/// Lend size bytes, count entries, npairs split records. Release the returned
-/// allocation exactly once with phantom_bytes_free. No input pointers escape.
+/// Borrow the view and all pointed-to buffers for this call. Release the
+/// return value once with phantom_bytes_free. No input references escape.
 #[no_mangle]
-pub unsafe extern "C" fn phantom_encode(
-    data: *const u8,
-    size: usize,
-    tabs: *const Entry,
-    count: usize,
-    active: isize,
-    nothing: u8,
-    pairs: *const Split,
-    npairs: usize,
-    has_pairs: bool,
-) -> Bytes {
+pub unsafe extern "C" fn phantom_encode(view: &Session) -> Bytes {
     let values = unsafe {
         encode(
-            read(data, size),
-            read(tabs, count),
-            active,
-            nothing,
-            read(pairs, npairs),
-            has_pairs,
+            read(view.data, view.size),
+            read(view.tabs, view.count),
+            view.active,
+            view.nothing,
+            read(view.pairs, view.npairs),
+            view.has_pairs,
+            Extra {
+                details: read(view.details, view.ndetails),
+                steps: read(view.steps, view.nsteps),
+                items: read(view.items, view.nitems),
+            },
         )
     };
     match values {
@@ -209,6 +296,114 @@ pub unsafe extern "C" fn phantom_bytes_free(bytes: Bytes) {
     }
 }
 
+fn field(out: &mut Vec<u8>, data: &[u8], key: &str, text: Text) -> Option<()> {
+    if text.present {
+        write!(out, ",\"{key}\":").ok()?;
+        quoted(out, text.get(data)?);
+    }
+    Some(())
+}
+
+impl Extra<'_> {
+    fn encode(&self, out: &mut Vec<u8>, data: &[u8], d: &Detail) -> Option<()> {
+        for (key, span) in [
+            ("folder", d.folder),
+            ("folderName", d.name),
+            ("folderSearch", d.search),
+            ("customMark", d.custom_mark),
+            ("folderMark", d.mark),
+            ("folderColor", d.color),
+        ] {
+            field(out, data, key, span)?;
+        }
+        for (key, value) in [
+            ("folderOpen", d.open),
+            ("folderToday", d.today),
+            ("folderOrdinaryToday", d.ordinary),
+            ("folderLinked", d.linked),
+        ] {
+            flag(out, key, value)?;
+        }
+        if d.path.present {
+            out.extend_from_slice(b",\"folderPath\":[");
+            for (i, step) in d.path.get(self.steps)?.iter().enumerate() {
+                if !step.name.present || !step.id.present {
+                    return None;
+                }
+                if i != 0 {
+                    out.push(b',');
+                }
+                out.extend_from_slice(b"{\"id\":");
+                quoted(out, step.id.get(data)?);
+                field(out, data, "name", step.name)?;
+                field(out, data, "mark", step.mark)?;
+                field(out, data, "color", step.color)?;
+                flag(out, "open", step.open)?;
+                out.push(b'}');
+            }
+            out.push(b']');
+        }
+        let live = &d.feed;
+        if live.source.present {
+            if !live.host.present || !live.show.present || !live.hidden.present {
+                return None;
+            }
+            out.extend_from_slice(b",\"folderLive\":{\"source\":");
+            quoted(out, live.source.get(data)?);
+            field(out, data, "host", live.host)?;
+            field(out, data, "query", live.query)?;
+            if live.has_days {
+                write!(out, ",\"days\":{}", live.days).ok()?;
+            }
+            for (key, span) in [("show", live.show), ("hidden", live.hidden)] {
+                write!(out, ",\"{key}\":[").ok()?;
+                for (i, text) in span.get(self.items)?.iter().enumerate() {
+                    if !text.present {
+                        return None;
+                    }
+                    if i != 0 {
+                        out.push(b',');
+                    }
+                    quoted(out, text.get(data)?);
+                }
+                out.push(b']');
+            }
+            out.push(b'}');
+        }
+        let mark = &d.live;
+        if mark.key.present {
+            out.extend_from_slice(b",\"live\":{\"key\":");
+            quoted(out, mark.key.get(data)?);
+            field(out, data, "words", mark.words)?;
+            field(out, data, "seen", mark.seen)?;
+            field(out, data, "folder", mark.folder)?;
+            flag(out, "yours", mark.yours)?;
+            flag(out, "moved", mark.moved)?;
+            flag(out, "news", mark.news)?;
+            if mark.has_came {
+                if !mark.came.is_finite() {
+                    return None;
+                }
+                write!(out, ",\"came\":{:?}", mark.came).ok()?;
+            }
+            for (key, said) in [("said", &mark.said), ("heard", &mark.heard)] {
+                if said.text.present {
+                    write!(
+                        out,
+                        ",\"{key}\":{{\"loud\":{},\"gone\":{},\"text\":",
+                        said.loud, said.gone
+                    )
+                    .ok()?;
+                    quoted(out, said.text.get(data)?);
+                    out.push(b'}');
+                }
+            }
+            out.push(b'}');
+        }
+        Some(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,7 +421,7 @@ mod tests {
             kept: 2,
             ..Entry::default()
         };
-        let bytes = encode(b"\"\0\n\\a", &[entry], -2, 1, &[], true).unwrap();
+        let bytes = encode(b"\"\0\n\\a", &[entry], -2, 1, &[], true, Extra::default()).unwrap();
         assert_eq!(bytes,br#"{"active":-2,"nothingInFront":false,"pairs":[],"tabs":[{"url":"\"\u0000\u000a\\a","title":"\"\u0000\u000a\\a","kept":true,"shared":false}]}"#);
     }
 
@@ -242,13 +437,13 @@ mod tests {
             title: text,
             ..Entry::default()
         };
-        assert!(encode(&[], &[entry], 0, 0, &[], false).is_none());
+        assert!(encode(&[], &[entry], 0, 0, &[], false, Extra::default()).is_none());
         let split = Split {
             first: 0,
             second: 1,
             share: f64::NAN,
         };
-        assert!(encode(&[], &[], 0, 0, &[split], true).is_none());
-        assert!(encode(&[], &[], 0, 3, &[], false).is_none());
+        assert!(encode(&[], &[], 0, 0, &[split], true, Extra::default()).is_none());
+        assert!(encode(&[], &[], 0, 3, &[], false, Extra::default()).is_none());
     }
 }

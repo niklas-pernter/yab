@@ -145,11 +145,18 @@ enum Session {
         pending[file] = entry.count > 1 ? (entry.shape, entry.count - 1) : nil
     }
 
+    static func decoded(_ data: Data) throws -> Shape {
+        #if PHANTOM_RUST
+        if let result = PhantomStorage.decode(data) { return result }
+        #endif
+        return try JSONDecoder().decode(Shape.self, from: data)
+    }
+
     private static func readFile(_ file: URL) -> Shape {
         // No row yet, a new space's or one an import is filling: none in
         // front, so what is put in it is not woken for it either.
         guard let data = try? Data(contentsOf: file) else { return Shape(tabs: [], front: nil) }
-        guard let shape = try? JSONDecoder().decode(Shape.self, from: data) else {
+        guard let shape = try? decoded(data) else {
             // A file that's there but won't decode is not the same as no
             // file: something wrote it, and overwriting it on the next save
             // without a trace is how yesterday's tabs actually disappear.

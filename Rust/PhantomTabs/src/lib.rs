@@ -2,6 +2,7 @@
 mod activation;
 mod browser;
 mod folders;
+mod reconcile;
 mod rows;
 mod runtime;
 mod scheduler;

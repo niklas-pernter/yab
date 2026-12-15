@@ -170,6 +170,10 @@ enum SharedPins {
     /// tab in front and the pairs follow their tabs, and a row left on a
     /// pin comes back with none in front, not on its first tab.
     nonisolated static func unpinned(_ shape: Session.Shape) -> Session.Shape {
+        #if PHANTOM_RUST
+        guard shape.tabs.contains(where: { $0.pin != nil }) else { return shape }
+        return PhantomSessionRows.plan(.unpin, shape).shape
+        #else
         let loose = shape.tabs.indices.filter { shape.tabs[$0].pin == nil }
         guard loose.count != shape.tabs.count else { return shape }
         let at = Dictionary(uniqueKeysWithValues: loose.enumerated().map { ($1, $0) })
@@ -178,6 +182,7 @@ enum SharedPins {
             return Session.Pair(first: a, second: b, share: pair.share)
         }
         return Session.Shape(tabs: loose.map { shape.tabs[$0] }, front: shape.front.flatMap { at[$0] }, pairs: pairs.isEmpty ? nil : pairs)
+        #endif
     }
 
     /// The first space's row as sync sends it: the shared pins at its head,
@@ -188,6 +193,10 @@ enum SharedPins {
     /// Pairs pinned as one among the pins (`pinPairs`, by where each
     /// stands among them) go with them, as the space's own pins' do.
     nonisolated static func folded(_ pins: [Session.Entry], into first: Session.Shape, pinPairs: [Session.Pair]? = nil) -> Session.Shape {
+        #if PHANTOM_RUST
+        guard !pins.isEmpty else { return first }
+        return PhantomSessionRows.plan(.fold, first, list: pins, pinPairs: pinPairs).shape
+        #else
         guard !pins.isEmpty else { return first }
         let count = pins.count
         let front = first.front.flatMap { at in
@@ -196,23 +205,32 @@ enum SharedPins {
         let own = (pinPairs ?? []).filter { $0.first < count && $0.second < count && $0.first >= 0 && $0.second >= 0 }
         let pairs = own + (first.pairs ?? []).map { Session.Pair(first: $0.first + count, second: $0.second + count, share: $0.share) }
         return Session.Shape(tabs: pins + first.tabs, front: front, pairs: pairs.isEmpty ? nil : pairs)
+        #endif
     }
 
     /// The pairs pinned as one in a row sync brought, by where each half
     /// stands among its pins (`unfolded`'s pins), for the shared pins' file.
     nonisolated static func pinPairs(_ shape: Session.Shape) -> [Session.Pair] {
+        #if PHANTOM_RUST
+        return PhantomSessionRows.plan(.pinPairs, shape).shape.pairs ?? []
+        #else
         let pinned = shape.tabs.indices.filter { shape.tabs[$0].pin != nil }
         let at = Dictionary(uniqueKeysWithValues: pinned.enumerated().map { ($1, $0) })
         return (shape.pairs ?? []).compactMap { pair in
             guard let a = at[pair.first], let b = at[pair.second] else { return nil }
             return Session.Pair(first: a, second: b, share: pair.share)
         }
+        #endif
     }
 
     /// The first space's row as sync brings it, apart again: its pins for
     /// the shared row, the rest for the space, which says by a place below
     /// zero that it was left on one of the pins.
     nonisolated static func unfolded(_ shape: Session.Shape) -> (pins: [Session.Entry], rest: Session.Shape) {
+        #if PHANTOM_RUST
+        let plan = PhantomSessionRows.plan(.unfold, shape)
+        return (plan.pins, plan.shape)
+        #else
         let pinned = shape.tabs.indices.filter { shape.tabs[$0].pin != nil }
         let loose = shape.tabs.indices.filter { shape.tabs[$0].pin == nil }
         let at = Dictionary(uniqueKeysWithValues: loose.enumerated().map { ($1, $0) })
@@ -222,6 +240,7 @@ enum SharedPins {
             return Session.Pair(first: a, second: b, share: pair.share)
         }
         return (pinned.map { shape.tabs[$0] }, Session.Shape(tabs: loose.map { shape.tabs[$0] }, front: front, pairs: pairs.isEmpty ? nil : pairs))
+        #endif
     }
 
     /// The first space's row with the shared pins folded in (`folded`), or
@@ -257,6 +276,9 @@ enum SharedPins {
     /// the destination keeps its latest metadata. Different tab identities
     /// at the same address stay separate. Pairs and selection follow IDs.
     nonisolated static func recovered(_ pins: Session.Shape, into row: Session.Shape) -> Session.Shape {
+        #if PHANTOM_RUST
+        return PhantomSessionRows.plan(.recover, row, list: pins.tabs, pinPairs: pins.pairs).shape
+        #else
         let joined = folded(pins.tabs, into: row, pinPairs: pins.pairs)
         let destination = Dictionary(row.tabs.compactMap { tab in tab.id.map { ($0, tab) } }, uniquingKeysWith: { first, _ in first })
         var tabs: [Session.Entry] = [], indices: [Int: Int] = [:], identities: [String: Int] = [:]
@@ -285,6 +307,7 @@ enum SharedPins {
             return Session.Pair(first: a, second: b, share: pair.share)
         }
         return Session.Shape(tabs: tabs, front: joined.front.flatMap { indices[$0] }, pairs: kept.isEmpty ? nil : kept)
+        #endif
     }
 
     /// Whether sync sends shared pins under their canonical first-space

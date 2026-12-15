@@ -3,8 +3,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// Swift lends inputs synchronously. Only the opaque core and encoded
-// session output are allocated by Rust and have explicit release calls.
+// Swift lends inputs synchronously. The window core, encoded bytes
+// and decoded session owner each have an explicit release call.
 // Slots refer to positions before sorting. No tab or page pointers cross.
 typedef struct { uint8_t bytes[16]; } PhantomID;
 typedef struct { PhantomID first, second; } PhantomPair;
@@ -150,20 +150,69 @@ size_t phantom_scan(const uint8_t *, size_t count, uint8_t mode, uint8_t value);
 typedef struct { size_t slot, head, count; } PhantomRing;
 PhantomRing phantom_ring(size_t head, size_t count, size_t capacity, bool append, size_t trim);
 
-// Optional booleans use 0 absent, 1 false, 2 true.
+// Optional booleans use 0 absent, 1 false, 2 true. A span addresses
+// UTF-8 bytes, folder steps or list elements as noted at the field.
 typedef struct { size_t start, length; bool present; } PhantomText;
 typedef struct {
-    PhantomText url, title, pin, name, id, home, home_title, engine, raw;
+    PhantomText url, title, pin, name, id, home, home_title, engine;
+    size_t detail; // one-based index, zero for a plain tab
     double seen, depth;
     intptr_t visits;
     bool has_seen, has_depth, has_visits;
     uint8_t kept, shared;
 } PhantomEntry;
+typedef struct { PhantomText id, name, mark, color; uint8_t open; } PhantomSavedStep;
+typedef struct { PhantomText text; bool loud, gone; } PhantomSaid;
+typedef struct {
+    PhantomText source, host, query, show, hidden; // show and hidden index items
+    intptr_t days;
+    bool has_days;
+} PhantomLive;
+typedef struct {
+    PhantomText key, words, seen, folder;
+    PhantomSaid said, heard;
+    double came;
+    bool has_came;
+    uint8_t yours, moved, news;
+} PhantomLiveMark;
+typedef struct {
+    PhantomText folder, name, search, custom_mark, mark, color, path; // path indexes steps
+    uint8_t open, today, ordinary, linked;
+    PhantomLive feed;
+    PhantomLiveMark live;
+} PhantomDetail;
 typedef struct { intptr_t first, second; double share; } PhantomSavedPair;
+typedef struct {
+    const uint8_t *data; size_t size;
+    const PhantomEntry *tabs; size_t count;
+    const PhantomSavedPair *pairs; size_t npairs;
+    const PhantomDetail *details; size_t ndetails;
+    const PhantomSavedStep *steps; size_t nsteps;
+    const PhantomText *items; size_t nitems;
+    intptr_t active;
+    uint8_t nothing;
+    bool has_pairs;
+} PhantomSession;
 typedef struct { uint8_t *data; size_t len; } PhantomBytes;
-PhantomBytes phantom_encode(const uint8_t *, size_t size, const PhantomEntry *, size_t count,
-                            intptr_t active, uint8_t nothing, const PhantomSavedPair *, size_t npairs, bool has_pairs);
+PhantomBytes phantom_encode(const PhantomSession *);
 void phantom_bytes_free(PhantomBytes);
+// Successful decode lends an immutable snapshot until its owner is freed.
+typedef struct PhantomDecoded PhantomDecoded;
+PhantomDecoded *phantom_decode(const uint8_t *, size_t, PhantomSession *);
+void phantom_decoded_free(PhantomDecoded *);
+
+// The shared list precedes the window row. A missing identity uses key zero.
+// A choice can keep shared metadata but restore another tab's local page.
+typedef struct { size_t key, place; bool pinned, kept, shared; } PhantomSessionItem;
+typedef struct { size_t record, page; } PhantomChoice;
+typedef struct {
+    size_t count, npairs, keyed, strays;
+    intptr_t active;
+    bool selected;
+} PhantomJoined;
+PhantomJoined phantom_reconcile(uint8_t mode, bool today, const PhantomSessionItem *, size_t count, size_t prefix,
+                                 const PhantomSavedPair *, size_t npairs, size_t pin_pairs, intptr_t active, bool selected,
+                                 PhantomChoice *, PhantomSavedPair *);
 
 double phantom_word_score(const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t);
 size_t phantom_bookmarks(const uint8_t *, size_t, const size_t *, size_t, const uint8_t *, size_t, size_t *);

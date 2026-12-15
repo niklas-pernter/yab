@@ -1,0 +1,119 @@
+# Session restoration in Yab Phantom
+
+## What runs on startup
+
+Phantom reads the same JSON files as the other builds. Its
+[Rust reader](../Rust/PhantomTabs/src/storage/decode.rs) parses one
+complete session at a time. The [writer](../Rust/PhantomTabs/src/storage.rs)
+handles plain tabs, folder paths, live sources, per-tab status, custom
+marks, split positions and the active tab. It distinguishes omitted fields
+from explicit false, empty strings and empty arrays. Dates on live marks
+use Apple's reference date. The last visit time uses seconds since 1970.
+
+The [Swift bridge](../Sources/Fast/PhantomStorage.swift) borrows the
+decoded row only while constructing the application's value types.
+Rust owns the buffers until the bridge releases them. Swift keeps the
+existing file locations, write queue and atomic replacement. The Rust
+crate still builds offline without external dependencies.
+
+Unknown fields, duplicate keys, unsupported representations and malformed
+data go through the original whole-file Codable reader. This also covers
+older encodings, explicit nulls and future enum values. If both readers
+fail, Yab preserves the unreadable file using its existing quarantine
+path. The Rust reader never returns a partially decoded row. The same
+reader is used for space index recovery and local sync snapshots.
+
+During a restore, Swift first checks which URLs and Mail entries are
+eligible. The browser used to enumerate every live tab for each saved
+ID. Rust now indexes a single snapshot of live IDs followed by eligible
+candidates. The first available occurrence keeps its ID. A conflict, a
+missing ID or an entry shared with another window gets a new local ID.
+WebKit still creates and wakes pages in the appropriate profile.
+
+## Shared windows and recovery
+
+The [row planner](../Rust/PhantomTabs/src/reconcile.rs) receives integer
+keys assigned using Swift's Unicode string equality. It indexes shared
+identities and homes, tracks where each surviving page lands and maps
+split partners and the current selection to the new positions.
+
+- A shared entry keeps the list's membership and folder metadata. Each
+  window retains its own URL, title, visit count, depth and last visit.
+- For older rows without shared IDs, a pin or kept entry can match its
+  home address. Ordinary tabs at one URL remain separate when sharing
+  is enabled.
+- A shared pin selected in a space has a negative saved position. Folding
+  and separating the row converts between the two coordinate systems.
+- If a quit interrupted a move out of the shared pin file, the destination
+  wins for metadata and competing splits. The copy must land on disk
+  before the source is cleared.
+
+## Reproducing the checks
+
+Run these commands on macOS from the checkout. The signed app probes
+use fresh test profiles, generated JSON and local pages.
+
+```sh
+YAB_TAB_BENCH=1 scripts/phantom-rust test --scratch-path .build/dev-optimized -Xswiftc -O --no-parallel --filter 'PhantomSessionTests|SpaceRecoveryTests|SessionWriteQueueTests|KeptEverywhereTests|SharedPinsTests|SyncStaleReturnTests'
+./build.sh phantom
+python3 -B evals/phantom/verify.py "build/Yab Phantom.app"
+python3 -B evals/phantom/sessions.py "build/Yab Phantom.app"
+python3 -B evals/phantom/sessions.py "build/Yab Phantom.app" --recovery
+```
+
+The [compatibility tests](../Tests/FastTests/PhantomSessionTests.swift)
+check the nested schema through both readers and writers, compare shared
+rows with the original implementation under 88 combinations and check ID
+reuse and suppression. Rust tests truncate a full row at every byte and
+mutate each byte with eight different values. A successful parse must
+survive encoding and another read.
+
+## Measurements on the development Mac
+
+The in-process benchmark uses 512 kept tabs, all in nested folders, with
+128 live-folder records and one split. It reverses the shared list for the
+multi-window join. The two paths run in alternating order. Each sample
+averages three calls. The table uses the median of three optimized runs,
+each with nine samples after warmup. Times include the Swift bridge and
+exclude file I/O. The encode and decode references use Foundation Codable.
+The join reference uses the original Swift implementation.
+
+| Operation | Reference median (ms) | Rust via Swift (ms) |
+| --- | ---: | ---: |
+| Decode | 2.396 | 0.333 |
+| Encode | 2.166 | 0.280 |
+| Restore shared and window-local state | 0.593 | 0.142 |
+
+The [signed app check](../evals/phantom/sessions.py) opens 512 tabs with
+128 kept tabs in eight groups under a parent folder. It checks both splits,
+including their divider positions. The first launch wakes only the two
+halves of the selected split. It selects another page, requests a normal
+quit from macOS and checks the row written to disk. A second profile
+launches those exact bytes. Only the new front page should wake.
+
+The previous signed build at `76ff3a1` ran first and last. The new build
+ran twice in between. Each pass started from a clean profile. The session
+stage includes reading the file and building the tab objects. The window
+mark is the time from process start until the app submits the first
+window frame to the window server.
+
+| Median duration (ms) | Previous signed app | Current signed app |
+| --- | ---: | ---: |
+| Session stage on generated data | 56.65 | 46.75 |
+| Session stage on the saved copy | 57.20 | 47.10 |
+| Session stage across all four launches | 57.00 | 46.90 |
+| First window frame across all four launches | 725.05 | 710.95 |
+
+All eight launches preserved the IDs, names, URLs, folders, split ratios,
+selection and expected sleep state. The session stage took about 18% less
+time in this sample. Two passes per build provide limited evidence about
+total launch time. Earlier fixture setup runs during compilation were
+excluded from the comparison.
+
+The signed recovery check restored a valid row with an unrecognized field
+and kept the original bytes of a truncated file. The separate terminal
+workload kept all 16 jobs alive while closing 96 web tabs. After closing
+two terminals, the 14 remaining jobs kept updating through a window
+transfer with their split preserved. Shell jobs in this test are local
+fixtures. Session restore keeps the existing eligibility rules for URLs
+and does not restart terminal commands after a quit.

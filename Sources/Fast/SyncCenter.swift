@@ -1718,7 +1718,7 @@ final class SyncCenter: ObservableObject {
         for space in Spaces.read() {
             let name = space.isFirst ? "session.json" : "session-\(space.id.uuidString).json"
             guard let data = try? Data(contentsOf: folder.appendingPathComponent(name)),
-                  let shape = try? JSONDecoder().decode(Session.Shape.self, from: data) else { continue }
+                  let shape = try? Session.decoded(data) else { continue }
             if let primary { primary.adopt(shape, in: space.id) } else { Session.write(now: true, space: space.id, shape) }
         }
         try? FileManager.default.removeItem(at: folder)

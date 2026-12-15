@@ -1,7 +1,8 @@
 # Yab Phantom
 
 See [the per-window Rust core](phantom-core.md) for the architecture,
-[tab and terminal measurements](phantom-transitions.md) for the latest changes,
+[session restoration](phantom-sessions.md) for large workspace startup,
+[tab and terminal measurements](phantom-transitions.md) for the switcher and parser,
 [the browser measurements](phantom-scheduling.md) for the
 120-tab workload and [the earlier WebKit assessment](phantom-webkit.md)
 for historical Speedometer 3.1 scores.

@@ -3437,12 +3437,20 @@ final class Browser: NSObject, ObservableObject, Relaying {
         var row: [Tab] = []
         var made: [Int: Tab.ID] = [:]
         var nests: [String: Nest] = [:]
+        #if PHANTOM_RUST
+        let restored = PhantomSessionRows.returning(saved.tabs, keyed: keyed, mail: prefs.usesMail)
+        #endif
         for (index, entry) in saved.tabs.enumerated() {
+            #if PHANTOM_RUST
+            guard let returning = restored[index] else { continue }
+            let (url, id) = (returning.url, returning.id)
+            #else
             guard let url = URL(string: entry.url) else { continue }
             // Old sessions can contain Mail as a loose tab. Only an explicit
             // pin belongs in a browser space; Mail's page lives in its own.
             if MailPage.isMail(url), !prefs.usesMail || entry.pin == nil { continue }
             let id = index < keyed ? UUID() : Tab.returning(entry.id)
+            #endif
             let tab = ArtifactPages.isPage(url)
                 ? Tab(id: id, configuration: ArtifactPages.configuration(), engine: entry.restoredEngine)
                 : Startup.flag("LAZY_CONFIG")
