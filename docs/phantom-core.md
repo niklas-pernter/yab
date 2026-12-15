@@ -38,7 +38,7 @@ the existing session files. The core keeps no second on-disk database.
 | --- | --- | --- |
 | Persistent tab state | Current and parked rows, incremental insertions and removals, focus and recency | Tab objects, window lifetime and edits |
 | Switching and activation | Linked and new tab placement, keyboard navigation, activation attempts, close order and Back button availability | Input, permissions, focus, waking and page attachment |
-| Terminal emulation and scrollback | Byte scans, complete CSI commands, OSC 7501 status reports, ring slots, rollover and trim | PTY, streaming parser, command dispatch, cells, images and rendering |
+| [Terminal emulation and scrollback](phantom-grid.md) | Byte scans, complete CSI commands, OSC 7501 reports, UTF-8 print runs, packed writes, trimming, wrap lengths and ring slots | PTY, streaming control parser, cursor and scroll callbacks, combined graphemes, cell storage, images and rendering |
 | Terminal monitoring | Foreground changes, prompt checks, [status indexing and priority](phantom-reports.md), title filtering and timer deduplication | One shared timer, process queries and shell lifetime |
 | Background tasks | Recent tab protection, idle ranking, deduplication of pending and running probes and concurrency limits | Timer delivery, live page safety checks and cancellation |
 | Previews | Full versus reduced size, eviction, proximity and surface residency budgets | IOSurface, capture, scaling and display |
@@ -62,7 +62,7 @@ writing. A rejected encoding goes through JSONEncoder. Keep the session
 parity test in sync when changing Session.Entry. See [session restoration](phantom-sessions.md)
 for the read fallback, shared windows and recovery checks.
 
-The Phantom builder verifies the SHA-256 hashes of five pinned SwiftTerm
+The Phantom builder verifies the SHA-256 hashes of eleven pinned SwiftTerm
 1.99.6 files and generates a Swift compiler file overlay in the scratch
 directory. The dependency checkout stays unchanged. Review the substitutions
 and rerun the replay check before updating the pin. Raw terminal bytes may

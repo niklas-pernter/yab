@@ -43,7 +43,7 @@ Phantom builds of the pinned SwiftTerm dependency. The outputs matched for
 283 cursor and formatting frames, 16 reports and a 2,048-line scrollback
 replay covering rollover, the alternate screen, trimming, reflow and clear.
 The replay includes sequences split across reads, invalid IDs and malformed
-text. SwiftTerm still manages the PTY, cell contents and drawing.
+text. SwiftTerm manages the PTY and drawing. The [grid bridge](phantom-grid.md) now handles bulk cell writes and reflow in Rust.
 
 ## Measuring the change
 

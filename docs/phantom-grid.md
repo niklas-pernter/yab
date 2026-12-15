@@ -1,0 +1,148 @@
+# Terminal printing and scrollback in Yab Phantom
+
+The [compiler overlay](../scripts/phantom-terminal.py) applies the
+[Swift bridge](../scripts/phantom/Grid.swift) to the pinned SwiftTerm
+sources for Phantom. The original dependency checkout stays unchanged.
+A change to the packed layout, Unicode tables, break rules or affected
+SwiftTerm source files must be reviewed before their hashes are updated.
+
+## Following a print run
+
+1. The existing parser separates text from terminal control sequences.
+   ASCII text can go directly into an initialized row. For mixed text,
+   [Rust](../Rust/PhantomTabs/src/grid.rs) reads bytes from the current
+   buffer and up to three pending bytes from the preceding read. A split
+   scalar needs at most four bytes of temporary storage.
+2. Rust copies SwiftTerm's pinned Unicode lookup tables once per process.
+   It checks UTF-8, width and grapheme boundaries before emitting a run
+   of up to 256 scalars in a 512-cell scratch buffer. Each wide character
+   has a head and a trailing spacer. The host supplies the style,
+   hyperlink and OSC 133 semantic fields from the active terminal.
+3. A possible join, invalid sequence or incomplete character ends the
+   run before that input is consumed. SwiftTerm handles the remaining
+   character, including combinations that require Swift's segmentation
+   rules. Protected writes, insert mode and character set substitutions
+   keep their existing behavior.
+4. SwiftTerm applies cursor margins, wrap mode, image invalidation and
+   scrolling callbacks. Rust writes only whole glyphs to a row and repairs
+   the other half of any overwritten wide character. A short write with
+   wrap disabled resumes the scalar path at the first unconsumed byte.
+5. During resize Rust scans trailing cells, treating colored blanks as
+   empty. A grapheme reference at the end needs the host's arena. Rust
+   computes new row lengths across borrowed slices, moving a wide glyph
+   to the next row if it would straddle the right margin. SwiftTerm moves
+   the rows, preserving scroll position, prompt marks and wrap metadata.
+
+The terminal owns every cell page. No row pointer, cell arena ID or
+terminal text survives a call in Rust. The Unicode tables are independent
+of the session. See [agent reports](phantom-reports.md) for the separate
+per-session status index.
+
+## Verification
+
+Use the [Phantom build setup](phantom-core.md#reproduce). Build the
+regular test object and optimized Phantom object before comparing them.
+
+```sh
+swift test --no-parallel --filter 'AgentDockStopTests|FieldCommandLeadTests'
+scripts/phantom-rust test --scratch-path .build/dev-optimized -Xswiftc -O --no-parallel --filter 'PhantomTests|PhantomReportTests|AgentDockStopTests'
+./build.sh phantom
+bash evals/phantom/terminal-buffer.sh
+bash evals/phantom/terminal-compare.sh --grid
+python3 -B evals/phantom/terminals.py "build/Yab Phantom.app"
+python3 -B evals/phantom/agent-status.py "build/Yab Phantom.app" --grid mixed --ticks 32 --branches 1
+```
+
+The [replay](../evals/phantom/terminal-buffer.swift) compares text,
+cursor positions, widths, styles, protection, hyperlinks, semantic roles
+and status records. Its 554 grid snapshots include every cut in each
+test sequence. It also captures 283 cursor and style frames, 16 report
+cases, 274 status checkpoints and eight resizes of long wrapped output.
+The Rust tests cover every valid scalar and a truncated prefix, malformed
+sequences, split input, packed fields, wide seams, partial writes and
+reflow over empty and short rows.
+
+## Print and resize costs on December 15, 2026
+
+The baseline uses the Phantom overlay as of `01d53ce`, including Rust
+CSI, status records and the circular list. Both replay executables use
+the same SwiftTerm revision with whole-module optimization, the same
+Rust archive and the same fixture. The script checks the imported
+functions in each object. Both optimized builds produced byte-identical
+replays. A separate comparison matched regular SwiftTerm in the app
+builds. Debug builds log six additional diagnostics for malformed input.
+
+Early wall-clock runs showed large changes between consecutive samples.
+Short colored fragments took about 10% longer in the first version.
+The revised implementation handles short writes separately and copies
+consecutive ASCII within a mixed print run without repeating Unicode
+checks. The [paired comparison](../evals/phantom/terminal-pairs.py) runs
+two processes, alternating which executes each sample first. It measures
+thread CPU time, excluding process startup, input preparation and output
+verification. It discards two warmups per case, then keeps 24 pairs.
+Each input has 8,192 lines and arrives in 4 KiB chunks. Only the four
+width changes are timed in the resize case.
+
+| Replay | Previous median ms | Rust grid median ms | Median change within pairs | Faster pairs |
+| --- | ---: | ---: | ---: | ---: |
+| ASCII code | 0.594 | 0.614 | +0.4% | 12/24 |
+| Short colored output | 1.823 | 1.839 | +1.2% | 10/24 |
+| Mixed code and Unicode | 3.729 | 2.806 | -24.4% | 24/24 |
+| Wide characters | 3.126 | 3.053 | -3.3% | 19/24 |
+| Combining marks and emoji | 63.117 | 61.915 | -3.4% | 17/24 |
+| Scrollback resize | 9.620 | 9.072 | -5.2% | 20/24 |
+
+The paired change uses the median of the 24 individual ratios, so it
+can differ from the percentage computed from the two group medians.
+The most consistent improvement was on lines mixing ASCII with Unicode,
+such as progress bars and file names. Plain and short colored output
+showed small increases. These timings cover terminal processing only.
+
+## Live terminal sessions
+
+The [agent test](../evals/phantom/agent-status.py) ran 16 local jobs
+in separate terminal tabs with a local web page in front. Every job sent
+128 colored lines plus a title and status update ten times per second for
+32 ticks. Each launch therefore handled 65,536 lines and 512 progress
+reports. The jobs then requested approval, finished and cleared their
+status. The test checks that every job keeps its identity and restores
+its title, and that the workspace clears its approval indicator.
+
+A pilot with a two-second wait overlapped startup cleanup. The final
+runs let the app settle for eight seconds, then measured from the shared
+start signal through the first observation of all 16 approval requests.
+For each workload the launch order was previous, current, current,
+previous. The numbers below cover the main app process in each launch.
+They include UI and scheduling work and exclude child shells and WebKit
+processes. Wakeups sum package idle and interrupt wakeups.
+
+| Output | Build | CPU ms | Wakeups | Final footprint in MiB |
+| --- | --- | ---: | ---: | ---: |
+| Mixed | `01d53ce` | 654, 649 | 272, 229 | 344.9, 341.9 |
+| Mixed | Rust grid | 514, 403 | 198, 199 | 346.3, 348.5 |
+| ASCII | `01d53ce` | 305, 304 | 212, 248 | 344.0, 345.6 |
+| ASCII | Rust grid | 352, 345 | 253, 252 | 342.6, 342.1 |
+
+In this short test, mean app CPU decreased by 29.6% for mixed output
+and increased by 14.4% for ASCII. The change on ASCII was larger than
+the difference in the replay. Both types of output use ANSI color codes
+in the app test.
+
+A second ASCII test used `--ticks 96` for 196,608 lines and 1,536
+reports per launch, in the order current, previous, previous, current.
+
+| Output | Build | CPU ms | Wakeups | Final footprint in MiB |
+| --- | --- | ---: | ---: | ---: |
+| ASCII | `01d53ce` | 969, 883 | 656, 794 | 341.2, 335.3 |
+| ASCII | Rust grid | 828, 1078 | 571, 1015 | 339.3, 337.3 |
+
+Mean CPU increased by 2.9% and mean wakeups by 9.4% on this longer
+ASCII test. One pair improved and the other regressed. These small
+samples leave ASCII performance uncertain. The mixed replay has the
+strongest evidence of a CPU saving. The app measurements do not
+establish an overall battery or memory improvement.
+
+All twelve launches passed the status, title and job checks. In a
+separate [workspace test](../evals/phantom/terminals.py) the split and
+all 16 jobs survived moving workspaces and closing 96 web tabs. After
+two terminals closed, the other 14 original jobs continued to update.

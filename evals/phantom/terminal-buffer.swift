@@ -17,6 +17,55 @@ final class Sink: TerminalDelegate {
 }
 
 let sink = Sink()
+if CommandLine.arguments.contains("--grid") {
+    let paired = CommandLine.arguments.contains("--paired")
+    func cpu() -> UInt64 {
+        var t = timespec()
+        precondition(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t) == 0)
+        return UInt64(t.tv_sec) * 1_000_000_000 + UInt64(t.tv_nsec)
+    }
+    func gridCost(_ name: String, _ record: String, resize: Bool = false) {
+        let payload = Array((String(repeating: record + "\r\n", count: 8192) + "end of output").utf8)
+        var samples: [Double] = []
+        for iteration in 0..<(paired ? 26 : 10) {
+            if paired && readLine() == nil { exit(0) }
+            let session = Terminal(delegate: sink, options: TerminalOptions(cols: 100, rows: 24, scrollback: 4096))
+            func feed() {
+                for start in stride(from: 0, to: payload.count, by: 4096) {
+                    session.feed(buffer: payload[start..<min(start + 4096, payload.count)])
+                }
+            }
+            if resize { feed() }
+            let begin = paired ? cpu() : DispatchTime.now().uptimeNanoseconds
+            if resize {
+                for width in [67, 123, 47, 101] { session.resize(cols: width, rows: 24) }
+            } else {
+                feed()
+            }
+            let elapsed = (paired ? cpu() : DispatchTime.now().uptimeNanoseconds) - begin
+            let text = String(decoding: session.getBufferAsData(encoding: .utf8), as: UTF8.self)
+            precondition(text.contains("end of output") && text.count > 1024)
+            if paired {
+                print(name, iteration, elapsed)
+                fflush(stdout)
+            } else if iteration > 0 {
+                samples.append(Double(elapsed) / 1_000_000)
+            }
+        }
+        if !paired { print(name, payload.count, "bytes", samples.sorted()[4], "ms") }
+    }
+
+    let code = "    let task = try await run(workspace: current, cwd: folder, options: [.debug])"
+    let mixed = "│ ✓ src/commands/サンプル.swift │ +135 −92 │ compiling “café” ━━━━━━━━━━━━━━━━━━━━ 75%"
+    gridCost("ascii", code)
+    gridCost("color", "\u{1b}[32m✓\u{1b}[0m \u{1b}[1;33mtests\u{1b}[0m  \u{1b}[36m37 ms\u{1b}[0m")
+    gridCost("mixed", mixed)
+    gridCost("wide", String(repeating: "运行浏览器のテスト完了。", count: 4))
+    gridCost("clusters", String(repeating: "🧑🏽‍💻 e\u{301} 🏳️‍🌈 क्‍ष ", count: 4))
+    gridCost("resize", mixed + code, resize: true)
+    exit(0)
+}
+
 if CommandLine.arguments.contains("--measure") {
     func measure(_ name: String, records: [String], verify: (Terminal) -> Bool) {
         let payload = records.flatMap { Array($0.utf8) }
@@ -208,3 +257,53 @@ tree.programStatusProcessExited()
 verifyTree()
 precondition(tree.programStatusRecords.isEmpty && kept.count == 3)
 print("checkpoints", checkpoints)
+
+// Record semantic and styling state as well as text. A stale wide tail,
+// protected blank or hyperlink can survive a visually correct first frame.
+let glyphRuns = [
+    "RGB \u{1b}[38;2;99;10;255m中A文BBB🧰 日本語 ✨\u{1b}[0m\r\nsimple",
+    "👨🏿‍💻 ⚙️ 👨‍👩‍👧‍👦 🇨🇭🇯🇵 e\u{301} é क्‍ष عَرَبِيّ 한글 각",
+    "\u{1b}]8;;https://grid.test/\u{7}│Docs ↗ 中文\u{1b}]8;;\u{7} plain",
+    "\u{1b}]133;A\u{7}→ prompt\u{1b}]133;B\u{7} make ✓\u{1b}]133;C\u{7}result ✓",
+    "ＡＢＣＤＥＦＧ\u{1b}[1;2Hxyz\u{1b}[1;7Hαβ\u{1b}[1;9H!",
+    "\u{1b}[?7l界A界B界C界D界E界FGHIJKLMNø中文Z\u{1b}[?7h",
+    "\u{1b}[?69h\u{1b}[2;8s\u{1b}[1;3H中Ａ βΑé你好 AB\u{1b}[?69l",
+    "\u{1b}[4hÄ界B②C\u{1b}[4l\u{1b}[1\"q保護\u{1b}[0\"q",
+    "\u{1b}(0qqqaxx\u{1b}(B╭─ paused ─╮",
+    "\u{1b}[44m\u{1b}[2J\u{1b}[2;4HＡ✔ 🧰 x\u{1b}[0m"
+]
+var encoded = glyphRuns.map { Array($0.utf8) }
+encoded.append([0xc0, 0x82, 0x41, 0xed, 0xa0, 0x80, 0xf4, 0x90, 0x80, 0x80, 0xe2, 0x41, 0x44, 0xc3])
+var gridFrames = 0
+for input in encoded {
+    let bytes = [UInt8(0xd)] + input
+    for cut in 1...bytes.count {
+        let grid = Terminal(delegate: sink, options: TerminalOptions(cols: 17, rows: 4, scrollback: 24))
+        if cut > 1 { grid.feed(buffer: bytes[1..<cut]) }
+        if cut < bytes.count { grid.feed(buffer: bytes[cut...]) }
+        let cursor = grid.getCursorLocation()
+        print("grid", gridFrames, cursor.x, cursor.y, grid.getBufferAsData(encoding: .utf8).base64EncodedString())
+        for y in 0..<4 {
+            for x in 0..<17 {
+                guard let cell = grid.getCharData(col: x, row: y) else { preconditionFailure("Missing cell") }
+                let text = Data(cell.getText().utf8).base64EncodedString()
+                print(x, y, text, cell.width, cell.attribute.sgrSequence, cell.isProtected,
+                      cell.hasPayload, cell.getPayload() as? String ?? "", cell.semanticContent)
+            }
+        }
+        gridFrames += 1
+    }
+}
+print("grids", gridFrames)
+
+let longGrid = Terminal(delegate: sink, options: TerminalOptions(cols: 80, rows: 8, scrollback: 1024))
+let output = String(repeating: "λ│👩🏽‍💻 漢字한글 設定 ➝ compiling A\u{301} ", count: 26)
+for i in 0..<512 {
+    longGrid.feed(text: "\(i)\u{1b}[3\(i % 7)m\(output)\u{1b}[0m\r\n")
+}
+for cols in [37, 99, 2, 11, 180, 34, 79, 120] {
+    longGrid.resize(cols: cols, rows: 8)
+    let cursor = longGrid.getCursorLocation()
+    print("reflow", cols, cursor.x, cursor.y, longGrid.getBufferAsData(encoding: .utf8).base64EncodedString())
+}
+print("resizes", 8)

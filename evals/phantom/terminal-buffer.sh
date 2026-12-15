@@ -13,7 +13,8 @@ for mode in regular phantom; do
     fi
     references="$(nm -u "$modules/SwiftTerm.o" | awk '/^_phantom_/ {print $1}')"
     if [ "$mode" = phantom ]; then
-        for symbol in _phantom_scan _phantom_ring _phantom_csi _phantom_status _phantom_reports_replace _phantom_reports_clear _phantom_reports_new _phantom_reports_free; do
+        for symbol in _phantom_scan _phantom_ring _phantom_csi _phantom_status _phantom_reports_replace _phantom_reports_clear _phantom_reports_new _phantom_reports_free \
+            _phantom_unicode _phantom_glyphs _phantom_ascii_cells _phantom_put_cells _phantom_text_end _phantom_reflow; do
             grep -Fx "$symbol" <<< "$references" >/dev/null
         done
     elif [ -n "$references" ]; then

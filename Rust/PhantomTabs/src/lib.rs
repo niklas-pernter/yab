@@ -4,6 +4,7 @@ mod browser;
 mod field;
 mod filters;
 mod folders;
+mod grid;
 mod reconcile;
 mod rows;
 mod runtime;

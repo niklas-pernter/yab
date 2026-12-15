@@ -144,13 +144,99 @@ def status(source, reference_store):
 """
 
 
-def prepare(scratch, reference_store=False):
+# The cell bit layout and Unicode property flags are part of the ABI.
+# Reject a new dependency until both sides have been checked together.
+GRID = {
+    "Terminal": "995e2a58d716824adb8c3f566e55b63837d492a8f0fde702ff61e96c0cb4ffbb",
+    "CellStorage": "2f79fedc6c48dc68d0790f8529b19d36f7061a0466b243734e96ad760e605367",
+    "BufferLine": "e5a20e34bfce94f30bf0b4c43d7b1768576dd8951b085602df4691b73b73b0e1",
+    "Buffer": "b078f600b4e847a9ff87f691bc50ad771fa3de6ada23f4581c8e214038da63e8",
+}
+UTILITIES = "a383ae01930de353982c13cdb2d8e00fa59c0ee507d650a0e62bd582e6451197"
+WIDTHS = "e1a38cc88cf5547ee25b5be3d018cf954bda8b9296763cc2013dd3579523a6d3"
+
+
+def grid(root):
+    checked(root / "Utilities.swift", UTILITIES)
+    checked(root / "UnicodeWidthData.swift", WIDTHS)
+    source = {name: checked(root / (name + ".swift"), digest) for name, digest in GRID.items()}
+
+    def replace(name, start, end, code=""):
+        text = source[name]
+        i = text.index(start)
+        j = text.index(end, i + len(start))
+        source[name] = text[:i] + code + text[j:]
+
+    replace("Terminal", "        @inline(__always)\n        func byte(at index:",
+            "        /// Returns the last scalar of the cell")
+    replace("Terminal", "        @inline(__always)\n        func batchableScalar(",
+            "        func widenCombinedCell(")
+    replace("Terminal", "        /// Inserts a prefix of batchable scalars,",
+            "        func putBack(", """        func insertScalarBatch(_ scratch: UnsafeMutableBufferPointer<UInt64>) -> Bool {
+            guard batchingEnabled, bytesLeft() >= 2, buffer.allowsBulkInsert else { return false }
+            let run = phantomBatch(data, start: start, pending: putback, offset: inputIndex,
+                                   previous: cursorStartsNewGrapheme ? 0 : resolvePreviousScalar(),
+                                   buffer: buffer, payload: hyperlinkPayloadCode, scratch: scratch)
+            if run.partial { batchingEnabled = false }
+            guard run.bytes > 0 else { return false }
+            inputIndex += run.bytes
+            previousScalar = run.last
+            cursorStartsNewGrapheme = false
+            return true
+        }
+
+""")
+    # One scratch buffer for the complete print run, including scalar
+    # fallback and the early return that retains a split UTF-8 sequence.
+    terminal = source["Terminal"]
+    start = terminal.index("        while hasNext() {\n            if insertScalarBatch()")
+    end = terminal.index("\n    }\n\n    public func getCharacter ", start)
+    body = terminal[start:end].replace("insertScalarBatch()", "insertScalarBatch(scratch)")
+    source["Terminal"] = terminal[:start] + """
+        withUnsafeTemporaryAllocation(of: UInt64.self, capacity: 512) { scratch in
+""" + "\n".join("    " + line for line in body.splitlines()) + "\n        }" + terminal[end:]
+
+    replace("Buffer", "    // Gets the new line lengths for a given wrapped line.", "    struct InsertionSet")
+    replace("Buffer", "    /// Inserts scalars of width 1 or 2", "    func insertCharacter(")
+    replace("BufferLine", "    /// Writes validated Unicode scalars.",
+            "    @inline(__always)\n    func packedCode(")
+    # Seam repair moves into the same write as the ASCII cells.
+    for marker in ("_ bytes: ArraySlice<UInt8>", "_ bytes: Span<UInt8>"):
+        text = source["BufferLine"]
+        start = text.index("    func setPackedAsciiRun(" + marker)
+        i = text.index("        if destinationStart > 0,", start)
+        j = text.index("        let template =", i)
+        source["BufferLine"] = text[:i] + text[j:]
+    for signature, limit in [("()", "storage.count"), ("(limit: Int)", "limit")]:
+        header = "func getTrimmedLength " + signature + " -> Int\n    {\n"
+        text = source["BufferLine"]
+        i = text.index(header) + len(header)
+        source["BufferLine"] = text[:i] + f"""        let end = storage.phantomTextEnd({limit})
+        if end >= 0 {{ return end }}
+""" + text[i:]
+    replace("CellStorage", "        source.withUnsafeBufferPointer { sourceBuffer in",
+            "\n    }\n\n    func packed(_ value:", """        source.withUnsafeBufferPointer { input in
+            cells.baseAddress!.withMemoryRebound(to: UInt64.self, capacity: count) {
+                phantom_ascii_cells($0, count, destinationStart, input.baseAddress, input.count, template)
+            }
+        }""")
+    bridge = (Path(__file__).parent / "phantom/Grid.swift").read_text()
+    sections = dict(part.split("\n", 1) for part in bridge.split("// MARK: ")[1:])
+    if sections.keys() != source.keys():
+        raise ValueError("Incomplete Phantom terminal grid bridge")
+    return {name + ".swift": "import PhantomTabs\n" + text + "\n" + sections[name]
+            for name, text in source.items()}
+
+
+def prepare(scratch, reference_store=False, reference_grid=False):
     root = scratch.resolve() / "checkouts/SwiftTerm/Sources/SwiftTerm"
     files = {"CircularList.swift": ring(checked(root / "CircularList.swift", LIST)),
              "ByteRunScanner.swift": scanner(checked(root / "ByteRunScanner.swift", SCANNER)),
              "CsiParameters.swift": parameters(checked(root / "CsiParameters.swift", PARAMETERS)),
              "EscapeSequenceParser.swift": parser(checked(root / "EscapeSequenceParser.swift", PARSER)),
              "ProgramStatus.swift": status(checked(root / "ProgramStatus.swift", STATUS), reference_store)}
+    if not reference_grid:
+        files.update(grid(root))
     digest = hashlib.sha256("".join(files.values()).encode()).hexdigest()[:20]
     folder = scratch.resolve() / "phantom-terminal" / digest
     folder.mkdir(exist_ok=True, parents=True)
@@ -168,4 +254,5 @@ def prepare(scratch, reference_store=False):
 
 
 if __name__ == "__main__":
-    print(prepare(Path(sys.argv[1]), reference_store="--reference-store" in sys.argv[2:]))
+    print(prepare(Path(sys.argv[1]), reference_store="--reference-store" in sys.argv[2:],
+                  reference_grid="--reference-grid" in sys.argv[2:]))

@@ -1,16 +1,24 @@
 #!/bin/bash
-# Both sides use the native scanners and parsers. Isolate record storage
-# with the same generated parser, Swift compiler and optimization flags.
+# Keep the same pinned SwiftTerm, Rust parsers and compiler settings on
+# both sides. Compare status storage by default, or printing with --grid.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 out=build/phantom-scheduling/terminal-compare
+reference=--reference-store
+measure=--measure
+if [ "${1:-}" = --grid ]; then
+    shift
+    out="$out-grid"
+    reference=--reference-grid
+    measure=--grid
+fi
 scratch=.build/dev-optimized
 target="$(uname -m)-apple-macosx15.4"
 mkdir -p "$out"
 if [ "${1:-}" != --skip-build ]; then
     archive="$(scripts/phantom-rust)"
     overlay="$(python3 -B scripts/phantom-terminal.py "$scratch")"
-    baseline="$(python3 -B scripts/phantom-terminal.py "$scratch" --reference-store)"
+    baseline="$(python3 -B scripts/phantom-terminal.py "$scratch" "$reference")"
     list="$(find "$scratch/out" -path "*/$(uname -m)/SwiftTerm.SwiftFileList" -print -quit)"
     test -s "$list" || { echo 'Build Phantom first.' >&2; exit 1; }
     for mode in before after; do
@@ -24,10 +32,13 @@ if [ "${1:-}" != --skip-build ]; then
             -emit-object @"$list" -o "$dir/SwiftTerm.o"
         symbols="$(nm -u "$dir/SwiftTerm.o" | awk '/^_phantom_/ { print $1 }' | sort)"
         expected="_phantom_csi _phantom_ring _phantom_scan _phantom_status"
-        if [ "$mode" = after ]; then
-            expected="_phantom_csi _phantom_reports_clear _phantom_reports_free _phantom_reports_new _phantom_reports_replace _phantom_ring _phantom_scan _phantom_status"
+        if [ "$mode" = after ] || [ "$reference" != --reference-store ]; then
+            expected="$expected _phantom_reports_clear _phantom_reports_free _phantom_reports_new _phantom_reports_replace"
         fi
-        if [ "$(echo "$symbols" | paste -sd ' ' -)" != "$expected" ]; then
+        if [ "$mode" = after ] || [ "$reference" != --reference-grid ]; then
+            expected="$expected _phantom_unicode _phantom_glyphs _phantom_ascii_cells _phantom_put_cells _phantom_text_end _phantom_reflow"
+        fi
+        if [ "$symbols" != "$(printf '%s\n' $expected | sort)" ]; then
             echo "Unexpected SwiftTerm imports for $mode: $symbols" >&2
             exit 1
         fi
@@ -38,7 +49,10 @@ if [ "${1:-}" != --skip-build ]; then
     cmp "$out/before/replay.txt" "$out/after/replay.txt"
 fi
 if [ "${1:-}" = --build-only ]; then exit 0; fi
+if [ "$measure" = --grid ]; then
+    exec python3 -B evals/phantom/terminal-pairs.py "$out/before/test" "$out/after/test"
+fi
 for mode in before after after before; do
     echo "$mode"
-    "$out/$mode/test" --measure
+    "$out/$mode/test" "$measure"
 done

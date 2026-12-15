@@ -146,6 +146,23 @@ double phantom_gauge(const PhantomTransferStep *, size_t count);
 typedef struct { size_t key; uint8_t kind; } PhantomAction;
 size_t phantom_partition(const PhantomAction *, size_t count, size_t room, size_t tail, size_t cap, size_t *ends);
 
+// SwiftTerm's pinned Unicode tables are copied once. No input text is retained.
+bool phantom_unicode(const uint8_t *width_index, size_t wi, const uint8_t *widths, size_t w,
+                     const uint8_t *break_index, size_t bi, const uint8_t *breaks, size_t b);
+typedef struct { size_t bytes, columns; } PhantomGlyphs;
+// At most 256 scalars, including a lead split over two reads. Capacity is in cells.
+PhantomGlyphs phantom_glyphs(const uint8_t *prefix, size_t pending, const uint8_t *data, size_t n,
+                            uint32_t previous, bool ascii, uint64_t style, uint64_t *out, size_t capacity);
+// The destination is an initialized page of 64-bit packed cells. Only cells
+// in the run and both sides of a split wide character can change.
+void phantom_ascii_cells(uint64_t *row, size_t width, size_t x, const uint8_t *, size_t n, uint64_t style);
+size_t phantom_put_cells(uint64_t *row, size_t width, size_t x, size_t available,
+                         const uint64_t *glyphs, size_t n);
+// Returns -1 if the final glyph needs a lookup in the Swift grapheme arena.
+intptr_t phantom_text_end(const uint64_t *, size_t width);
+typedef struct { const void *cells; size_t count; } PhantomGridRow;
+size_t phantom_reflow(const PhantomGridRow *, size_t count, size_t columns, size_t *lengths, size_t capacity);
+
 size_t phantom_scan(const uint8_t *, size_t count, uint8_t mode, uint8_t value);
 typedef struct { size_t slot, head, count; } PhantomRing;
 PhantomRing phantom_ring(size_t head, size_t count, size_t capacity, bool append, size_t trim);
