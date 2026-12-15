@@ -844,41 +844,53 @@ final class Shield: ObservableObject {
     private nonisolated static func compile(_ texts: [(name: String, text: String)], as name: @escaping @Sendable (Int) -> String, in store: WKContentRuleListStore) async -> Attempt {
         var attempt = Attempt()
         let t0 = CFAbsoluteTimeGetCurrent()
-        let rules = convert(texts)
-        let split = Filters.lists(rules)
+        let input = inputs(texts)
+        var result = Filters.render(input.texts, trusted: input.trusted, includeChromium: EngineRules.available)
         attempt.convert = Int((CFAbsoluteTimeGetCurrent() - t0) * 1000)
-        ShieldChromium.write(rules)
-        writeSkips(rules.skips)
-        attempt.rules = rules.count - (split?.left ?? 0)
-        attempt.exceptions = rules.exceptions.count
-        attempt.skipped = rules.skipped + (split?.left ?? 0)
-        guard let split else {
-            NSLog("yab: shield lists have too many exceptions (\(rules.exceptions.count))")
+        if let companion = result.companion { ShieldChromium.write(companion) }
+        writeSkips(result.skips)
+        attempt.rules = result.rules - (result.split?.left ?? 0)
+        attempt.exceptions = result.exceptions
+        attempt.skipped = result.skipped + (result.split?.left ?? 0)
+        guard var split = result.split else {
+            NSLog("yab: shield lists have too many exceptions (\(result.exceptions))")
             return attempt
         }
-        let hiding = rules.hidingSites.sorted().joined(separator: "\n")
-        var lists: [WKContentRuleList] = []
-        for (index, list) in split.lists.enumerated() {
+        let hiding = result.hidingSites
+        result.split = nil
+        // With fast conversion, WebKit's largest compile can overlap launch.
+        // Compile smaller parts first, retaining the original identifiers,
+        // installation order and generic hiding suffix.
+        #if PHANTOM_RUST
+        let order = split.lists.indices.sorted { split.lists[$0].utf8.count < split.lists[$1].utf8.count }
+        #else
+        let order = Array(split.lists.indices)
+        #endif
+        var lists = [WKContentRuleList?](repeating: nil, count: order.count)
+        attempt.parse = Array(repeating: 0, count: order.count)
+        attempt.compile = Array(repeating: 0, count: order.count)
+        for (step, index) in order.enumerated() {
             let start = CFAbsoluteTimeGetCurrent()
             // Called from here, not the main thread: WebKit reads the JSON
             // on the thread that asks, 70-100 ms of it for a list this big,
             // and only then hands the compiling to a queue of its own.
             let compiled: WKContentRuleList? = await withCheckedContinuation { done in
-                store.compileContentRuleList(forIdentifier: name(index), encodedContentRuleList: list) { compiled, error in
+                store.compileContentRuleList(forIdentifier: name(index), encodedContentRuleList: split.lists[index]) { compiled, error in
                     if let error { NSLog("yab: shield list \(index) didn't compile: \(error)") }
                     done.resume(returning: compiled)
                 }
-                attempt.parse.append(Int((CFAbsoluteTimeGetCurrent() - start) * 1000))
+                attempt.parse[index] = Int((CFAbsoluteTimeGetCurrent() - start) * 1000)
+                split.lists[index] = ""
             }
-            attempt.compile.append(Int((CFAbsoluteTimeGetCurrent() - start) * 1000))
+            attempt.compile[index] = Int((CFAbsoluteTimeGetCurrent() - start) * 1000)
             guard let compiled else {
-                let made = (0..<index).map(name)
+                let made = order.prefix(step).map(name)
                 await MainActor.run { Shield.remove(made) }
                 return attempt
             }
-            lists.append(compiled)
+            lists[index] = compiled
         }
-        attempt.lists = lists
+        attempt.lists = lists.compactMap { $0 }
         try? FileManager.default.createDirectory(at: hidingFile.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? hiding.write(to: hidingFile, atomically: true, encoding: .utf8)
         try? String(split.hiding).write(to: hidingCountFile, atomically: true, encoding: .utf8)
@@ -908,7 +920,8 @@ final class Shield: ObservableObject {
     /// arrays of rules: the same split Filters makes for WebKit.
     private nonisolated static func split() -> [[[String: Any]]] {
         let texts: [(name: String, text: String)] = sources.compactMap { source in cached(source.name).map { (source.name, $0) } }
-        guard let split = Filters.lists(convert(texts)) else { return [] }
+        let input = inputs(texts)
+        guard let split = Filters.render(input.texts, trusted: input.trusted).split else { return [] }
         return split.lists.map { list in
             (try? JSONSerialization.jsonObject(with: Data(list.utf8))) as? [[String: Any]] ?? []
         }
@@ -1013,8 +1026,13 @@ final class Shield: ObservableObject {
     /// `base` and these lists converted, the $urlskip rules taken from
     /// uBlock Origin's own lists only, the ones it trusts with them.
     nonisolated static func convert(_ texts: [(name: String, text: String)]) -> Filters.Rules {
+        let input = inputs(texts)
+        return Filters.convert(input.texts, trusted: input.trusted)
+    }
+
+    private nonisolated static func inputs(_ texts: [(name: String, text: String)]) -> (texts: [String], trusted: Set<Int>) {
         let trusted = Set(texts.indices.filter { trusts(texts[$0].name) }.map { $0 + 1 })
-        return Filters.convert([base] + texts.map(\.text), trusted: trusted)
+        return ([base] + texts.map(\.text), trusted)
     }
 
     nonisolated static func trusts(_ name: String) -> Bool {

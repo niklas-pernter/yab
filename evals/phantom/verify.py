@@ -24,7 +24,7 @@ def check_bundle(app):
                           ("index", "lookup", "step", "switch", "back", "idle", "relief", "previews",
                            "lifecycle", "inactive", "sleep_width", "landing", "positions", "folder",
                            "repair", "move", "arrange", "close", "nests", "gather", "layout", "foreground", "lead",
-                           "indicator", "spaces", "transfer", "restore", "groups", "filters", "progress", "crashes", "overloaded",
+                           "indicator", "spaces", "transfer", "restore", "groups", "filters", "compile_filters", "filters_free", "progress", "crashes", "overloaded",
                            "core_new", "core_free", "core_replace", "core_splits", "core_patch", "core_focus",
                            "core_find", "core_recent", "core_back", "core_gather", "core_near",
                            "residency", "pressure", "schedule", "moves", "gauge", "partition", "scan", "ring",

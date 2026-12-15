@@ -274,6 +274,32 @@ enum Filters {
         return Split(lists: plan.parts.map(\.json), left: plan.left, hiding: plan.hiding)
     }
 
+    /// WebKit builds need only the encoded lists and the metadata Shield saves.
+    /// The optional Chromium helper consumes the individual rules too.
+    struct Rendered {
+        var split: Split?
+        var rules: Int
+        var exceptions: Int
+        var skipped: Int
+        var hidingSites: String
+        var skips: [Skip]
+        var companion: Rules?
+    }
+
+    static func render(_ texts: [String], trusted: Set<Int> = [], perList: Int = perList, cap: Int = cap,
+                       includeChromium: Bool = false) -> Rendered {
+        #if PHANTOM_RUST
+        if !includeChromium, let result = PhantomFilters.render(texts, trusted: trusted, perList: perList, cap: cap) {
+            return result
+        }
+        #endif
+        let rules = convert(texts, trusted: trusted)
+        return Rendered(split: lists(rules, perList: perList, cap: cap), rules: rules.count,
+                        exceptions: rules.exceptions.count, skipped: rules.skipped,
+                        hidingSites: rules.hidingSites.sorted().joined(separator: "\n"),
+                        skips: rules.skips, companion: includeChromium ? rules : nil)
+    }
+
     struct Part {
         var body: ArraySlice<Rule>
         var tail: [Rule]

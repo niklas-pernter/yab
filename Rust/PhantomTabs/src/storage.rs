@@ -12,6 +12,14 @@ pub struct Text {
     present: bool,
 }
 impl Text {
+    pub(super) fn span(start: usize, end: usize) -> Self {
+        Self {
+            start,
+            length: end - start,
+            present: true,
+        }
+    }
+
     fn get<T>(self, data: &[T]) -> Option<&[T]> {
         data.get(self.start..self.start.checked_add(self.length)?)
     }

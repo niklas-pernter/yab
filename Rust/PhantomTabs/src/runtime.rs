@@ -173,14 +173,14 @@ pub unsafe extern "C" fn phantom_gauge(steps: *const TransferStep, count: usize)
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Action {
-    key: usize,
-    kind: u8,
+    pub(super) key: usize,
+    pub(super) kind: u8,
 }
 
 // Count WebKit universal actions independently for each part. Allow rules
 // clear both combining maps. Every exception in the repeated tail reserves
 // one action, including when a part ends exactly at the line cap.
-fn partition(
+pub(super) fn partition(
     actions: &[Action],
     room: usize,
     tail: usize,

@@ -43,7 +43,7 @@ the existing session files. The core keeps no second on-disk database.
 | Background tasks | Recent tab protection, idle ranking, deduplication of pending and running probes and concurrency limits | Timer delivery, live page safety checks and cancellation |
 | Previews | Full versus reduced size, eviction, proximity and surface residency budgets | IOSurface, capture, scaling and display |
 | Sessions | JSON encoding and decoding, nested and live folders, identity checks, shared rows, split remapping and interrupted pin recovery | File access, atomic writes, compatibility decoding, WebKit restoration and profile selection |
-| Content blocking | Batched list scanning and WebKit partition boundaries with action limits and exception resets | Rule interpretation, trust checks, canonical keys, JSON emission and WebKit compilation |
+| Content blocking | [Network and cosmetic rules](phantom-filters.md), cancellations, exception order, list budgets and WebKit JSON | Subscription trust, navigation skips, compatibility conversion and WebKit compilation |
 | Workspaces and folders | Parked membership, split and folder transfers, destination order, nesting and disclosure | Folder objects, building paths and applying moves |
 | Memory pressure | Severity, retry expiry and candidate ranking | Pressure source, protection for live activity and execution |
 | Extensions | First positions and relative movement among surviving tabs | Profile access, private mode, event delivery and WebKit workers |
@@ -54,8 +54,8 @@ the existing session files. The core keeps no second on-disk database.
 
 Use the [Phantom build](phantom.md). The Rust crate has no external
 dependencies. The C interface borrows inputs for one synchronous call.
-Rust owns the window handle, encoded bytes and decoded row until Swift
-releases them. No pointer to an input buffer survives the call.
+Rust owns the window handle, encoded bytes, decoded row and compiled filter
+lists until Swift releases them. No pointer to an input buffer survives the call.
 Swift copies the output into Data and releases the Rust allocation before
 writing. A rejected encoding goes through JSONEncoder. Keep the session
 parity test in sync when changing Session.Entry. See [session restoration](phantom-sessions.md)

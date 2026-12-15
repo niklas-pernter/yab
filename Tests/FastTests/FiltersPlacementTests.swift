@@ -84,7 +84,7 @@ struct FiltersPlacementTests {
             ("ordinary-exception", [plain, "@@" + plain], false),
             ("no-rules", [], false),
         ] {
-            let split = try #require(Filters.lists(Filters.convert(texts), perList: 100, cap: 300))
+            let split = try #require(Filters.render(texts, perList: 100, cap: 300).split)
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent("filters-placement-\(UUID())")
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: directory) }

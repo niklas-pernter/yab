@@ -1,6 +1,7 @@
 //! Persistent browser state and policy. The host owns UI objects and input buffers.
 mod activation;
 mod browser;
+mod filters;
 mod folders;
 mod reconcile;
 mod rows;

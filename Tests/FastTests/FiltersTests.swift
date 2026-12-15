@@ -534,7 +534,12 @@ final class FiltersTests: XCTestCase {
         XCTAssertEqual(texts.count, Shield.sources.count)
         let t0 = CFAbsoluteTimeGetCurrent()
         let rules = Filters.convert([Shield.base] + texts)
+        #if PHANTOM_RUST
+        let output = try XCTUnwrap(PhantomFilters.render([Shield.base] + texts))
+        let split = try XCTUnwrap(output.split)
+        #else
         let split = try XCTUnwrap(Filters.lists(rules))
+        #endif
         let badfilteredHosts = Set(texts.flatMap { text in
             text.split(separator: "\n").compactMap { line -> String? in
                 guard line.hasPrefix("||"), line.hasSuffix("^$badfilter") else { return nil }

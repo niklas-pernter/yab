@@ -3,8 +3,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// Swift lends inputs synchronously. The window core, encoded bytes
-// and decoded session owner each have an explicit release call.
+// Swift lends inputs synchronously. The window core, encoded bytes,
+// compiled filters and decoded session each have an explicit release call.
 // Slots refer to positions before sorting. No tab or page pointers cross.
 typedef struct { uint8_t bytes[16]; } PhantomID;
 typedef struct { PhantomID first, second; } PhantomPair;
@@ -153,6 +153,25 @@ PhantomRing phantom_ring(size_t head, size_t count, size_t capacity, bool append
 // Optional booleans use 0 absent, 1 false, 2 true. A span addresses
 // UTF-8 bytes, folder steps or list elements as noted at the field.
 typedef struct { size_t start, length; bool present; } PhantomText;
+
+// Sources end at exclusive offsets in one UTF-8 buffer. The skip predicate
+// borrows one candidate line only for the duration of the call.
+typedef struct { size_t end; bool trusted; } PhantomFilterSource;
+typedef bool (*PhantomIsSkip)(const uint8_t *, size_t);
+typedef struct {
+    const uint8_t *data; size_t size;
+    const PhantomText *lists; size_t count;
+    PhantomText sites, skips;
+    size_t rules, exceptions, skipped, left, hiding;
+    bool valid;
+} PhantomFilterResult;
+typedef struct PhantomCompiled PhantomCompiled;
+// NULL requests compatibility conversion. valid=false rejects a list plan.
+// All result spans borrow the returned owner until phantom_filters_free.
+PhantomCompiled *phantom_compile_filters(const uint8_t *, size_t, const PhantomFilterSource *, size_t,
+                                         size_t per_list, size_t cap, PhantomIsSkip, PhantomFilterResult *);
+void phantom_filters_free(PhantomCompiled *);
+
 typedef struct {
     PhantomText url, title, pin, name, id, home, home_title, engine;
     size_t detail; // one-based index, zero for a plain tab
