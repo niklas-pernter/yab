@@ -1232,6 +1232,11 @@ final class Extensions: NSObject, ObservableObject {
             // Moves: anything whose position changed among the ones that
             // stayed in this window.
             let ids = tabs.map(\.id)
+            #if PHANTOM_RUST
+            for (index, id) in PhantomRuntime.moves(before: before[key] ?? [], now: ids) {
+                if let adapter = adapters[id] { controller.didMoveTab(adapter, from: index, in: windows[key]) }
+            }
+            #else
             let idSet = Set(ids)
             let stayed = (before[key] ?? []).filter { idSet.contains($0) }
             let stayedSet = Set(stayed)
@@ -1240,6 +1245,7 @@ final class Extensions: NSObject, ObservableObject {
             for (index, id) in stayed.enumerated() where positions[id] != index {
                 if let adapter = adapters[id] { controller.didMoveTab(adapter, from: index, in: windows[key]) }
             }
+            #endif
         }
     }
 

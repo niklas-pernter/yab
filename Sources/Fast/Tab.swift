@@ -315,6 +315,9 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     /// willchange), many times over in every pass (feedback #120).
     nonisolated let objectWillChange = ObservableObjectPublisher()
     let id: UUID
+    #if PHANTOM_RUST
+    @ObservationIgnored var coreRows: [PhantomLinkToRow] = []
+    #endif
     /// Browser-specific observers are replaced when this live tab moves to
     /// another window and end with the tab when it closes.
     @ObservationIgnored var browserWatches: Set<AnyCancellable> = []
@@ -1721,6 +1724,9 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     /// session and the history like any other.
     func adopt() {
         bench = false
+        #if PHANTOM_RUST
+        updateCoreRows()
+        #endif
         assistantSpace = nil
         paceHiddenTimers()
     }
@@ -1796,6 +1802,11 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     /// with the agent's own.
     var guest: String? {
         willSet { relay.send(\.guest, newValue) }
+        didSet {
+            #if PHANTOM_RUST
+            if (oldValue == nil) != (guest == nil) { updateCoreRows() }
+            #endif
+        }
     }
     /// Sent to a space by Move to › Space while an agent was at work in
     /// it: it stays in that space rather than going along into every one
@@ -1923,6 +1934,9 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         willSet { relay.send(\.pin, newValue) }
         didSet {
             guard (oldValue == nil) != (pin == nil) else { return }
+            #if PHANTOM_RUST
+            updateCoreRows()
+            #endif
             settleHome()
             if unopened { Tab.unopenedChanged.send(self) }
         }
@@ -1958,6 +1972,9 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     var kept = false {
         willSet { relay.send(\.kept, newValue) }
         didSet {
+            #if PHANTOM_RUST
+            if oldValue != kept { updateCoreRows() }
+            #endif
             if oldValue != kept { settleHome() }
             if oldValue != kept, unopened { Tab.unopenedChanged.send(self) }
         }
@@ -1965,6 +1982,11 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     /// The folder of yours it is in, among the kept.
     var nest: Nest? {
         willSet { relay.send(\.nest, newValue) }
+        didSet {
+            #if PHANTOM_RUST
+            if (oldValue == nil) != (nest == nil) { updateCoreRows() }
+            #endif
+        }
     }
     /// Brought by a live folder: what it is and what it says (Live.swift).
     var live: LiveMark? {
@@ -2004,6 +2026,9 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     /// second with twenty tabs and one that doesn't.
     private(set) var pending: URL? {
         didSet {
+            #if PHANTOM_RUST
+            if (pending == nil) != (oldValue == nil) { updateCoreRows() }
+            #endif
             if pending != oldValue { settleAddressFlags() }
             if pending == nil { unopened = false }
         }
@@ -4488,6 +4513,9 @@ final class Tab: ObservableObject, Identifiable, Relaying {
 
     func touch(at when: Date = Date()) {
         touched = when
+        #if PHANTOM_RUST
+        updateCoreRows()
+        #endif
         touchedAwake = AwakeClock.since(when)
     }
 

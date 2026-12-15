@@ -227,11 +227,13 @@ compile() {
   local jobs
   jobs="$(yab_memory_jobs "$JOBS")"
   [ "$jobs" = "$JOBS" ] || echo "memory short: $jobs compilers instead of $JOBS" >&2
+  local builder=swift
+  if [ "$PHANTOM" = 1 ]; then builder=scripts/phantom-swift; fi
   # Farm workers already run one heavy job per host at the host's priority.
   if [ "${YAB_FARM_URGENT:-}" = 1 ] || [ "${YAB_FARM_WORKER:-}" = 1 ]; then
-    swift build -j "$jobs" "$@"
+    "$builder" build -j "$jobs" "$@"
   else
-    nice -n 10 swift build -j "$jobs" "$@"
+    nice -n 10 "$builder" build -j "$jobs" "$@"
   fi
 }
 # A cache hit (see the lock above) copies the app assembled from these exact
@@ -273,9 +275,14 @@ fi
 # Swift Build and native SwiftPM use different product layouts. Ask the
 # selected engine, so a stale legacy symlink cannot supply an older binary.
 BINARY="$(swift build -c "$BUILD_CONFIG" --scratch-path "$SCRATCH" --show-bin-path)/Fast"
-if [ "$PHANTOM" = 1 ] && ! nm -gU "$BINARY" | grep ' _phantom_switch$' >/dev/null; then
-  echo "Phantom binary is missing the Rust tab core" >&2
-  exit 1
+if [ "$PHANTOM" = 1 ]; then
+  symbols="$(nm -gU "$BINARY" | awk '/ _phantom_/ { print $NF }')"
+  for symbol in _phantom_core_recent _phantom_encode _phantom_scan _phantom_ring; do
+    if ! grep -Fx "$symbol" >/dev/null <<< "$symbols"; then
+      echo "Phantom binary is missing $symbol" >&2
+      exit 1
+    fi
+  done
 fi
 # Universal: the other architecture compiled the same way in a scratch path
 # of its own, and each executable joined from the two.

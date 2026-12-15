@@ -64,10 +64,12 @@ struct PhantomTree {
         }
     }
 
-    func gather(tasks: [Folders.Folder]) -> [Tab]? {
+    func gather(tasks: [Folders.Folder], core: PhantomBrowserCore? = nil) -> [Tab]? {
         let ids = tasks.flatMap { $0.members.map { PhantomID(bytes: $0.uuid) } }
         var order = [Int](repeating: 0, count: tabs.count)
-        guard phantom_gather(row, row.count, paths, paths.count, ids, ids.count, &order) else { return nil }
+        let changed = core?.gather(row, paths: paths, tasks: ids, order: &order)
+            ?? phantom_gather(row, row.count, paths, paths.count, ids, ids.count, &order)
+        guard changed else { return nil }
         return order.map { tabs[$0] }
     }
 

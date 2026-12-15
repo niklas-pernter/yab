@@ -107,6 +107,11 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// on screen, and the rows of the others, parked as they were left.
     var spaces: [Space] = Spaces.read() {
         willSet { relay.send(\.spaces, newValue) }
+        didSet {
+            #if PHANTOM_RUST
+            browserCore.invalidateParked()
+            #endif
+        }
     }
     /// What the field searches with: the space on screen's own engine, or
     /// Settings › Search's while it has none (Space.search).
@@ -115,6 +120,9 @@ final class Browser: NSObject, ObservableObject, Relaying {
         willSet { relay.send(\.spaceID, newValue) }
         // Its sign-in's extensions on its buttons (ExtensionSignIns).
         didSet {
+            #if PHANTOM_RUST
+            if spaceID != oldValue { browserCore.invalidateParked() }
+            #endif
             if #available(macOS 15.4, *), spaceID != oldValue {
                 DispatchQueue.main.async { ExtensionsHere.shared.refresh() }
             }
@@ -132,7 +140,12 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// Observed, unlike the plain values beside it: the capsule draws
     /// whether a tab of another space is playing from it (SpaceFoot).
     var parked: [UUID: Parked] = [:] {
-        didSet { ChromiumTabGroups.shared.changed() }
+        didSet {
+            #if PHANTOM_RUST
+            browserCore.invalidateParked()
+            #endif
+            ChromiumTabGroups.shared.changed()
+        }
     }
     /// Whether this window's rows are laid out with the pins shared, one
     /// row every space signed in where the others are shows
@@ -164,7 +177,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         willSet { relay.send(\.tabs, newValue) }
         didSet {
             #if PHANTOM_RUST
-            tabLocations = PhantomTabLocations()
+            browserCore.invalidateRow()
             #endif
             ChromiumTabGroups.shared.changed()
             refreshBackSources()
@@ -195,6 +208,9 @@ final class Browser: NSObject, ObservableObject, Relaying {
         willSet { relay.send(\.activeID, newValue) }
         didSet {
             guard oldValue != activeID else { return }
+            #if PHANTOM_RUST
+            browserCore.focus(activeID)
+            #endif
             ChromiumTabGroups.shared.changed()
             tab(id: oldValue)?.built?.updateVideoOpening()
             if fieldPutAway { fieldPutAway = false }
@@ -285,6 +301,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             guard pairs != oldValue else { return }
             #if PHANTOM_RUST
             pairLocations = PhantomPairLocations()
+            browserCore.invalidateSplits()
             #endif
             keepPairs()
             restage()
@@ -425,14 +442,14 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// `land` looks: a call stays floating while its space is put away.
     var floatedTab: Tab? { floating.flatMap { id in everyTab.first { $0.id == id } } }
     #if PHANTOM_RUST
-    @ObservationIgnored private var tabLocations = PhantomTabLocations()
+    @ObservationIgnored let browserCore = PhantomBrowserCore()
     #endif
 
     private func tabIndex(_ id: Tab.ID?) -> Int? {
         guard let id else { return nil }
         #if PHANTOM_RUST
         let row = tabs
-        return tabLocations.find(id, in: row)
+        return browserCore.find(id, in: row)
         #else
         return tabs.firstIndex { $0.id == id }
         #endif
@@ -4815,8 +4832,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
     func backTo(leaving tab: Tab, liveOnly: Bool = false) -> Tab? {
         let agents = Agents.shared
         #if PHANTOM_RUST
-        let available = tabs.filter { $0.id != tab.id && !agents.sealed($0) }
-        return PhantomTabPolicy.back(available, liveOnly: liveOnly)
+        return browserCore.back(in: tabs, leaving: tab.id, liveOnly: liveOnly, sealed: { agents.sealed($0) })
         #else
         return tabs.lazy
             .filter { $0.id != tab.id && !agents.sealed($0) && !Switcher.agents($0)

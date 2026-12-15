@@ -1151,11 +1151,18 @@ enum Wording {
         let name: String
         let named: [Substring]
         let all: [Substring]
+        #if PHANTOM_RUST
+        private let native: PhantomWording?
+        #endif
 
         init(title: String, words: String) {
             name = title.lowercased()
             named = Wording.split(name)
-            all = named + Wording.split(words.lowercased())
+            let keywords = words.lowercased()
+            all = named + Wording.split(keywords)
+            #if PHANTOM_RUST
+            native = PhantomWording(name: name, words: keywords)
+            #endif
         }
 
         /// 3 when the words begin the title, 2.5 when each begins a word of
@@ -1163,6 +1170,9 @@ enum Wording {
         func score(_ needle: String) -> Double? {
             let needle = needle.trimmingCharacters(in: .whitespaces).lowercased()
             guard needle.count >= 2 else { return nil }
+            #if PHANTOM_RUST
+            if let native, needle.utf8.allSatisfy({ $0 < 128 }) { return native.score(needle) }
+            #endif
             if name.hasPrefix(needle) { return 3 }
             let tokens = needle.split(whereSeparator: \.isWhitespace)
             if tokens.allSatisfy({ t in named.contains { $0.hasPrefix(t) } }) { return 2.5 }

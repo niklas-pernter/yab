@@ -207,6 +207,20 @@ extension Browser {
         // Whatever Put idle tabs to sleep says: that switch is the timer's.
         guard !relieving, !stoppedWatching else { return }
         let level = Pressure.level ?? assumed
+        #if PHANTOM_RUST
+        let now = AwakeClock.now
+        let plan = PhantomRuntime.pressure(level: level, elapsed: passedOverSince.map { now - $0 }, expiry: Self.reaskAfter)
+        if plan.reset {
+            passedOver = []
+            passedOverSince = nil
+        }
+        if plan.action == 0 {
+            nextLook?.cancel()
+            nextLook = nil
+            return
+        }
+        guard plan.action == 2 else { lookAgain(); return }
+        #else
         guard level > 1 else {
             passedOver = []
             passedOverSince = nil
@@ -225,6 +239,7 @@ extension Browser {
             passedOver = []
             passedOverSince = nil
         }
+        #endif
         guard let heaviest = relief(now: now) else {
             lookAgain()
             return

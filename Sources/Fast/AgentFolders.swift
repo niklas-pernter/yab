@@ -625,7 +625,7 @@ final class Folders: ObservableObject {
         // the folders and places land with it. Left for the next turn, the
         // new tab was drawn loose for a frame, then jumped in.
         #if PHANTOM_RUST
-        let ordered = tree.gather(tasks: tasks)
+        let ordered = tree.gather(tasks: tasks, core: browser.browserCore)
         #else
         let ordered = Folders.swiftGather(browser.tabs, tasks: tasks)
         #endif

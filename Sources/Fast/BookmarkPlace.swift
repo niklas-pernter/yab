@@ -69,11 +69,21 @@ extension Browser {
         let words = typed.lowercased().split(separator: " ").map(String.init)
         let here = query.stock.folder
         let kids = here.flatMap { bookmarks.node($0)?.children } ?? bookmarks.roots
+        #if PHANTOM_RUST
+        let indexed = bookmarks.searchIndex.matches(bookmarks.roots, revision: bookmarks.revision, words: words)
+        #endif
+        func matches(_ node: Bookmark) -> Bool {
+            if words.isEmpty { return true }
+            #if PHANTOM_RUST
+            if let found = indexed?(node.id) { return found }
+            #endif
+            let hay = (node.title + " " + (node.url ?? "")).lowercased()
+            return words.allSatisfy { hay.contains($0) }
+        }
         var out: [PlaceItem] = []
         if query.stock.recent {
             for (node, folder) in Bookmarks.recent(bookmarks.roots) {
-                let hay = (node.title + " " + (node.url ?? "")).lowercased()
-                guard words.allSatisfy({ hay.contains($0) }), let added = node.added else { continue }
+                guard matches(node), let added = node.added else { continue }
                 var item = bookmarkItem(node, section: Browser.day(added))
                 if let folder { item.source += " · in " + folder.title }
                 out.append(item)
@@ -89,8 +99,7 @@ extension Browser {
             var found: [String: [PlaceItem]] = [:]
             func walk(_ nodes: [Bookmark], _ path: String) {
                 for node in nodes {
-                    let hay = (node.title + " " + (node.url ?? "")).lowercased()
-                    if words.allSatisfy({ hay.contains($0) }) {
+                    if matches(node) {
                         if found[path] == nil { order.append(path) }
                         found[path, default: []].append(bookmarkItem(node, section: path))
                     }

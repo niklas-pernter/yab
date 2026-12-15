@@ -361,3 +361,18 @@ mod tests {
         assert!(!splits.iter().any(|p| p.transfer));
     }
 }
+
+/// Title and status changes must see foreground transitions immediately.
+/// A timer tick just after one of those events can reuse that sample.
+#[no_mangle]
+pub extern "C" fn phantom_poll(last: f64, now: f64, periodic: bool) -> bool {
+    !periodic || !(0.0..0.25).contains(&(now - last))
+}
+
+#[test]
+fn events_preempt_polling() {
+    assert!(phantom_poll(1.0, 1.0, false));
+    assert!(!phantom_poll(1.0, 1.1, true));
+    assert!(phantom_poll(1.0, 2.0, true));
+    assert!(phantom_poll(2.0, 1.0, true));
+}

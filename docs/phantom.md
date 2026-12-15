@@ -1,6 +1,7 @@
 # Yab Phantom
 
-See [the latest browser measurements](phantom-scheduling.md) for the
+See [the per-window Rust core](phantom-core.md) for the latest changes,
+[the browser measurements](phantom-scheduling.md) for the
 120-tab workload and [the earlier WebKit assessment](phantom-webkit.md)
 for historical Speedometer 3.1 scores.
 

@@ -3,7 +3,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// All buffers belong to Swift for the duration of a synchronous call.
+// Swift lends inputs synchronously. Only the opaque core and encoded
+// session output are allocated by Rust and have explicit release calls.
 // Slots refer to positions before sorting. No tab or page pointers cross.
 typedef struct { uint8_t bytes[16]; } PhantomID;
 typedef struct { PhantomID first, second; } PhantomPair;
@@ -110,3 +111,62 @@ size_t phantom_spaces(const PhantomSpace *spaces, size_t count, PhantomNavigatio
 typedef struct { PhantomID id; bool terminal, shy, traveling, active, moving; } PhantomTransfer;
 typedef struct { PhantomPair pair; bool keep, transfer; } PhantomTransferPair;
 bool phantom_transfer(PhantomTransfer *row, size_t count, PhantomTransferPair *splits, size_t npairs, bool parked);
+
+// A main-actor window owns the opaque core and releases it exactly once.
+// Inputs are copied synchronously. No UI or WebKit references enter Rust.
+typedef struct PhantomCore PhantomCore;
+typedef struct {
+    PhantomID id;
+    double touched;
+    size_t space, slot;
+    bool agent, retained, asleep, guest;
+} PhantomRecord;
+typedef struct { PhantomID id; size_t space, slot; bool parked; } PhantomHit;
+PhantomCore *phantom_core_new(void);
+void phantom_core_free(PhantomCore *);
+void phantom_core_replace(PhantomCore *, bool parked, const PhantomRecord *, size_t count);
+void phantom_core_splits(PhantomCore *, bool parked, const PhantomPair *, size_t count);
+bool phantom_core_patch(PhantomCore *, bool parked, size_t offset, PhantomRecord record);
+void phantom_core_focus(PhantomCore *, const PhantomID *);
+size_t phantom_core_find(const PhantomCore *, PhantomID id);
+size_t phantom_core_recent(const PhantomCore *, bool all, PhantomHit *, size_t capacity);
+size_t phantom_core_back(const PhantomCore *, PhantomID leaving, bool live, size_t *, size_t capacity);
+
+typedef struct { double used; size_t bytes, slot; bool busy, hold; } PhantomSurface;
+void phantom_residency(PhantomSurface *, size_t count, size_t minimum, size_t budget);
+typedef struct { uint8_t action; bool reset; } PhantomPressurePlan;
+PhantomPressurePlan phantom_pressure(int32_t level, double elapsed, double expiry);
+typedef struct { PhantomID id; size_t slot; } PhantomJob;
+size_t phantom_schedule(PhantomJob *, size_t count, const PhantomID *, size_t nrunning);
+size_t phantom_moves(const PhantomID *, size_t old_count, const PhantomID *, size_t new_count, PhantomJob *);
+typedef struct { double fraction; bool known, started; } PhantomTransferStep;
+double phantom_gauge(const PhantomTransferStep *, size_t count);
+typedef struct { size_t key; uint8_t kind; } PhantomAction;
+size_t phantom_partition(const PhantomAction *, size_t count, size_t room, size_t tail, size_t cap, size_t *ends);
+
+size_t phantom_scan(const uint8_t *, size_t count, uint8_t mode, uint8_t value);
+typedef struct { size_t slot, head, count; } PhantomRing;
+PhantomRing phantom_ring(size_t head, size_t count, size_t capacity, bool append, size_t trim);
+
+// Optional booleans use 0 absent, 1 false, 2 true.
+typedef struct { size_t start, length; bool present; } PhantomText;
+typedef struct {
+    PhantomText url, title, pin, name, id, home, home_title, engine, raw;
+    double seen, depth;
+    intptr_t visits;
+    bool has_seen, has_depth, has_visits;
+    uint8_t kept, shared;
+} PhantomEntry;
+typedef struct { intptr_t first, second; double share; } PhantomSavedPair;
+typedef struct { uint8_t *data; size_t len; } PhantomBytes;
+PhantomBytes phantom_encode(const uint8_t *, size_t size, const PhantomEntry *, size_t count,
+                            intptr_t active, uint8_t nothing, const PhantomSavedPair *, size_t npairs, bool has_pairs);
+void phantom_bytes_free(PhantomBytes);
+
+double phantom_word_score(const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t);
+size_t phantom_bookmarks(const uint8_t *, size_t, const size_t *, size_t, const uint8_t *, size_t, size_t *);
+bool phantom_poll(double last, double now, bool periodic);
+
+bool phantom_core_gather(PhantomCore *, const PhantomTreeTab *, size_t, const size_t *, size_t,
+                         const PhantomID *, size_t, size_t *);
+size_t phantom_core_near(const PhantomCore *, const PhantomID *, size_t visible, size_t count, size_t *, size_t capacity);

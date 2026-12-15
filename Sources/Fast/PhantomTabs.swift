@@ -2,30 +2,6 @@
 import Foundation
 import PhantomTabs
 
-/// A window discards this value whenever its tab row changes. The index
-/// contains only IDs and offsets, so it cannot retain closed tabs.
-@MainActor
-struct PhantomTabLocations {
-    private var slots: [PhantomLocation] = []
-    private var reads = 0
-
-    mutating func find(_ id: UUID, in row: [Tab]) -> Int? {
-        if slots.isEmpty {
-            // Opening a batch changes the row after almost every read.
-            // Avoid sorting a large index that won't be reused.
-            if row.count < 32 || reads < 3 {
-                reads += 1
-                return row.firstIndex { $0.id == id }
-            }
-            slots = row.indices.map { PhantomLocation(id: PhantomID(bytes: row[$0].id.uuid), slot: $0) }
-            phantom_index(&slots, row.count)
-        }
-        var key = PhantomID(bytes: id.uuid)
-        let index = phantom_lookup(slots, slots.count, &key)
-        return row.indices.contains(index) && row[index].id == id ? index : nil
-    }
-}
-
 /// The Rust functions borrow contiguous value records for one call. Tabs,
 /// WebKit objects and surfaces stay on this side, owned by their window.
 @MainActor
@@ -149,7 +125,7 @@ final class PhantomSleepQueue {
     }
 
     func schedule(_ tabs: [Tab], in browser: Browser) {
-        waiting = tabs.filter { running[$0.id] == nil }.map { Ticket($0) }[...]
+        waiting = PhantomRuntime.schedule(tabs, running: running.keys).map { Ticket($0) }[...]
         drain(browser)
     }
 

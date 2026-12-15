@@ -49,7 +49,10 @@ struct DiaBookmarkSpaceTests {
             #expect(browser.takeProfileBookmarks(nodes, profile: folder.lastPathComponent, name: "Same name", from: source) == 2)
             #expect(browser.takeProfileBookmarks(nodes, profile: folder.lastPathComponent, name: "Changed name", from: source) == 0)
         }
-        #expect(browser.spaces.count == 2)
+        // Saving the import publishes Spaces.changed. Spaces.read also
+        // restores the built-in Terminal space when it is enabled.
+        let expectedSpaces = [first, work] + (TerminalSpace.on ? [Space.terminalID] : [])
+        #expect(browser.spaces.map(\.id) == expectedSpaces)
         for (id, own, other) in [(first, "home", "work"), (work, "work", "home")] {
             let urls = Bookmarks.urls(browser.bookmarks.barRoots(in: id)).map(\.absoluteString)
             #expect(urls.contains(common))

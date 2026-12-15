@@ -5,7 +5,7 @@ use std::collections::HashMap;
 type Id = [u8; 16];
 
 #[repr(C)]
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone, Copy, PartialEq)]
 pub struct TreeTab {
     id: Id,
     start: usize,
@@ -169,6 +169,57 @@ fn gather(row: &[TreeTab], paths: &[usize], tasks: &[Id], order: &mut [usize]) -
     // Interleaved pins in a transient drag are left alone when the relative
     // order of pins and loose tabs is unchanged.
     Some(!order[..pin_count].is_sorted() || !order[pin_count..].is_sorted())
+}
+
+// One bounded plan per window. Compare values rather than a hash so
+// equal folder IDs with changed ancestry cannot reuse stale positions.
+#[derive(Default)]
+pub(super) struct FolderPlan {
+    row: Vec<TreeTab>,
+    paths: Vec<usize>,
+    tasks: Vec<Id>,
+    order: Vec<usize>,
+    changed: bool,
+}
+
+impl FolderPlan {
+    fn apply(&mut self, row: &[TreeTab], paths: &[usize], tasks: &[Id], out: &mut [usize]) -> bool {
+        if self.row != row || self.paths != paths || self.tasks != tasks {
+            self.row = row.to_vec();
+            self.paths = paths.to_vec();
+            self.tasks = tasks.to_vec();
+            self.order.resize(row.len(), 0);
+            self.changed = gather(row, paths, tasks, &mut self.order).unwrap_or(false);
+        }
+        if self.changed {
+            out.copy_from_slice(&self.order);
+        }
+        self.changed
+    }
+}
+
+/// # Safety
+/// Exclusive live window, count tabs, npaths path components, ntasks
+/// IDs and an independent writable output of count slots.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_core_gather(
+    core: *mut super::browser::Browser,
+    tabs: *const TreeTab,
+    count: usize,
+    paths: *const usize,
+    npaths: usize,
+    tasks: *const Id,
+    ntasks: usize,
+    order: *mut usize,
+) -> bool {
+    unsafe {
+        (*core).folders.apply(
+            read(tabs, count),
+            read(paths, npaths),
+            read(tasks, ntasks),
+            write(order, count),
+        )
+    }
 }
 
 /// # Safety
@@ -374,6 +425,25 @@ mod tests {
         assert_eq!(order, [5, 0, 2, 3, 6, 4, 1]);
         row[3].id = row[1].id;
         assert_eq!(gather(&row, &[], &tasks, &mut order), None);
+    }
+
+    #[test]
+    fn memoized_order_distinguishes_paths_and_tasks() {
+        let mut plan = FolderPlan::default();
+        let mut row = [tab(0, 0, 1), tab(1, 1, 1), tab(2, 2, 1)];
+        let mut out = [0; 3];
+        for _ in 0..2 {
+            out.fill(0);
+            assert!(plan.apply(&row, &[0, 1, 0], &[], &mut out));
+            assert_eq!(out, [0, 2, 1]);
+        }
+        assert!(!plan.apply(&row, &[0, 1, 2], &[], &mut out));
+        row[0].kept = false;
+        row[2].kept = false;
+        assert!(plan.apply(&row, &[0, 1, 2], &[[0; 16], [2; 16]], &mut out));
+        assert_eq!(out, [1, 0, 2]);
+        assert!(plan.apply(&row, &[0, 1, 2], &[[2; 16], [0; 16]], &mut out));
+        assert_eq!(out, [1, 2, 0]);
     }
 
     #[test]

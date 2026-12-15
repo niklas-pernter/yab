@@ -15,7 +15,7 @@ if [ "${1:-}" = test ]; then
     shift
     YAB_PHANTOM_TABS="$(scripts/phantom-rust)"
     export YAB_PHANTOM_TABS
-    exec swift test "$@"
+    exec scripts/phantom-swift test "$@"
 fi
 export MACOSX_DEPLOYMENT_TARGET=15.4
 if [ "${1:-}" = universal ]; then

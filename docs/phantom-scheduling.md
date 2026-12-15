@@ -1,7 +1,7 @@
 # Phantom browser policies
 
 Phantom keeps system WebKit, the existing macOS interface and the existing
-session format. Rust operates on borrowed arrays during a call. Swift holds
+session format. Rust borrows arrays and now keeps a [per-window index](phantom-core.md) of tab values. Swift holds
 the window, profile, tab, file, WebKit and image objects. No new service,
 worker process or third-party Rust package is required.
 
@@ -11,7 +11,7 @@ worker process or third-party Rust package is required.
 | Preview cache | The active split, two recent tabs, immediate live neighbors and adjacent spaces get priority. The three freshest previews stay whole. Older frames can shrink to half width and height. | Existing checks for owner, address, size, zoom, appearance and scroll still apply. An image currently on stage cannot be evicted by the budget. |
 | Background resources | At most four idle probes or snapshots run per window, two in Energy Saver and one under warning pressure. Critical pressure stops new idle probes and leaves relief to the single-tab path. | Idle sleep remains opt-in. The queue checks ownership and visit and navigation changes. Existing checks protect drafts, downloads, calls and playing media. |
 | Spaces and folders | Rust resolves linked descendants, orders switcher entries across spaces and computes which task-folder members are shown or held back. | Nested user folders, sealed state, membership and drag behavior remain in the app. |
-| Session save and restore | The active tab and split partners are mapped against the filtered row. A missing partner drops the split. Rust rejects repeated members, self-pairs and nonfinite widths and clamps divider positions. | Swift chooses what may be saved, compares row identities without formatting UUIDs, and handles serialization, file writes and lazy restoration. |
+| Session save and restore | The active tab and split partners are mapped against the filtered row. A missing partner drops the split. Rust rejects repeated members, self-pairs and nonfinite widths and clamps divider positions. | Swift chooses what may be saved, compares row identities without formatting UUIDs, and handles complex records, file writes, decoding and lazy restoration. Rust writes the session envelope and plain records. |
 | Content filtering | Rust scans UTF-8 list text in batches of 512 lines, trims whitespace, skips comments and locates redirect and cancellation rules. | The existing parser resolves rule order and exceptions. Only trusted sources can add URL skips. WebKit enforces the resulting rules. |
 | Grouping and duplicates | The first eligible member of each full address group becomes its representative. URL fragments are ignored. Queries stay distinct. | Private tabs are excluded. A duplicate marker alone never closes a tab. |
 | Downloads | Rust gates progress delivery separately for the downloads list and Finder, skips identical reports and passes new totals, restarts and completion promptly. | WebKit transfers bytes. Swift owns destinations, cancellation, locks, permission checks and finalization. |

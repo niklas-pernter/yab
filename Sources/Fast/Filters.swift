@@ -326,6 +326,13 @@ enum Filters {
             // clears WebKit's combining maps. Reserve all of them each time.
             guard tail.count <= UniversalActions.limit else { return false }
             var start = body.startIndex
+            #if PHANTOM_RUST
+            guard let boundaries = PhantomRuntime.partition(body, room: room, tail: tail.count, cap: UniversalActions.limit) else { return false }
+            for end in boundaries {
+                parts.append(Part(body: body[start..<end], tail: tail))
+                start = end
+            }
+            #else
             repeat {
                 var actions = UniversalActions()
                 var end = start
@@ -339,6 +346,7 @@ enum Filters {
                 if start < end || !tail.isEmpty { parts.append(Part(body: body[start..<end], tail: tail)) }
                 start = end
             } while start < body.endIndex
+            #endif
             return true
         }
         if needed > 0, !share(blocks, room: room, tail: tail) { return nil }
@@ -359,7 +367,7 @@ enum Filters {
         private var blocks = Set<Rule>()
         private var hides = Set<Rule>()
 
-        private func key(_ rule: Rule) -> Rule {
+        func key(_ rule: Rule) -> Rule {
             var key = rule
             switch rule.action {
             case .block: key.filter = ""

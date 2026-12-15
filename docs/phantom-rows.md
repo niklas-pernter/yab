@@ -18,9 +18,11 @@ A tab keeps its shell and its native view when it changes position.
 | Workspace navigation | Rust orders regular spaces, Mail, Terminal and workspace pages. A swipe across the header can skip the other workspaces. Private windows retain their single-page rule. |
 | Moving terminals | Rust selects local terminal tabs and keeps a pair together when both halves move to the same parked workspace. Private tabs, visiting tabs and web pages stay in place. Swift moves the existing sessions between windows. |
 
-No terminal text, titles, command arguments or credentials cross the Rust
-boundary. SwiftTerm owns the PTY and terminal emulation. The OS supplies the
-foreground process group. This change adds no daemon or polling thread.
+The [Phantom terminal overlay](phantom-core.md) lends raw terminal output
+to Rust while it looks for parser boundaries. Rust retains no terminal bytes.
+SwiftTerm owns the PTY, parser state, cell data and drawing. The status
+policy receives numeric process groups and state codes. The OS supplies the
+foreground process group. There is no new daemon or polling thread.
 
 ## Reproducing the checks
 

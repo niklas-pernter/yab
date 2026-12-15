@@ -1,0 +1,20 @@
+#!/bin/bash
+# Apply the two SwiftTerm overrides to Phantom only. Never edit a checkout.
+set -euo pipefail
+action="$1"
+shift
+scratch=.build
+args=("$@")
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --scratch-path) scratch="$2"; shift ;;
+        --scratch-path=*) scratch="${1#*=}" ;;
+    esac
+    shift
+done
+if [ ! -f "$scratch/checkouts/SwiftTerm/Sources/SwiftTerm/CircularList.swift" ]; then
+    swift package --scratch-path "$scratch" resolve --force-resolved-versions >&2
+fi
+overlay="$(python3 -B scripts/phantom-terminal.py "$scratch")"
+exec swift "$action" "${args[@]}" -Xswiftc -vfsoverlay -Xswiftc "$overlay" \
+    -Xswiftc "-I$PWD/Rust/PhantomTabs/include"

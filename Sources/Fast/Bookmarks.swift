@@ -72,6 +72,9 @@ final class Bookmarks: ObservableObject {
     /// Bumped with every change, for a list made from the tree to know
     /// it is stale without comparing the tree.
     private(set) var revision = 0
+    #if PHANTOM_RUST
+    let searchIndex = PhantomBookmarkIndex()
+    #endif
     private var spotlightRevision: UInt64 = 0
 
     init() {

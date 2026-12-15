@@ -215,6 +215,15 @@ extension Browser {
     /// The tabs ⌃Tab walks, and the space of each from another space. The
     /// share box offers these too.
     func recentTabs(limit: Int? = Switcher.most) -> (tabs: [Tab], homes: [Tab.ID: Space]) {
+        #if PHANTOM_RUST
+        if let result = browserCore.recent(self, all: spacesShown && SwitchReach.current == .everySpace, limit: limit) {
+            return result
+        }
+        #endif
+        return snapshotRecentTabs(limit: limit)
+    }
+
+    func snapshotRecentTabs(limit: Int?) -> (tabs: [Tab], homes: [Tab.ID: Space]) {
         // Today's tabs, and pins and kept tabs whose page is up. Asleep
         // they filled the grid with blank tiles ahead of pages you had
         // just been reading; awake they are pages you were just on, and

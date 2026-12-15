@@ -6,7 +6,7 @@ Only the Phantom build and its test command enable `PHANTOM_RUST`. The
 ordinary Yab targets continue to use Swift. Both browsers keep their
 existing page engines.
 
-[The current scheduler and workspace policies](phantom-scheduling.md)
+[The window core](phantom-core.md) and [scheduler](phantom-scheduling.md)
 extend the original core. The comparisons below document the earlier
 prototype, including the preview misses that prompted this work.
 

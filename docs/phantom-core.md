@@ -1,0 +1,127 @@
+# Phantom's Rust browser core
+
+Phantom uses the system WebKit engine. Each browser window now owns one
+[Rust core](../Rust/PhantomTabs/src/browser.rs) for its lifetime. A regular
+Yab build uses the original Swift paths and unmodified SwiftTerm.
+
+## How a switch works
+
+1. The [window bridge](../Sources/Fast/PhantomCore.swift) registers visible
+   and parked tabs separately on first use. Rust stores IDs, slots, space
+   positions, flags, split membership and recency. It holds no Swift object.
+2. Touching a tab updates its entry in an ordered set. Sleeping, keeping,
+   pinning, adopting and moving into a folder update eligibility. The
+   active tab takes precedence even after a newer background tab opens.
+3. The switcher asks for a prefix or the whole walk. Rust skips hidden
+   agents and sleeping pins, collapses eligible split partners and resolves
+   shared IDs in space order. Swift checks each returned position and ID
+   before using the live tab. A mismatch invokes the snapshot path.
+4. A structural edit invalidates the affected row. Each tab has weak
+   registrations for its current rows. An old object cannot update a new
+   tab that reused the same saved ID. Another window can still observe the
+   original until the transfer finishes.
+5. Closing a tab queries recent candidates. Swift checks the live agent
+   seal before returning one and falls back to the full selection if the
+   first eight are sealed. Closing the window releases its core.
+
+The index lasts for the window's lifetime. Recovery after relaunch uses
+the existing session files. The core keeps no second on-disk database.
+
+## Ownership
+
+| Area | What runs in Rust | What remains with Swift and macOS |
+| --- | --- | --- |
+| Persistent tab state | Current and parked rows, first occurrence lookup, focus and recency | Tab objects, window lifetime and edits |
+| Switching and activation | Recent order, split selection, fallback after close and live neighbors | Input, permissions, focus, waking and page attachment |
+| Terminal emulation and scrollback | Long byte runs up to control, non-ASCII and OSC boundaries, ring slot selection, rollover and trim | PTY, escape state machine, text decoding, cells, images and rendering |
+| Terminal monitoring | Foreground changes, prompt checks, status priority and suppression of a timer sample within 250 ms of an event | One shared timer, process queries and shell lifetime |
+| Background tasks | Idle ranking, deduplication of pending and running probes and concurrency limits | Timer delivery, live page safety checks and cancellation |
+| Previews | Full versus reduced size, eviction, proximity and surface residency budgets | IOSurface, capture, scaling and display |
+| Sessions | JSON envelope, simple tab records, split validation and restored positions | Complex nested records, decoding, atomic writes, migration and lazy WebKit restoration |
+| Content blocking | Batched list scanning and WebKit partition boundaries with action limits and exception resets | Rule interpretation, trust checks, canonical keys, JSON emission and WebKit compilation |
+| Workspaces and folders | Parked membership, terminal transfers, nested order, disclosure and one cached ordering plan per window | Folder objects, building paths and applying moves |
+| Memory pressure | Severity, retry expiry and candidate ranking | Pressure source, protection for live activity and execution |
+| Extensions | First positions and relative movement among surviving tabs | Profile access, private mode, event delivery and WebKit workers |
+| Downloads | Progress notification decisions and aggregate gauge | Network, files, permissions and cancellation |
+| Bookmark and command search | ASCII word-prefix scores and batched substring matching | Revision-based text index, Unicode matching, aliases, ranking and presentation |
+
+## Build and data boundaries
+
+Use the [Phantom build](phantom.md). The Rust crate has no external
+dependencies. The C interface borrows inputs for one synchronous call.
+Only the window handle and the encoded session output need explicit release.
+Swift copies the output into Data and releases the Rust allocation before
+writing. A rejected encoding goes through JSONEncoder. Keep the session
+parity test in sync when changing Session.Entry.
+
+The Phantom builder verifies the SHA-256 hashes of two pinned SwiftTerm
+1.99.6 files and generates a Swift compiler file overlay in the scratch
+directory. The dependency checkout stays unchanged. Review both substitutions
+and rerun the replay check before updating the pin. Raw terminal bytes may
+contain sensitive data. The parser lends them only until the next boundary
+is found. Rust neither stores nor logs those bytes.
+
+## Reproduce
+
+Run from this checkout on a Mac with Xcode. The buffer comparison needs
+both the regular Swift test products and the optimized Phantom products.
+The live checks use disposable profiles. Keep the test window visible.
+
+```sh
+swift test --filter PhantomTests
+YAB_TAB_BENCH=1 scripts/phantom-rust test --scratch-path .build/dev-optimized -Xswiftc -O --no-parallel --filter 'PhantomCoreTests|PhantomRowTests|PhantomTabPolicyTests|PhantomTests'
+./build.sh phantom
+bash evals/phantom/terminal-buffer.sh
+python3 -B evals/phantom/verify.py "build/Yab Phantom.app"
+python3 -B evals/phantom/terminals.py "build/Yab Phantom.app"
+python3 -B evals/phantom/tabs.py "build/Yab Phantom.app" --restored 510
+python3 -B evals/phantom/lifecycle.py "build/Yab Phantom.app"
+```
+
+The comparison inside PhantomCoreTests measures repeated queries against
+an already indexed row. It alternates the reference and current code, drops
+one warmup and reports the median of nine samples. Session timing excludes
+disk I/O. The separate tabs.py test includes the automation round trip,
+switcher work and serialization of the returned tiles. It checks both
+directions, cancel, landing, close and which pages remained asleep.
+
+## Local measurements
+
+The 512-tab in-process benchmark used three optimized runs after the builds
+finished. The table gives the median of those runs in microseconds per call.
+The reference switcher rebuilt its Rust input from Swift objects each time.
+The new switcher used the warm window index. The session row contained
+512 plain records and used the same tab IDs, URLs, titles and timestamps
+on both paths.
+
+| Operation | Reference (µs) | Window core (µs) |
+| --- | ---: | ---: |
+| First 12 eligible tabs | 78.37 | 0.94 |
+| Full switcher list | 89.51 | 11.63 |
+| Session encoding | 691.30 | 101.67 |
+
+The buffer replay fed 2,048 generated lines in uneven chunks. Both builds
+produced identical bytes after scrollback rollover, alternate screen entry
+and exit, trimming, reflow and clearing. A separate live test kept all 16
+original shell jobs running through a 96-tab close and a workspace transfer.
+The split stayed intact. After closing two terminals, precisely the other
+14 jobs continued to update.
+
+These tests measure the selected operations. They do not establish
+whole-browser speedups, energy consumption or battery life.
+
+### Signed app comparison
+
+The four runs used the previous build at 98068e7, the candidate twice,
+then the previous build once more. Each fresh profile had 510 sleeping
+pages and two live WebKit pages. All four passed the navigation checks.
+Across 40 measured requests per build, the median switcher request went
+from 16.16 to 16.00 ms. The 95th percentile went from 18.13 to 19.14 ms.
+The median difference was smaller than the spread between baseline runs.
+This measures an automation request and its 512-tile reply, not the time
+until the selected page is painted.
+
+The official Speedometer 3.1 page reported 59.9 ± 5.7 at 1264 × 786.
+One of five focus samples failed, so the harness rejected the run. A
+retry timed out loading the page. There is no validated score for this
+change.

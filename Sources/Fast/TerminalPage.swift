@@ -1,5 +1,8 @@
 import AppKit
 import SwiftTerm
+#if PHANTOM_RUST
+import PhantomTabs
+#endif
 import SwiftUI
 
 // yab://terminal: a tab that is a shell. As with mail (MailPage), the page is
@@ -95,7 +98,7 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
 
     /// Keep the one-second fallback for shells without status events. All
     /// sessions share the same main run-loop turn, including hidden ones.
-    private static let monitor = TerminalMonitor<TerminalSession> { $0.look() }
+    private static let monitor = TerminalMonitor<TerminalSession> { $0.look(periodic: true) }
 
     deinit {
         let view = view
@@ -149,8 +152,17 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
 
     // MARK: - what is in front
 
-    private func look() {
+    #if PHANTOM_RUST
+    @ObservationIgnored private var lastSample = -Double.infinity
+    #endif
+
+    private func look(periodic: Bool = false) {
         guard let process = view.process, process.running else { return }
+        #if PHANTOM_RUST
+        let sample = ProcessInfo.processInfo.systemUptime
+        guard phantom_poll(lastSample, sample, periodic) else { return }
+        lastSample = sample
+        #endif
         let shell = process.shellPid
         let group = tcgetpgrp(process.childfd)
         #if PHANTOM_RUST

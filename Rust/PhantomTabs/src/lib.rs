@@ -1,8 +1,13 @@
-//! Stateless tab policy. The host owns all UI objects and all input buffers.
+//! Persistent browser state and policy. The host owns UI objects and input buffers.
+mod browser;
 mod folders;
 mod rows;
+mod runtime;
 mod scheduler;
+mod search;
 mod services;
+mod storage;
+mod stream;
 mod terminals;
 mod workspace;
 use std::cmp::Ordering;

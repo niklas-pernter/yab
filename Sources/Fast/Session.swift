@@ -200,6 +200,14 @@ enum Session {
     /// on disk, the space as the object: what sync listens for.
     static let written = Notification.Name("yab.session.written")
 
+    static func encoded(_ shape: Shape) throws -> Data {
+        #if PHANTOM_RUST
+        try PhantomStorage.encode(shape)
+        #else
+        try JSONEncoder().encode(shape)
+        #endif
+    }
+
     /// A recovery can clear its old row only after the destination is on
     /// disk. Both writes use the same queue; an interrupted clear leaves
     /// both copies for the recovery's identity merge on the next launch.
@@ -210,14 +218,14 @@ enum Session {
         asked(file, shape)
         let put = { MainBudget.chunk("session.write") {
             defer { landed(file) }
-            guard let data = try? JSONEncoder().encode(shape) else { return }
+            guard let data = try? encoded(shape) else { return }
             guard (try? FileManager.default.createDirectory(
                 at: file.deletingLastPathComponent(), withIntermediateDirectories: true
             )) != nil, (try? data.write(to: file, options: .atomic)) != nil else { return }
             // Do not publish an empty pending source. Until the copy has
             // landed it is still readable, and a newer queued source write
             // must keep its own pending value rather than be masked here.
-            if let old, let bytes = try? JSONEncoder().encode(empty),
+            if let old, let bytes = try? encoded(empty),
                (try? bytes.write(to: old, options: .atomic)) != nil, let source {
                 DispatchQueue.main.async { NotificationCenter.default.post(name: written, object: source) }
             }

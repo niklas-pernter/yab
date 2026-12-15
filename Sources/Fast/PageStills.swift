@@ -486,6 +486,18 @@ final class PageStills {
     /// The most recent made whole within half the budget, every other still
     /// not on a stage volatile; one the kernel took back meanwhile goes.
     private func firm() {
+        #if PHANTOM_RUST
+        let frames = Array(stills.values)
+        let entries = frames.map { (used: $0.used, bytes: $0.bytes, busy: $0.showing != 0 || $0.halving) }
+        for plan in PhantomRuntime.residency(entries, minimum: PageStills.kept, budget: PageStills.budget / 2) where !plan.busy {
+            let frame = frames[plan.slot]
+            if plan.hold {
+                if !keep(frame.surface) { stills[frame.owner] = nil }
+            } else {
+                loosen(frame.surface)
+            }
+        }
+        #else
         var held = 0
         for (index, still) in stills.values.sorted(by: { $0.used > $1.used }).enumerated()
             where still.showing == 0 && !still.halving {
@@ -496,6 +508,7 @@ final class PageStills {
                 loosen(still.surface)
             }
         }
+        #endif
     }
 
     struct Entry: Equatable {
@@ -713,9 +726,7 @@ extension Browser {
     /// fingers or ⌃N reach next (PageStills.keepNear).
     var stillsNear: Set<Tab.ID> {
         #if PHANTOM_RUST
-        let row = tabs
-        let activity = PhantomTabPolicy.lifecycle(row, active: activeID, pair: stagePair, recent: recent)
-        var near = Set(row.indices.compactMap { activity[$0].nearby ? row[$0].id : nil })
+        var near = browserCore.near(tabs, active: activeID, pair: stagePair, recent: recent)
         #else
         var near = Set(tabs.map(\.id))
         #endif

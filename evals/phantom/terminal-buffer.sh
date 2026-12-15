@@ -1,0 +1,27 @@
+#!/bin/bash
+# Run after regular Swift tests and an optimized Phantom build.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+out=build/phantom-scheduling/terminal-buffer
+mkdir -p "$out"
+for mode in regular phantom; do
+    modules=.build/out/Products/Debug
+    flags=()
+    if [ "$mode" = phantom ]; then
+        modules=.build/dev-optimized/out/Products/Debug
+        flags+=(-I Rust/PhantomTabs/include "$(scripts/phantom-rust)")
+    fi
+    references="$(nm -u "$modules/SwiftTerm.o" | awk '/^_phantom_/ {print $1}')"
+    if [ "$mode" = phantom ]; then
+        grep -Fx _phantom_scan <<< "$references" >/dev/null
+        grep -Fx _phantom_ring <<< "$references" >/dev/null
+    elif [ -n "$references" ]; then
+        echo "Regular SwiftTerm unexpectedly links to Phantom" >&2
+        exit 1
+    fi
+    xcrun swiftc -O -target "$(uname -m)-apple-macosx15.4" -I "$modules" "$modules/SwiftTerm.o" \
+        ${flags[@]+"${flags[@]}"} evals/phantom/terminal-buffer.swift -o "$out/$mode"
+    "$out/$mode" > "$out/$mode.txt"
+done
+cmp "$out/regular.txt" "$out/phantom.txt"
+grep -E '^[a-z]+ [0-9]+$' "$out/phantom.txt"

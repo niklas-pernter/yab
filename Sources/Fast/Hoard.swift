@@ -378,11 +378,15 @@ final class Hoard: ObservableObject {
         guard !filling else { return }
         let live = going.map(\.id) + arriving.values.filter { !$0.failed }.map(\.id)
         let steps = live.compactMap { meter.steps[$0] }
+        #if PHANTOM_RUST
+        let whole = PhantomRuntime.gauge(steps)
+        #else
         let known = steps.compactMap(\.fraction)
         // To the half percent: a smaller step wouldn't show on the ring.
         let whole: Double? = known.isEmpty
             ? (steps.contains { $0.got > 0 } ? nil : 0)
             : (known.reduce(0, +) / Double(known.count) * 200).rounded() / 200
+        #endif
         if gauge.whole != whole { gauge.whole = whole }
     }
 

@@ -21,12 +21,12 @@ def check_walk(walk, expected, direction):
     return urls
 
 
-def run(base):
+def run(base, restored=96):
     ask = workday.ask
     time.sleep(3)
-    sleeping = [f"{base}/heavy/{i}" for i in range(96)]
+    sleeping = [f"{base}/heavy/{i}" for i in range(restored)]
     ask({"do": "flood", "urls": sleeping, "asleep": True})
-    first, second = [f"{base}/heavy/{i}" for i in (101, 102)]
+    first, second = [f"{base}/heavy/{i}" for i in (restored + 5, restored + 6)]
     for url in (first, second):
         tab = ask({"do": "usage-open", "url": url})
         if workday.load["settled"](15)["loading"]:
@@ -75,12 +75,15 @@ def run(base):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", type=Path)
+    parser.add_argument("--restored", type=int, default=96)
     args = parser.parse_args()
+    if args.restored < 1:
+        parser.error("--restored must be positive")
     workday.configure_probe()
     port = workday.load["serve"]()
     pid = workday.start_app(args.app.resolve(strict=True), "/usr/bin/false", False, None)
     try:
-        print(json.dumps(run(f"http://127.0.0.1:{port}")))
+        print(json.dumps(run(f"http://127.0.0.1:{port}", args.restored)))
     finally:
         if Path(workday.load["SOCK"]).exists() and workday.ask({"do": "census"})["pid"] == pid:
             os.kill(pid, signal.SIGTERM)
