@@ -27,6 +27,8 @@ pub struct Record {
     kept: bool,
     revisited: bool,
     has_opener: bool,
+    shared: bool,
+    shell: bool,
     opener: Id,
     awake: f64,
     page: usize,
@@ -70,6 +72,8 @@ impl Eq for Rank {}
 
 #[derive(Default)]
 struct Pool {
+    recent: BTreeSet<Rank>,
+    activity: Vec<usize>,
     records: Vec<Record>,
     first: HashMap<Id, usize>,
     pages: owners::Pages,
@@ -80,9 +84,9 @@ struct Pool {
 pub struct Browser {
     pub(super) folders: super::folders::FolderPlan,
     front: Pool,
+    shared: Vec<usize>,
     grid: Option<super::pin_grid::Grid>,
     away: Pool,
-    recent: BTreeSet<Rank>,
     focus: Option<Id>,
     boundary: usize,
     left: Vec<Id>,
@@ -116,6 +120,7 @@ impl Browser {
     fn replace(&mut self, parked: bool, records: &[Record]) {
         if !parked {
             self.grid = None;
+            self.shared.clear();
             self.boundary = records.iter().map(Record::above_line).sum();
         }
         let pool = if parked {
@@ -125,21 +130,24 @@ impl Browser {
         };
         for (offset, tab) in pool.records.iter().enumerate() {
             self.sleep.remove(tab, parked, offset);
-            self.recent.remove(&Rank {
-                touched: tab.touched,
-                parked,
-                offset,
-            });
         }
+        pool.recent.clear();
+        pool.activity.clear();
         pool.records.clear();
         pool.records.extend_from_slice(records);
         pool.first.clear();
         pool.pages.clear();
         for (offset, tab) in records.iter().enumerate() {
             pool.first.entry(tab.id).or_insert(offset);
+            if tab.shell || (!parked && tab.agent) {
+                pool.activity.push(offset);
+            }
+            if !parked && tab.shared {
+                self.shared.push(offset);
+            }
             pool.pages.add(tab.page, offset);
             self.sleep.insert(tab, parked, offset);
-            self.recent.insert(Rank {
+            pool.recent.insert(Rank {
                 touched: tab.touched,
                 parked,
                 offset,
@@ -174,22 +182,42 @@ impl Browser {
             return false;
         }
         if old.touched.total_cmp(&update.touched) != Ordering::Equal {
-            self.recent.remove(&Rank {
+            pool.recent.remove(&Rank {
                 touched: old.touched,
                 parked,
                 offset,
             });
-            self.recent.insert(Rank {
+            pool.recent.insert(Rank {
                 touched: update.touched,
                 parked,
                 offset,
             });
         }
         if !parked {
+            if old.shared != update.shared {
+                match self.shared.binary_search(&offset) {
+                    Err(at) if update.shared => self.shared.insert(at, offset),
+                    Ok(at) if !update.shared => {
+                        self.shared.remove(at);
+                    }
+                    _ => return false,
+                }
+            }
             if old.pin != update.pin {
                 self.grid = None;
             }
             self.boundary = self.boundary - old.above_line() + update.above_line();
+        }
+        let was_active = old.shell || (!parked && old.agent);
+        let active = update.shell || (!parked && update.agent);
+        if was_active != active {
+            match pool.activity.binary_search(&offset) {
+                Err(at) if active => pool.activity.insert(at, offset),
+                Ok(at) if !active => {
+                    pool.activity.remove(at);
+                }
+                _ => return false,
+            }
         }
         self.sleep.patch(old, &update, parked, offset);
         if old.page != update.page {
@@ -214,16 +242,24 @@ impl Browser {
             parked: false,
             touched: 0.0,
         });
-        let rest = self
-            .recent
-            .iter()
-            .copied()
-            .filter(|r| r.parked || Some(r.offset) != focus);
+        // A local walk never traverses parked tabs, even when the other
+        // spaces contain hundreds of more recently activated pages. For
+        // cross-space walks merge the two ordered iterators on demand.
+        let mut front = self.front.recent.iter().copied().peekable();
+        let mut away = self.away.recent.iter().copied().peekable();
+        let rest = std::iter::from_fn(|| {
+            if !all {
+                return front.next();
+            }
+            match (front.peek(), away.peek()) {
+                (_, None) => front.next(),
+                (Some(a), Some(b)) if a <= b => front.next(),
+                _ => away.next(),
+            }
+        })
+        .filter(|r| r.parked || Some(r.offset) != focus);
         for rank in first.into_iter().chain(rest) {
             let tab = if rank.parked {
-                if !all {
-                    continue;
-                }
                 let t = &self.away.records[rank.offset];
                 if t.guest
                     || t.agent
@@ -265,12 +301,9 @@ impl Browser {
 
     fn back(&self, leaving: Id, live: bool, out: &mut [usize]) -> usize {
         let mut n = 0;
-        for rank in &self.recent {
+        for rank in &self.front.recent {
             if n == out.len() {
                 break;
-            }
-            if rank.parked {
-                continue;
             }
             let tab = &self.front.records[rank.offset];
             if tab.id == leaving || tab.agent || (tab.asleep && (live || tab.retained)) {
@@ -308,10 +341,14 @@ impl Browser {
             }
         }
         self.grid = None;
+        let unchanged = self.shared.partition_point(|&slot| slot < at);
+        self.shared.truncate(unchanged);
+        let unchanged = pool.activity.partition_point(|&slot| slot < at);
+        pool.activity.truncate(unchanged);
         for r in &pool.records[at..] {
             pool.pages.remove(r.page, r.slot);
             self.sleep.remove(r, false, r.slot);
-            self.recent.remove(&Rank {
+            pool.recent.remove(&Rank {
                 touched: r.touched,
                 parked: false,
                 offset: r.slot,
@@ -325,10 +362,16 @@ impl Browser {
         pool.records.splice(at..at + removed, added.iter().copied());
         for (i, r) in pool.records.iter_mut().enumerate().skip(at) {
             r.slot = i;
+            if r.shared {
+                self.shared.push(i);
+            }
+            if r.shell || r.agent {
+                pool.activity.push(i);
+            }
             pool.pages.add(r.page, i);
             self.sleep.insert(r, false, i);
             pool.first.insert(r.id, i);
-            self.recent.insert(Rank {
+            pool.recent.insert(Rank {
                 touched: r.touched,
                 parked: false,
                 offset: i,
@@ -538,6 +581,53 @@ pub unsafe extern "C" fn phantom_core_near(
     n
 }
 
+// Status pulses should cost one visit per candidate, even when all the
+// neighboring pages sleep. Writes are grouped by space and retain tab order.
+/// # Safety
+/// Lend a live core and an exclusive, initialized buffer of capacity hits.
+/// A zero-length query returns the required length without writing.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_core_activity(
+    core: &Browser,
+    parked: bool,
+    shells: bool,
+    out: *mut Hit,
+    capacity: usize,
+) -> usize {
+    let pool = if parked { &core.away } else { &core.front };
+    let output = unsafe { write(out, capacity) };
+    let mut count = 0;
+    for &offset in &pool.activity {
+        let tab = &pool.records[offset];
+        let eligible = if shells {
+            tab.shell
+        } else {
+            !parked && tab.agent
+        };
+        if eligible {
+            if let Some(hit) = output.get_mut(count) {
+                *hit = Hit {
+                    id: tab.id,
+                    space: tab.space,
+                    slot: tab.slot,
+                    parked,
+                };
+            }
+            count += 1;
+        }
+    }
+    count
+}
+
+/// # Safety
+/// Borrow a live core and an exclusive count. The slot slice belongs to
+/// the current row and expires on the next mutation of the core.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_core_shared(core: &Browser, count: &mut usize) -> *const usize {
+    *count = core.shared.len();
+    core.shared.as_ptr()
+}
+
 #[no_mangle]
 pub extern "C" fn phantom_core_new() -> *mut Browser {
     Box::into_raw(Box::default())
@@ -661,6 +751,56 @@ mod tests {
             slot: i as usize,
             ..Record::default()
         }
+    }
+
+    #[test]
+    fn agent_and_shell_candidates_follow_live_ownership() {
+        let mut core = Browser::default();
+        let mut row: Vec<_> = (0..6).map(record).collect();
+        row[1].agent = true;
+        row[3].shell = true;
+        row[4].shell = true;
+        core.replace(false, &row);
+        core.replace(true, &row);
+        assert_eq!(core.front.activity, [1, 3, 4]);
+        assert_eq!(core.away.activity, [3, 4]);
+        let mut hits = [Hit::default(); 2];
+        let count = unsafe { phantom_core_activity(&core, false, false, hits.as_mut_ptr(), 2) };
+        assert_eq!(count, 1);
+        assert_eq!(hits[0].id, row[1].id);
+        assert!(core.splice(6, 1, 2, &[]));
+        assert_eq!(core.front.activity, [1, 2]);
+        row[3].shell = false;
+        assert!(unsafe { phantom_core_patch(&mut core, false, 3, row[3]) });
+        assert_eq!(core.front.activity, [2]);
+        assert_eq!(core.away.activity, [3, 4]);
+        let count = unsafe { phantom_core_activity(&core, true, true, hits.as_mut_ptr(), 2) };
+        assert_eq!(count, 2);
+        assert!(hits[0].parked && hits[1].parked);
+        assert_eq!(hits[1].slot, 4);
+    }
+
+    #[test]
+    fn shared_positions_track_patches_and_shifted_live_tabs() {
+        let mut core = Browser::default();
+        let mut row: Vec<_> = (0..6).map(record).collect();
+        row[2].shared = true;
+        row[5].shared = true;
+        core.replace(false, &row);
+        assert_eq!(core.shared, [2, 5]);
+        core.replace(true, &row);
+        row[1].shared = true;
+        assert!(core.patch(false, 1, row[1]));
+        assert_eq!(core.shared, [1, 2, 5]);
+        assert!(core.splice(6, 2, 2, &[]));
+        assert_eq!(core.shared, [1, 3]);
+        row[5].shared = false;
+        assert!(unsafe { phantom_core_patch(&mut core, false, 5, row[5]) });
+        assert_eq!(core.shared, [1]);
+        assert!(core.splice(4, 2, 0, &row[2..4]));
+        assert_eq!(core.shared, [1, 2]);
+        core.replace(false, &[]);
+        assert!(core.shared.is_empty());
     }
 
     #[test]

@@ -67,8 +67,13 @@ struct SwitcherStripPanel: View {
     var body: some View {
         // What the stage keys its work off, so every change of the walk
         // reaches it (a representable's update follows its own fields).
+        #if PHANTOM_RUST
+        let ids = switcher.visibleTabs.map(\.id)
+        #else
+        let ids = switcher.order.map(\.id)
+        #endif
         StripStage(browser: browser, switcher: switcher, still: still, solid: solid,
-                   showing: switcher.showing, at: switcher.at, ids: switcher.order.map(\.id), pictures: switcher.pictures.count)
+                   showing: switcher.showing, at: switcher.at, ids: ids, pictures: switcher.pictures.count)
             .ignoresSafeArea()
             .allowsHitTesting(switcher.showing)
     }
@@ -194,7 +199,7 @@ final class StripStageView: NSView {
     /// A click on a tile lands there.
     override func mouseUp(with event: NSEvent) {
         guard up, let index = tile(at: convert(event.locationInWindow, from: nil)) else { return }
-        browser.landSwitch(on: switcher.order[index])
+        if let tab = switcher.tile(at: index) { browser.landSwitch(on: tab) }
     }
 
     override func layout() {
@@ -219,9 +224,9 @@ final class StripStageView: NSView {
         blur.solid = solid
         // From the first Tab: the row is built during the beat, hidden, so
         // that showing it starts animations and nothing else.
-        if switcher.open, !switcher.order.isEmpty {
+        if switcher.open, switcher.count > 0 {
             if !up && !switcher.showing { dark = browser.active?.under == .dark }
-            held = switcher.visibleIndices.map { switcher.order[$0] }
+            held = switcher.visibleTabs
             homes = switcher.homes
             at = switcher.at - switcher.visibleIndices.lowerBound
             // One row: the up and down arrows go round it.

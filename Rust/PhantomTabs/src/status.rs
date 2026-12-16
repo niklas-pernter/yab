@@ -228,7 +228,7 @@ pub unsafe extern "C" fn phantom_reports_clear(
 
 // Swift's Unicode tables classify non-ASCII scalars, including invisible
 // direction marks. Keep combining marks, internal spaces and later symbols.
-fn clean_title(input: &str, classify: impl Fn(u32) -> u8, mut append: impl FnMut(&[u8])) {
+pub(super) fn clean_title(input: &str, classify: impl Fn(u32) -> u8, mut append: impl FnMut(&[u8])) {
     let mut used = 0;
     let mut start = 0;
     for (at, ch) in input.char_indices() {

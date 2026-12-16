@@ -60,8 +60,8 @@ pub unsafe extern "C" fn phantom_lead(states: *const u8, count: usize) -> usize 
 
 #[repr(C)]
 pub struct Indicator {
-    unseen: bool,
-    state: u8,
+    pub(super) unseen: bool,
+    pub(super) state: u8,
 }
 
 // Unseen completion persists until the user visits the tab. A repeated

@@ -54,11 +54,15 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
     /// was when `said` came: a prompt's own title is not a program's.
     #if PHANTOM_RUST
     @ObservationIgnored private var watch = PhantomWatch()
-    private var front: pid_t { watch.group }
+    @ObservationIgnored private var display = PhantomTerminalDisplay()
+    private var titleSource: PhantomTerminalDisplay.Source = .folder
+    private var statusTitle: String?
+    private(set) var statusMessage: String?
     #else
     @ObservationIgnored private var front: pid_t = 0
-    #endif
     @ObservationIgnored private var saidBy: pid_t = 0
+    var statusMessage: String? { status?.message }
+    #endif
 
     /// How each agent is started, and what its tab is called until it says.
     static let agents = ["claude": "Claude Code", "codex": "Codex", "gemini": "Gemini"]
@@ -115,15 +119,21 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
     /// The row's name: the program's own title, else how it was started,
     /// and the folder at the prompt.
     var title: String {
+        #if PHANTOM_RUST
+        switch titleSource {
+        case .report: return statusTitle ?? ""
+        case .window: return said ?? ""
+        case .agent: return agent.flatMap { Self.agents[$0] } ?? command ?? ""
+        case .command: return command ?? ""
+        case .folder: return folder == NSHomeDirectory() ? "~" : (folder as NSString).lastPathComponent
+        }
+        #else
         let here = folder == NSHomeDirectory() ? "~" : (folder as NSString).lastPathComponent
         guard let command else { return here }
-        #if PHANTOM_RUST
-        let own = statusTitle ?? (saidBy == front ? said : nil) ?? ""
-        #else
         let own = Self.plain(status?.title ?? (saidBy == front ? said : nil) ?? "")
-        #endif
         if !own.isEmpty { return own }
         return agent.flatMap { Self.agents[$0] } ?? (command.isEmpty ? here : command)
+        #endif
     }
 
     /// The folder, as the address plate says it.
@@ -132,6 +142,12 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
     /// The agent's own mark in the prompt's place, while one is in front.
     var icon: NSImage? { agent.flatMap(AgentIcons.bundled) }
 
+    #if PHANTOM_RUST
+    // Observe each visible value independently. Token counts and changing
+    // progress text should not redraw a steady face or loading ring.
+    private(set) var running = false
+    private(set) var pose: FacePose?
+    #else
     /// A program that says nothing of itself is in front: the ring a
     /// loading page has.
     var running: Bool { command != nil && agent == nil && pose == nil }
@@ -139,9 +155,6 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
     /// The face at the row's end, as the program in front says it is doing.
     /// One that left without a word keeps no face: only an end stays.
     var pose: FacePose? {
-        #if PHANTOM_RUST
-        return PhantomTerminals.pose(status?.state, running: command != nil, unseen: unseen)
-        #else
         switch status?.state {
         case .blocked: return command == nil ? nil : .hand
         case .working: return command == nil ? nil : .think
@@ -149,8 +162,8 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
         case .error: return unseen ? .stuck : nil
         default: return nil
         }
-        #endif
     }
+    #endif
 
     /// A program's own words, fit to show outside the terminal: nothing
     /// invisible in them, and without the star or spinner an agent puts first.
@@ -170,9 +183,16 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
     // MARK: - what is in front
 
     #if PHANTOM_RUST
-    // Observed separately so progress and messages can change without
-    // invalidating a row whose displayed title stayed the same.
-    private var statusTitle: String?
+    private func refreshDisplay(assigning: Bool = false) {
+        let next = display.update(group: watch.group, command: command, agent: agent != nil,
+                                  said: said, assigning: assigning, report: statusTitle,
+                                  status: status.map { PhantomTerminals.State($0.state) } ?? .absent,
+                                  inFront: tab.map(AgentFeed.shared.inFront) ?? false)
+        if next.title != titleSource { titleSource = next.title }
+        if next.pose != pose { pose = next.pose }
+        if next.running != running { running = next.running }
+        if next.unseen != unseen { unseen = next.unseen }
+    }
     #endif
 
     private func look(periodic: Bool = false, checkUnseen: Bool = true) {
@@ -197,6 +217,8 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
             if agent != next?.agent { agent = next?.agent }
             if command != next?.command { command = next?.command }
         }
+        // A title or status callback publishes once, after its own changes.
+        if checkUnseen && (plan.command || unseen) { refreshDisplay() }
         #else
         if now != front {
             front = now
@@ -205,8 +227,8 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
             agent = Self.agents.keys.first(where: names.contains)
             command = now == 0 ? nil : words.map { ($0 as NSString).lastPathComponent }.joined(separator: " ")
         }
-        #endif
         if checkUnseen, unseen, tab.map(AgentFeed.shared.inFront) ?? false { unseen = false }
+        #endif
     }
 
     static func needsFolder(previous: pid_t, current: pid_t) -> Bool {
@@ -252,6 +274,12 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
 
     func setTerminalTitle(source: LocalProcessTerminalView, title: String) {
         // Whose title it is: a program starts and names its window inside one second.
+        #if PHANTOM_RUST
+        look(checkUnseen: false)
+        let shown = PhantomTerminalDisplay.cleaned(title, matching: said)
+        if shown != said { said = shown }
+        refreshDisplay(assigning: true)
+        #else
         look()
         // Kept as the row shows it, and only when that changes: an agent
         // turns a spinner in its title ten times a second, and every new
@@ -259,6 +287,7 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
         let shown = Self.plain(title)
         if shown != said { said = shown }
         saidBy = front
+        #endif
     }
 
     func programStatusChanged(source: TerminalView, records: [TerminalProgramStatus]) {
@@ -267,17 +296,10 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
         look(checkUnseen: false)
         let lead = PhantomTerminals.lead(in: records)
         if lead?.title != status?.title {
-            let next = lead?.title.map(Self.plain)
+            let next = PhantomTerminalDisplay.cleaned(lead?.title, matching: statusTitle)
             if next != statusTitle { statusTitle = next }
         }
-        if unseen || lead?.state != status?.state {
-            let previous = status.map { PhantomTerminals.State($0.state) } ?? .absent
-            let current = lead.map { PhantomTerminals.State($0.state) } ?? .absent
-            let next = PhantomTerminals.needsVisit(previous: previous, current: current,
-                                                   running: command != nil, unseen: unseen,
-                                                   inFront: tab.map(AgentFeed.shared.inFront) ?? false)
-            if next != unseen { unseen = next }
-        }
+        if lead?.message != statusMessage { statusMessage = lead?.message }
         #else
         look()
         let order: [TerminalProgramStatusState] = [.blocked, .error, .working, .done, .idle]
@@ -287,6 +309,9 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
         }
         #endif
         if lead != status { status = lead }
+        #if PHANTOM_RUST
+        refreshDisplay()
+        #endif
     }
 
     /// `exit`, or the shell gone some other way: the tab has nothing left to show.

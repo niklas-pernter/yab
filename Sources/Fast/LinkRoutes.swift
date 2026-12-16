@@ -51,9 +51,18 @@ final class LinkRoutes: ObservableObject {
     nonisolated static let declinedKey = "links.routes.declined"
 
     @Published private(set) var defaultSpace: UUID?
-    @Published private(set) var routes: [LinkRoute]
+    @Published private(set) var routes: [LinkRoute] {
+        didSet {
+            #if PHANTOM_RUST
+            compiled = nil
+            #endif
+        }
+    }
     @Published var manualPriority: Bool {
         didSet {
+            #if PHANTOM_RUST
+            if manualPriority != oldValue { compiled = nil }
+            #endif
             if settings.bool(forKey: Self.manualKey) != manualPriority {
                 settings.set(manualPriority, forKey: Self.manualKey)
             }
@@ -64,7 +73,19 @@ final class LinkRoutes: ObservableObject {
     private let settings: UserDefaults
 
     var displayOrder: [String] { routes.map(\.id) }
+    #if PHANTOM_RUST
+    private var compiled: PhantomLinkRoutes?
+    private var index: PhantomLinkRoutes {
+        if let compiled { return compiled }
+        let result = PhantomLinkRoutes(routes, manual: manualPriority,
+                                       fallback: manualPriority ? routes : Self.bySpecificity(routes))
+        compiled = result
+        return result
+    }
+    var displayedRoutes: [LinkRoute] { index.ordered }
+    #else
     var displayedRoutes: [LinkRoute] { manualPriority ? routes : Self.bySpecificity(routes) }
+    #endif
 
     private static func bySpecificity(_ routes: [LinkRoute]) -> [LinkRoute] {
         routes.sorted { first, second in
@@ -164,31 +185,46 @@ final class LinkRoutes: ObservableObject {
 
     // MARK: - finding
 
+    private func rule(for url: URL) -> LinkRoute? {
+        #if PHANTOM_RUST
+        index.best(for: url)
+        #else
+        Self.best(displayedRoutes, for: url)
+        #endif
+    }
+
+    private func destination(for url: URL, in browser: Browser, recent: UUID?, fallback: UUID?) -> UUID? {
+        guard let space = Self.resolve(rule(for: url), for: url, recent: recent, fallback: fallback),
+              browser.spaces.contains(where: { $0.id == space }) else { return nil }
+        return space
+    }
+
     /// The space a link from another app goes to, if a route takes it
     /// there, and that space is still there with spaces on.
     func space(for url: URL, in browser: Browser) -> UUID? {
         guard browser.spacesShown, browser.spaces.count > 1 else { return nil }
-        return Self.destination(routes: displayedRoutes, for: url, available: browser.spaces.map(\.id),
-                                recent: browser.spaceID, fallback: nil)
+        return destination(for: url, in: browser, recent: browser.spaceID, fallback: nil)
     }
 
     /// External links alone use the optional fallback. The front space was
     /// captured with the request, before routing or delayed window work.
     func externalSpace(for url: URL, in browser: Browser, recent: UUID?) -> UUID? {
         guard browser.spacesShown, browser.spaces.count > 1 else { return nil }
-        return Self.destination(routes: displayedRoutes, for: url, available: browser.spaces.map(\.id),
-                                recent: recent, fallback: browser.privateBrowsing ? nil : defaultSpace)
+        return destination(for: url, in: browser, recent: recent, fallback: browser.privateBrowsing ? nil : defaultSpace)
     }
 
     nonisolated static func destination(routes: [LinkRoute], for url: URL, available: [UUID],
                                         recent: UUID?, fallback: UUID?) -> UUID? {
+        let resolved = resolve(best(routes, for: url), for: url, recent: recent, fallback: fallback)
+        return resolved.flatMap { available.contains($0) ? $0 : nil }
+    }
+
+    private nonisolated static func resolve(_ rule: LinkRoute?, for url: URL, recent: UUID?, fallback: UUID?) -> UUID? {
         // A matched rule wins even if its destination was removed: an
         // unrelated fallback must not silently replace that rule.
-        let rule = best(routes, for: url)
         let mayUseFallback = ["http", "https"].contains(url.scheme?.lowercased() ?? "")
         let destination = rule?.space ?? (mayUseFallback ? fallback : nil)
-        let resolved = destination == recentSpaceID ? recent : destination
-        return resolved.flatMap { available.contains($0) ? $0 : nil }
+        return destination == recentSpaceID ? recent : destination
     }
 
     /// Where a link a page opens in a new tab goes (Browser.routePageLink):
@@ -199,7 +235,9 @@ final class LinkRoutes: ObservableObject {
         guard browser.windowPurpose == .normal, browser.prefs.usesSpaces, browser.spaces.count > 1,
               let source, !source.shy, !source.bench, source.agent == nil,
               !browser.outside.contains(where: { $0 === source }) else { return nil }
-        return Self.pageLinkDestination(routes: displayedRoutes, for: url, available: browser.spaces.map(\.id), current: browser.spaceID)
+        guard ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return nil }
+        let target = destination(for: url, in: browser, recent: browser.spaceID, fallback: nil)
+        return target == browser.spaceID ? nil : target
     }
 
     /// A page's link: a matched rule's space, never the fallback, and
@@ -218,7 +256,8 @@ final class LinkRoutes: ObservableObject {
     /// Only the winning external rule may bypass Small Window. This does
     /// not choose a Space or change typed URLs, page links or Handoff.
     func opensInMain(for url: URL) -> Bool {
-        Self.opensInMain(displayedRoutes, for: url)
+        guard ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return false }
+        return rule(for: url)?.opensInMain == true
     }
 
     nonisolated static func opensInMain(_ routes: [LinkRoute], for url: URL) -> Bool {
@@ -467,7 +506,7 @@ final class LinkRoutes: ObservableObject {
     /// A small window's page kept into a space: counted toward offering
     /// its site a route there, unless a route already takes it.
     func noteKept(_ url: URL?, into space: UUID) {
-        guard let site = Self.site(of: url), let url, Self.best(routes, for: url) == nil else { return }
+        guard let site = Self.site(of: url), let url, rule(for: url) == nil else { return }
         let now = Date()
         kept.removeAll { now.timeIntervalSince($0.at) > Self.window }
         kept.append(Kept(site: site, space: space, at: now))

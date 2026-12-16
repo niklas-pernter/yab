@@ -13,13 +13,25 @@ struct PhantomTree {
     private var row: [PhantomTreeTab] = []
     private var capacity = 0
 
-    init(_ tabs: [Tab]) {
+    private(set) var awake: Set<UUID> = []
+    private var alerts: [ObjectIdentifier: [UUID]] = [:]
+
+    init(_ tabs: [Tab], collectAwake: Bool = false) {
         self.tabs = tabs
         var slots: [UUID: Int] = [:]
         var cached: [ObjectIdentifier: Range<Int>] = [:]
         var visitors: Set<Int> = []
         row.reserveCapacity(tabs.count)
         for tab in tabs {
+            if let nest = tab.nest {
+                if collectAwake && tab.kept && !tab.gone && !tab.unopened && (tab.builtPage != nil || tab.asleep) {
+                    awake.insert(tab.id)
+                }
+                if tab.live?.callsOut == true {
+                    let key = ObjectIdentifier(nest)
+                    if (alerts[key]?.count ?? 0) < 3 { alerts[key, default: []].append(tab.id) }
+                }
+            }
             let visiting = tab.homeSpace != nil
             var path = 0..<0
             if let nest = tab.nest, tab.kept || nest.today {
@@ -52,6 +64,20 @@ struct PhantomTree {
         }
     }
 
+    // A minus suppresses the tabs under that ancestor. Paths already
+    // describe the whole row, including the parents of nested folders.
+    func suppressed(by ids: Set<UUID>) -> Set<UUID> {
+        guard !ids.isEmpty else { return [] }
+        let hidden = folders.map { ids.contains($0.id) }
+        var result: Set<UUID> = []
+        for (i, item) in row.enumerated() where item.length > 0 {
+            if paths[item.start..<(item.start + item.length)].contains(where: { hidden[$0] }) {
+                result.insert(tabs[i].id)
+            }
+        }
+        return result
+    }
+
     func nests() -> [Folders.Folder] {
         guard capacity > 0 else { return [] }
         var runs = [PhantomRun](repeating: PhantomRun(), count: folders.count)
@@ -60,7 +86,13 @@ struct PhantomTree {
         return runs.prefix(used).map { run in
             let folder = folders[run.folder]
             let ids = members[run.start..<(run.start + run.length)].map { tabs[$0].id }
-            return Folders.Folder(id: folder.key, members: ids, asking: LiveFolders.callingOut(folder, among: tabs), nest: folder)
+            let asking: Set<UUID>
+            if let live = folder.live, live.source != "routine", let matches = alerts[ObjectIdentifier(folder)] {
+                asking = Set(matches)
+            } else {
+                asking = []
+            }
+            return Folders.Folder(id: folder.key, members: ids, asking: asking, nest: folder)
         }
     }
 

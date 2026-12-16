@@ -576,12 +576,14 @@ final class Folders: ObservableObject {
 
     private func work(again: Bool = true) {
         guard let browser else { return }
-        settle(browser)
-        let tasks = Folders.tasks(in: browser.tabs, rowed: true)
         #if PHANTOM_RUST
-        let tree = PhantomTree(browser.tabs)
+        let refresh = PhantomFolderRefresh(browser.tabs, pairs: browser.pairs)
+        let tasks = Folders.tasks(in: refresh.candidates, rowed: true)
+        let tree = PhantomTree(browser.tabs, collectAwake: true)
         let yours = tree.nests()
         #else
+        settle(browser)
+        let tasks = Folders.tasks(in: browser.tabs, rowed: true)
         let yours = Folders.nests(in: browser.tabs)
         #endif
         // Empty ones: this space's, less any a tab has since gone into.
@@ -614,7 +616,12 @@ final class Folders: ObservableObject {
             saveEmpties()
         }
         if empty.map(\.id) != empties.map(\.id) { empties = empty }
-        let made = Folders.marked(yours + empty.map { Folder(id: $0.key, members: [], asking: [], nest: $0) } + tasks, among: browser.tabs)
+        let contents = yours + empty.map { Folder(id: $0.key, members: [], asking: [], nest: $0) } + tasks
+        #if PHANTOM_RUST
+        let made = Folders.marked(contents, marks: refresh.unread)
+        #else
+        let made = Folders.marked(contents, among: browser.tabs)
+        #endif
         // A task's folder that is gone is shut for good. One in another
         // space isn't gone: it stays open or shut as it was left, as a
         // folder of yours does and as Arc keeps each folder (row 384).
@@ -642,14 +649,23 @@ final class Folders: ObservableObject {
             }
             unpeekedAt = browser.activeID
         }
+        #if PHANTOM_RUST
+        let unpeeked = tree.suppressed(by: unpeekedFolders)
+        let awake = tree.awake
+        let keeping = refresh.keeping || empty.contains { !$0.today }
+        let line = refresh.line || empty.contains { $0.ordinaryToday }
+        #else
         let unpeeked = Set(browser.tabs.filter { tab in
             tab.nest?.chain.contains { unpeekedFolders.contains($0.id) } == true
         }.map(\.id))
+        let awake = Folders.awake(in: browser.tabs)
+        let keeping = empty.contains { !$0.today } || browser.tabs.contains { $0.pin == nil && $0.kept }
+        let line = Folders.showsLine(browser.tabs) || empty.contains { $0.ordinaryToday }
+        #endif
         var (placed, hidden) = Folders.lay(made, isOpen: { Folders.isOpen($0, among: self.open) }, whole: whole,
                                            folding: Set(folding.keys), carried: carried, active: browser.activeID, unpeeked: unpeeked,
-                                           awake: Folders.awake(in: browser.tabs),
+                                           awake: awake,
                                            partner: { id in browser.pair(of: id).map { $0.first == id ? $0.second : $0.first } })
-        let keeping = empty.contains { !$0.today } || browser.tabs.contains { $0.pin == nil && $0.kept }
         let folded = keeping && isShut(browser.spaceID, in: browser)
         var tucking: Set<Tab.ID> = []
         if folded {
@@ -669,12 +685,11 @@ final class Folders: ObservableObject {
         let turned = spaceTurn == nil ? [] : Set(browser.tabs.filter { $0.pin == nil && $0.kept && placed[$0.id] == nil }.map(\.id))
         if turned != turning { turning = turned }
         shutRows = folded ? made.filter { $0.nest.map { !$0.today } ?? false }.count : 0
-        let line = Folders.showsLine(browser.tabs) || empty.contains { $0.ordinaryToday }
         let trails = Folders.trails(folded ? empty.filter(\.today) : empty, living: Set(living.keys), hiding: carried)
         // Where each empty one at the top stands now, put right after a
         // change to the row: the tab it stood above gone or moved away, it
         // stays under the one above (`Folders.resolve`).
-        let heads = self.heads(browser.tabs)
+        let heads = empty.contains { $0.stand != nil && $0.parent == nil && !$0.today } ? self.heads(browser.tabs) : []
         let headAt = Dictionary(heads.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
         var stood: [(nest: Nest, rows: [Nest])] = []
         var moved = false
@@ -801,6 +816,10 @@ final class Folders: ObservableObject {
     static func marked(_ made: [Folder], among tabs: [Tab]) -> [Folder] {
         var marks: [Tab.ID: Bool] = [:]
         for tab in tabs { if let unread = tab.unread { marks[tab.id] = unread.failed } }
+        return marked(made, marks: marks)
+    }
+
+    private static func marked(_ made: [Folder], marks: [Tab.ID: Bool]) -> [Folder] {
         guard !marks.isEmpty else { return made }
         return made.map { folder in
             guard !folder.sealed else { return folder }
@@ -862,6 +881,7 @@ final class Folders: ObservableObject {
         return sites.count == 1 ? sites.first : nil
     }
 
+    #if !PHANTOM_RUST
     /// What can't be: a pin kept, a tab that can't be kept kept, a folder
     /// round a tab under the line, the two halves of a pair on two sides of
     /// it. Put right quietly; whatever made it has already drawn.
@@ -908,6 +928,8 @@ final class Folders: ObservableObject {
             if second.nest !== first.nest { second.nest = first.nest }
         }
     }
+
+    #endif
 
     /// The row in its order: the kept first, each folder of yours one run of
     /// them where its first tab stands, then today's, and a task's folders

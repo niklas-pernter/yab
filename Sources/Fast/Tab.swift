@@ -624,7 +624,15 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         willSet { relay.send(\.title, newValue) }
     }
     /// A terminal tab's shell, once the tab has been shown (TerminalPage).
+    #if PHANTOM_RUST
+    var terminalSession: TerminalSession? {
+        didSet {
+            if (oldValue == nil) != (terminalSession == nil) { updateCoreRows(activityChanged: true) }
+        }
+    }
+    #else
     var terminalSession: TerminalSession?
+    #endif
     /// How many wait for you on the page, as its own badge or its title
     /// says (Corner.swift); nil with none, or with no page.
     private(set) var count: Int? {
@@ -1735,7 +1743,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     func adopt() {
         bench = false
         #if PHANTOM_RUST
-        updateCoreRows()
+        updateCoreRows(activityChanged: true)
         #endif
         assistantSpace = nil
         paceHiddenTimers()
@@ -1951,7 +1959,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         didSet {
             guard (oldValue == nil) != (pin == nil) else { return }
             #if PHANTOM_RUST
-            updateCoreRows(pinChanged: true)
+            updateCoreRows(pinChanged: true, activityChanged: bench)
             #endif
             settleHome()
             if unopened { Tab.unopenedChanged.send(self) }
@@ -1973,7 +1981,12 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     /// the same key in every window, in the shared row's file and in sync.
     /// Nil for every other tab, a pin of a space with its own sign-ins too.
     var everywhere: UUID? {
-        didSet { if everywhere != oldValue, everywhere != nil { takeCopiesMute() } }
+        didSet {
+            #if PHANTOM_RUST
+            if (everywhere == nil) != (oldValue == nil) { updateCoreRows(pinChanged: true) }
+            #endif
+            if everywhere != oldValue, everywhere != nil { takeCopiesMute() }
+        }
     }
     /// A kept tab's or a space's own pin's key in the list every window of
     /// its space shares (KeptEverywhere.swift), where that isn't the tab's
@@ -1989,7 +2002,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         willSet { relay.send(\.kept, newValue) }
         didSet {
             #if PHANTOM_RUST
-            if oldValue != kept { updateCoreRows() }
+            if oldValue != kept { updateCoreRows(activityChanged: bench) }
             #endif
             if oldValue != kept { settleHome() }
             if oldValue != kept, unopened { Tab.unopenedChanged.send(self) }
@@ -2000,7 +2013,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         willSet { relay.send(\.nest, newValue) }
         didSet {
             #if PHANTOM_RUST
-            if (oldValue == nil) != (nest == nil) { updateCoreRows() }
+            if (oldValue == nil) != (nest == nil) { updateCoreRows(activityChanged: bench) }
             #endif
         }
     }

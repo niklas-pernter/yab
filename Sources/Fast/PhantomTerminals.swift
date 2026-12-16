@@ -31,17 +31,21 @@ enum PhantomTerminals {
         }
     }
 
+    static func titleClass(_ value: UInt32) -> UInt8 {
+        switch Unicode.Scalar(value)?.properties.generalCategory {
+        case .format, .control: return 1
+        case .otherSymbol: return 2
+        default: return 0
+        }
+    }
+
     static func cleanTitle(_ text: String) -> String {
         if text.isEmpty { return "" }
         var input = text
         return input.withUTF8 { bytes in
             String(unsafeUninitializedCapacity: bytes.count) { output in
                 phantom_clean_title(bytes.baseAddress, bytes.count, output.baseAddress) { value in
-                    switch Unicode.Scalar(value)?.properties.generalCategory {
-                    case .format, .control: return 1
-                    case .otherSymbol: return 2
-                    default: return 0
-                    }
+                    PhantomTerminals.titleClass(value)
                 }
             }
         }
@@ -91,7 +95,11 @@ enum PhantomTerminals {
     static func pose(_ status: TerminalProgramStatusState?, running: Bool, unseen: Bool) -> FacePose? {
         let state = status.map(State.init) ?? .absent
         let result = indicator(previous: state, current: state, active: false, running: running, unseen: unseen)
-        switch State(rawValue: result.state) {
+        return face(result.state)
+    }
+
+    static func face(_ value: UInt8) -> FacePose? {
+        switch State(rawValue: value) {
         case .blocked: return .hand
         case .failed: return .stuck
         case .working: return .think

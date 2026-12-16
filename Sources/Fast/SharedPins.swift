@@ -434,10 +434,20 @@ extension Browser {
     /// is, with any a call or an agent took along. Nil when they were never
     /// read in, a space of its own on screen since launch.
     var sharedPins: [Tab]? {
+        #if PHANTOM_RUST
+        let here = browserCore.sharedPins(in: tabs) ?? tabs.filter { $0.everywhere != nil }
+        #else
         let here = tabs.filter { $0.everywhere != nil }
+        #endif
         if showsShared(spaceID) { return here }
         guard let aside = parked[Space.pinsID] else { return here.isEmpty ? nil : here }
+        #if PHANTOM_RUST
+        if here.isEmpty { return SharedPins.ordered(aside.tabs, id: \.id, by: aside.order) }
+        let stored = Set(aside.tabs.map { ObjectIdentifier($0) })
+        let along = here.filter { !stored.contains(ObjectIdentifier($0)) }
+        #else
         let along = here.filter { tab in !aside.tabs.contains { $0 === tab } }
+        #endif
         return SharedPins.ordered(aside.tabs + along, id: \.id, by: aside.order)
     }
 

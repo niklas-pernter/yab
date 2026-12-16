@@ -478,7 +478,7 @@ typedef struct {
     size_t space, slot;
     bool agent, retained, asleep, guest;
     PhantomID parent;
-    bool linked, pin, kept, revisited, has_opener;
+    bool linked, pin, kept, revisited, has_opener, shared, shell;
     PhantomID opener;
     double awake;
     uintptr_t page;
@@ -507,6 +507,9 @@ PhantomSelection phantom_core_range(const PhantomCore *, const PhantomID *endpoi
 PhantomSelection phantom_core_bulk(const PhantomCore *, const PhantomID *, size_t count,
                                    int8_t side, size_t *slots, size_t capacity);
 size_t phantom_core_recent(const PhantomCore *, bool all, PhantomHit *, size_t capacity);
+size_t phantom_core_activity(const PhantomCore *, bool parked, bool shells, PhantomHit *, size_t capacity);
+// Live row order. The borrowed slice expires on the next core mutation.
+const size_t *phantom_core_shared(const PhantomCore *, size_t *count);
 size_t phantom_core_back(const PhantomCore *, PhantomID leaving, bool live, size_t *, size_t capacity);
 
 typedef struct { double used; size_t bytes, slot; bool busy, hold; } PhantomSurface;
@@ -822,6 +825,102 @@ size_t phantom_core_place(const PhantomCore *, size_t source, bool paired, bool 
 void phantom_core_left(PhantomCore *, const PhantomID *, size_t limit);
 void phantom_core_unlisted(PhantomCore *, const PhantomID *, size_t count);
 size_t phantom_core_history(const PhantomCore *, bool open_only, PhantomID *, size_t capacity);
+
+// One zero-initialized display state per shell. command and report encode
+// missing (0), empty (1) or visible (2) text. state uses phantom_indicator.
+typedef struct { int32_t said_by; uint8_t state; bool unseen; } PhantomDisplayState;
+typedef struct {
+    int32_t group;
+    uint8_t state, command, report;
+    bool assigning, said, agent;
+} PhantomDisplayEvent;
+// title 0 folder, 1 program status, 2 owned window title, 3 agent, 4 command.
+typedef struct { uint8_t title, pose; bool running, unseen; } PhantomDisplayResult;
+PhantomDisplayResult phantom_display_event(PhantomDisplayState *, PhantomDisplayEvent, bool active);
+bool phantom_display_same_title(const uint8_t *input, size_t length, const uint8_t *shown,
+                                 size_t size, uint8_t (*classify)(uint32_t));
+
+// Navigation rules own only normalized rule bytes. host and end are exclusive
+// offsets. Patterns occupy the second slice. Order maps display to source.
+typedef struct PhantomLinkRouteIndex PhantomLinkRouteIndex;
+typedef struct { size_t host, end; intptr_t order; bool pattern; } PhantomLinkRule;
+PhantomLinkRouteIndex *phantom_link_routes_new(const uint8_t *, size_t length, const PhantomLinkRule *,
+                                              size_t count, bool manual, size_t *order);
+void phantom_link_routes_free(PhantomLinkRouteIndex *);
+// Display slot, count on miss, SIZE_MAX to use the host's Unicode matcher.
+size_t phantom_link_routes_best(const PhantomLinkRouteIndex *, const uint8_t *host, size_t host_len,
+                               const uint8_t *path, size_t path_len, const uint8_t *pattern_host, size_t pattern_len,
+                               const uint8_t *query, size_t query_len);
+
+// One zero-initialized window state. Progress, captions, chapters and
+// subtitle selection own separate tickets. Zero means no page request.
+typedef struct {
+    uint64_t serial, progress, words, chapters, subtitles;
+    double progress_at, words_at, chapter_at, choice_at, length;
+    uint8_t tries;
+    bool odd, choosing;
+} PhantomMediaState;
+typedef struct { uint64_t chapters, subtitles; bool fresh; } PhantomMediaTracks;
+bool phantom_media_tick(PhantomMediaState *, bool watched, bool held);
+// 0 progress, 1 caption text, 2 chapter list, 3 subtitle tracks or choice.
+uint64_t phantom_media_read(PhantomMediaState *, uint8_t channel, double now, double settling);
+bool phantom_media_settle(PhantomMediaState *, uint8_t channel, uint64_t ticket);
+PhantomMediaTracks phantom_media_tracks(PhantomMediaState *, double now, double length, bool empty, bool near);
+void phantom_media_reset(PhantomMediaState *, bool progress_only);
+
+// Folder slots identify live objects for this refresh only. SIZE_MAX
+// means no folder or parent. Rust writes the settled memberships in place.
+typedef struct { size_t parent; bool today, ordinary, permanent, live; } PhantomFolderNode;
+typedef struct {
+    PhantomID id;
+    size_t folder;
+    bool kept, pin, visitor, bench, unavailable, live, task, detach;
+} PhantomFolderMember;
+typedef struct { bool changes, line, keeping; size_t tasks; } PhantomFolderSummary;
+PhantomFolderSummary phantom_folder_settle(PhantomFolderNode *, size_t nodes, PhantomFolderMember *, size_t count,
+                                           const PhantomPair *, size_t pairs, size_t depth);
+
+// Ctrl+Tab freezes value records in Rust. A deck's hits remain valid until
+// open, drop or free. A page change retires its outstanding picture tickets.
+typedef struct PhantomSwitchWalkState PhantomSwitchWalkState;
+typedef struct { const PhantomHit *hits; size_t count; } PhantomSwitchDeck;
+PhantomSwitchWalkState *phantom_switch_walk_new(void);
+void phantom_switch_walk_free(PhantomSwitchWalkState *);
+PhantomSwitchDeck phantom_switch_walk_open(PhantomSwitchWalkState *, const PhantomCore *, bool all, size_t capacity);
+PhantomSwitchDeck phantom_switch_walk_drop(PhantomSwitchWalkState *, size_t index);
+bool phantom_switch_walk_page(PhantomSwitchWalkState *, size_t lower, size_t upper);
+uint64_t phantom_switch_walk_request(PhantomSwitchWalkState *, size_t index);
+bool phantom_switch_walk_settle(PhantomSwitchWalkState *, size_t index, uint64_t ticket);
+
+// Dynamic command destinations. Each name ends before a single space.
+// The last name ends one target. The byte buffer is scratch for one pass.
+// Hits stay in catalog order. Score -1 requests native Unicode matching.
+// SIZE_MAX rejects malformed ranges or a mismatched target count.
+typedef struct { size_t end; bool last; } PhantomTargetName;
+typedef struct { size_t slot; double score; } PhantomTargetHit;
+size_t phantom_target_search(uint8_t *bytes, size_t length, const PhantomTargetName *, size_t names,
+                             const uint8_t *typed, size_t typed_len, const uint8_t *exact, size_t exact_len,
+                             PhantomTargetHit *, size_t targets);
+
+// The host resolves ownership first. Owner zero denotes a terminal, using
+// the phantom_indicator states. Site zero never joins another line.
+typedef struct {
+    uint64_t owner;
+    size_t site;
+    double touched, idle;
+    uint8_t terminal;
+    bool tab, handoff, live, attached, matched, shell;
+} PhantomActivityItem;
+typedef struct { size_t first, total; bool asking; } PhantomActivitySummary;
+// Part 0 needs you, 1 working, 2 earlier. start/count span the members
+// buffer, whose values and lead are original input slots.
+typedef struct { size_t lead, start, count; uint8_t part; } PhantomActivityGroup;
+PhantomActivitySummary phantom_activity_summary(const PhantomActivityItem *, size_t count, double rest);
+// Each output buffer holds count entries. Both calls return groups written.
+size_t phantom_activity_workers(const PhantomActivityItem *, size_t count, double rest,
+                                PhantomActivityGroup *groups, size_t *members);
+size_t phantom_activity_lines(const PhantomActivityItem *, size_t count, double rest,
+                              PhantomActivityGroup *groups, size_t *members);
 
 typedef struct { size_t count, at, lower, upper; } PhantomCursor;
 PhantomCursor phantom_begin(size_t count, bool leads, intptr_t by, size_t page);

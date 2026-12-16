@@ -1,6 +1,12 @@
 #if PHANTOM_RUST
 import Foundation
+import Observation
 import PhantomTabs
+
+@MainActor @Observable
+private final class PhantomActivityRevision {
+    var revision: UInt = 0
+}
 
 /// Each registration describes one occurrence of a tab in a window. A
 /// removal detaches it, even if the replacement has the same saved ID.
@@ -38,14 +44,16 @@ extension Tab {
                       retained: pin != nil || kept, asleep: asleep, guest: guest != nil,
                       parent: PhantomID(bytes: (linkedFrom ?? id).uuid), linked: linkedFrom != nil,
                       pin: pin != nil, kept: kept, revisited: revisited, has_opener: opener != nil,
+                      shared: everywhere != nil, shell: terminalSession != nil,
                       opener: PhantomID(bytes: (opener ?? id).uuid), awake: touchedAwake,
                       page: builtPage.map { UInt(bitPattern: ObjectIdentifier($0)) } ?? 0)
     }
 
-    func updateCoreRows(pinChanged: Bool = false) {
+    func updateCoreRows(pinChanged: Bool = false, activityChanged: Bool = false) {
         for link in coreRows {
             guard let epoch = link.epoch, let owner = epoch.owner else { continue }
-            owner.update(coreRecord(space: link.space, slot: link.slot), offset: link.offset, in: epoch, pinChanged: pinChanged)
+            owner.update(coreRecord(space: link.space, slot: link.slot), offset: link.offset, in: epoch, pinChanged: pinChanged,
+                         activityChanged: activityChanged)
         }
     }
 }
@@ -64,9 +72,12 @@ final class PhantomBrowserCore {
     private var current: PhantomRowEpoch?
     private var parked: PhantomRowEpoch?
     private var parkedCount = 0
+    private var extraRows: Set<UUID> = []
     private var sleepOrder: [Int]?
     private var splitsDirty = true
+    private var parkedSplitsDirty = true
     private let pinGrid = PhantomPinGrid()
+    private let activity = PhantomActivityRevision()
     private var reads = 0
     private var parkedReads = 0
     private(set) var rowBuilds = 0
@@ -97,7 +108,11 @@ final class PhantomBrowserCore {
         rowEdits += 1
     }
 
-    func invalidateParked() { parked = nil; parkedReads = 0 }
+    func invalidateParked() {
+        parked = nil
+        parkedReads = 0
+        parkedSplitsDirty = true
+    }
     func invalidateSplits() { splitsDirty = true }
 
     func focus(_ id: UUID?) {
@@ -109,11 +124,13 @@ final class PhantomBrowserCore {
         }
     }
 
-    fileprivate func update(_ record: PhantomRecord, offset: Int, in epoch: PhantomRowEpoch, pinChanged: Bool) {
+    fileprivate func update(_ record: PhantomRecord, offset: Int, in epoch: PhantomRowEpoch, pinChanged: Bool,
+                            activityChanged: Bool) {
         guard epoch === (epoch.parked ? parked : current) else { return }
         if !phantom_core_patch(core, epoch.parked, offset, record) {
             if epoch.parked { invalidateParked() } else { invalidateRow() }
         }
+        if activityChanged { activity.revision &+= 1 }
         if pinChanged && !epoch.parked { pinGrid.revision &+= 1 }
     }
 
@@ -124,6 +141,82 @@ final class PhantomBrowserCore {
         phantom_core_replace(core, false, records, records.count)
         current = epoch
         rowBuilds += 1
+    }
+
+    /// Read just the shared pins for a workspace switch or session write.
+    /// An infrequently read cold row still uses the direct Swift scan.
+    func sharedPins(in tabs: [Tab]) -> [Tab]? {
+        guard indexed(tabs) else { return nil }
+        _ = pinGrid.revision
+        var count = 0
+        let base = phantom_core_shared(core, &count)
+        guard (0...tabs.count).contains(count) else { return nil }
+        var pins: [Tab] = []
+        pins.reserveCapacity(count)
+        for slot in UnsafeBufferPointer(start: base, count: count) {
+            guard tabs.indices.contains(slot), tabs[slot].everywhere != nil else {
+                invalidateRow()
+                return nil
+            }
+            pins.append(tabs[slot])
+        }
+        return pins
+    }
+
+    private func activityHits(parked: Bool, shells: Bool) -> [PhantomHit] {
+        _ = activity.revision
+        let count = phantom_core_activity(core, parked, shells, nil, 0)
+        guard count > 0 else { return [] }
+        var hits = [PhantomHit](repeating: PhantomHit(), count: count)
+        _ = phantom_core_activity(core, parked, shells, &hits, count)
+        return hits
+    }
+
+    /// Never retain a shell. Recheck its owner in the native row and let
+    /// the caller read the current address, status and permissions.
+    func activityTabs(in browser: Browser, shells: Bool) -> [Tab]? {
+        let front = browser.tabs
+        guard indexed(front) else { return nil }
+        var matches: [Tab] = []
+        for hit in activityHits(parked: false, shells: shells) {
+            guard front.indices.contains(hit.slot), front[hit.slot].id == UUID(uuid: hit.id.bytes) else {
+                invalidateRow()
+                return nil
+            }
+            matches.append(front[hit.slot])
+        }
+        guard shells, !browser.parked.isEmpty else { return matches }
+        prepareSpaces(browser)
+        let away = activityHits(parked: true, shells: true)
+        if away.isEmpty && extraRows.isEmpty { return matches }
+        // The panel's tie order follows the parked dictionary. Preserve
+        // that order even while shared pins or Mail have a transient row
+        // outside the ordinary spaces index.
+        let spaces = browser.spaces
+        var spans: [UUID: Range<Int>] = [:]
+        var start = 0
+        while start < away.count {
+            let space = away[start].space
+            guard spaces.indices.contains(space) else { return nil }
+            var end = start + 1
+            while end < away.count && away[end].space == space { end += 1 }
+            spans[spaces[space].id] = start..<end
+            start = end
+        }
+        for (id, row) in browser.parked {
+            if let span = spans[id] {
+                for hit in away[span] {
+                    guard row.tabs.indices.contains(hit.slot), row.tabs[hit.slot].id == UUID(uuid: hit.id.bytes) else {
+                        invalidateParked()
+                        return nil
+                    }
+                    matches.append(row.tabs[hit.slot])
+                }
+            } else if extraRows.contains(id) {
+                for tab in row.tabs where tab.terminalSession != nil { matches.append(tab) }
+            }
+        }
+        return matches
     }
 
     private func install(_ pairs: [Pair], parked: Bool) {
@@ -176,8 +269,27 @@ final class PhantomBrowserCore {
         return order.map { tabs[$0] }
     }
 
-    private func prepareSpaces(_ browser: Browser) {
+    /// Split membership can span the current and parked snapshots during
+    /// a transfer. A local walk needs those links without indexing every
+    /// tab in all the parked spaces.
+    private func prepareWalk(_ browser: Browser, all: Bool) {
+        prepare(browser.tabs)
+        if all { prepareSpaces(browser) } else { prepareWindowSplits(browser) }
+    }
+
+    private func prepareWindowSplits(_ browser: Browser) {
         prepareSplits(browser.pairs)
+        guard parkedSplitsDirty else { return }
+        var links: [Pair] = []
+        for (id, row) in browser.parked where id != browser.spaceID && !row.pairs.isEmpty {
+            links.append(contentsOf: row.pairs)
+        }
+        install(links, parked: true)
+        parkedSplitsDirty = false
+    }
+
+    private func prepareSpaces(_ browser: Browser) {
+        prepareWindowSplits(browser)
         guard parked == nil else { return }
         let epoch = PhantomRowEpoch(self, parked: true)
         var rows: [PhantomRecord] = []
@@ -188,12 +300,13 @@ final class PhantomBrowserCore {
             }
         }
         let listed = Set(browser.spaces.lazy.map(\.id).filter { $0 != browser.spaceID })
-        let unlisted = browser.parked.filter { !listed.contains($0.key) }.values.flatMap { row in
+        let extra = browser.parked.filter { !listed.contains($0.key) }
+        extraRows = Set(extra.keys)
+        let unlisted = extra.values.flatMap { row in
             row.tabs.map { PhantomID(bytes: $0.id.uuid) }
         }
         phantom_core_unlisted(core, unlisted, unlisted.count)
         phantom_core_replace(core, true, rows, rows.count)
-        install(browser.parked.filter { $0.key != browser.spaceID }.values.flatMap(\.pairs), parked: true)
         // The switcher uses space order. Sleep breaks ties in parked.values
         // order. During a space transfer the dictionary can also hold a
         // transient row with no space. Use a full snapshot until it settles.
@@ -443,10 +556,15 @@ final class PhantomBrowserCore {
         }
     }
 
+    func switchWalk(_ walk: OpaquePointer, in browser: Browser, all: Bool) -> PhantomSwitchDeck {
+        let row = browser.tabs
+        prepareWalk(browser, all: all)
+        return phantom_switch_walk_open(walk, core, all, row.count + (all ? parkedCount : 0))
+    }
+
     func recent(_ browser: Browser, all: Bool, limit: Int?) -> (tabs: [Tab], homes: [UUID: Space])? {
         let row = browser.tabs
-        prepare(row)
-        prepareSpaces(browser)
+        prepareWalk(browser, all: all)
         let available = row.count + (all ? parkedCount : 0)
         let capacity = min(available, max(0, limit ?? available))
         var hits = [PhantomHit](repeating: PhantomHit(), count: capacity)

@@ -7813,10 +7813,12 @@ final class Browser: NSObject, ObservableObject, Relaying {
         }
         let targets = MenuCommands.targets(in: self)
         if words.isEmpty { return commands.map(\.0) + pageMatches.map(\.0) + targets.map(\.offer) }
-        let scored = commands + pageMatches + targets.compactMap { target in target.score(words).map { (target.offer, $0) } }
         #if PHANTOM_RUST
+        var scored = commands + pageMatches
+        PhantomTargetSearch(targets, matching: words).append(to: &scored)
         return PhantomOffers.ranked(scored).map(\.0)
         #else
+        let scored = commands + pageMatches + targets.compactMap { target in target.score(words).map { (target.offer, $0) } }
         return scored.sorted { $0.1 > $1.1 }.map(\.0)
         #endif
     }
@@ -7941,10 +7943,16 @@ final class Browser: NSObject, ObservableObject, Relaying {
         }
         let menuTargets = address ? [] : MenuCommands.targets(in: self)
         let exactCommand = FieldUnder.shared.commands ? matchingCommands.first { $0.1 == 4 }?.0 : nil
+        #if PHANTOM_RUST
+        let targetMatches = PhantomTargetSearch(menuTargets, matching: text)
+        let exactTarget = FieldUnder.shared.commands && placeNamed == nil ? targetMatches.exact : nil
+        let projectNamed = text.count >= 3 ? targetMatches.project : nil
+        #else
         let exactTarget = FieldUnder.shared.commands && placeNamed == nil ? menuTargets.first { $0.matchesExactly(text) } : nil
         let projectNamed = text.count >= 3 ? menuTargets.first {
             $0.operation == .openChatProject && ($0.score(text) ?? 0) >= 2
         } : nil
+        #endif
         let pasteNamedIntent = !address && Command.pasteAndMatchStyle.namedExactly(text)
             && Command.pasteAndMatchStyle.available(in: self)
         let ending = completing && (address || (saved.isEmpty && !openMatches.named)) && quickExact == nil && !mailNamed && placeNamed == nil
@@ -7973,10 +7981,14 @@ final class Browser: NSObject, ObservableObject, Relaying {
                 guard !pageMatches.contains(where: { $0.0.kind == .page("page-action:" + command.rawValue) }) else { continue }
                 things.append((Suggestion(key: command.title(in: self), title: command.keys, url: nil, kind: .command(command)), score))
             }
+            #if PHANTOM_RUST
+            targetMatches.append(to: &things)
+            #else
             for target in menuTargets {
                 guard let score = target.score(text) else { continue }
                 things.append((target.offer, score))
             }
+            #endif
             // Passwords is a page of its own and a page of settings too.
             // The words name the place you go to, not the settings about
             // it: those come when the words say so, "passwords settings".

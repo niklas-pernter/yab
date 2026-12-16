@@ -12,18 +12,20 @@ Yab build uses the original Swift paths and unmodified SwiftTerm.
 2. Touching a tab updates its entry in an ordered set. Sleeping, keeping,
    pinning, adopting and moving into a folder update eligibility. The
    active tab takes precedence even after a newer background tab opens.
-3. The switcher asks for a prefix or the whole walk. Rust skips hidden
-   agents and sleeping pins, collapses eligible split partners and resolves
-   shared IDs in space order. Swift checks each returned position and ID
-   before using the live tab. A mismatch invokes the snapshot path.
+3. Separate recency indexes cover the current workspace and parked tabs.
+   A local walk reads the current index and split membership. A walk across
+   spaces merges both indexes, resolving duplicate IDs in space order.
+   Both skip hidden agents, sleeping pins and extra halves of splits.
 4. A contiguous insertion or removal updates the current index in place.
    Swift checks the unchanged prefix and suffix by object identity. Rust
    checks the old count and IDs and updates shifted positions. A reorder
    or a failed check rebuilds the affected row on the next read. Removing
    a tab detaches it even if a replacement uses the same saved ID.
-5. Rust advances the keyboard selection within the frozen switcher order
-   and computes the visible range. A separate attempt number identifies
-   each pending switch so an old first-frame callback cannot end a new one.
+5. The [keyboard switcher](../Rust/PhantomTabs/src/switch_walk.rs) freezes
+   the eligible order in Rust. Swift resolves only the current page of
+   cards against a copy-on-write snapshot and checks live ownership on
+   release. Preview tickets expire when the page changes. A separate
+   attempt number protects the first frame of each switch.
 6. When a tab closes, Rust ranks the previous page, opener and neighbors.
    Swift checks the live agent seal and requests the full list if the first
    eight are sealed. Mail can return straight to its own page. Closing the
@@ -60,6 +62,32 @@ within a minute stops automatic reloading. Requested exits and failures
 that affect multiple tabs together do not contribute. Swift rechecks the
 page, navigation and recovery attempt when delayed work returns. WebKit
 restores history and opens the address separately only if needed.
+
+## Repeated updates
+
+- The tab index tracks shared pins, agents and shells as tabs open, move
+  and close. The [activity panel](../Rust/PhantomTabs/src/agent_activity.rs)
+  combines those positions with session state, preserving window order
+  and treating terminals separately from ordinary pages grouped by site.
+  Swift rechecks the owner and current page. A shell behind a web page
+  stays attached to its tab.
+- The [terminal display state](../Rust/PhantomTabs/src/terminal_display.rs)
+  follows changes in foreground process, title, command and completion.
+  Spinner updates can reuse the previous title. The sidebar observes
+  message and indicator changes independently from progress.
+- A [folder refresh](../Rust/PhantomTabs/src/folder_refresh.rs) indexes
+  parents by object identity and repairs membership before laying out
+  the row. Visitors keep their home folders. Current and parked pins
+  retain distinct ownership even when a saved page ID reappears.
+- One [command search](../Rust/PhantomTabs/src/target_search.rs) pass
+  produces matches for folders, terminal workspaces, windows and chat
+  projects. Native scoring handles names outside the supported alphabet.
+- [Link rules](../Rust/PhantomTabs/src/link_routes.rs) have a reusable
+  host and wildcard index. Rule edits and priority changes invalidate it.
+  Swift parses URLs and verifies that a destination is available.
+- The [floating video window](../Rust/PhantomTabs/src/media_polls.rs)
+  has separate pending reads for progress, captions, chapters and subtitle
+  tracks. A late answer cannot clear a newer request.
 
 ## Ownership
 

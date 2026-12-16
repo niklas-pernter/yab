@@ -733,10 +733,14 @@ final class Floater {
                 // the page is only asked whether it still plays: a video
                 // that stops on its own brings the buttons back. Paused,
                 // nothing moves to be read twice a second either.
-                self.ticks += 1
                 let watched = self.controls?.near == true && self.controls?.playing == true
                 // Held up, it is read every tick, to say so and to stop.
+                #if PHANTOM_RUST
+                if self.polls.tick(watched: watched, held: self.hold.since != nil) { self.poll() }
+                #else
+                self.ticks += 1
                 if watched || self.hold.since != nil || self.ticks.isMultiple(of: 2) { self.poll() }
+                #endif
             }
         }
         if kind == .call {
@@ -756,8 +760,18 @@ final class Floater {
                 // Tucked away, the words aren't shown: the page isn't asked
                 // for them five times a second to draw nothing.
                 guard let self, !self.homing, self.blind?.isHidden != false, self.parked == nil else { return }
+                #if PHANTOM_RUST
+                // Skip invisible local subtitles and overlapping reads on
+                // busy pages. A missed answer eventually allows a retry.
+                guard !self.wordsOff, self.onWords != nil, let ticket = self.polls.read(.words) else { return }
+                #endif
                 self.onWords? { [weak self] words in
+                    #if PHANTOM_RUST
+                    guard let self, self.polls.settle(.words, ticket: ticket), !self.homing,
+                          self.blind?.isHidden != false, self.parked == nil else { return }
+                    #else
                     guard let self, self.blind?.isHidden != false else { return }
+                    #endif
                     // Words seen put the subtitles button up, for a page
                     // whose player keeps them to itself.
                     if !words.isEmpty { self.controls?.heard = true }
@@ -866,15 +880,19 @@ final class Floater {
 
     // MARK: - where the video is
 
+    #if PHANTOM_RUST
+    private var polls = PhantomMediaPolls()
+    #else
     private var ticks = 0
     /// A question to the page still out: one at a time, so a page slow to
     /// answer is never asked again behind its own back.
     private var asking = false
+    private var askedAt: CFTimeInterval = 0
+    #endif
     /// Until then, what the page says is from before the last seek and
     /// would pull the bar back to where it was.
     private var settling: CFTimeInterval = 0
 
-    private var askedAt: CFTimeInterval = 0
     /// Which window a question was asked for: an answer that comes back
     /// after it closed, or after another opened, is about nothing here.
     private var generation = 0
@@ -888,13 +906,22 @@ final class Floater {
     private func poll() {
         // A page that never answered at all, gone or busy, is asked again
         // after a while rather than never.
+        #if PHANTOM_RUST
+        guard !homing, blind?.isHidden != false, let onProgress,
+              let ticket = polls.read(.progress, settling: settling) else { return }
+        #else
         guard !asking || CACurrentMediaTime() - askedAt > 2, !homing, let onProgress else { return }
         asking = true
         askedAt = CACurrentMediaTime()
+        #endif
         let asked = generation
         onProgress { [weak self] head in
             guard let self, asked == self.generation else { return }
+            #if PHANTOM_RUST
+            guard self.polls.settle(.progress, ticket: ticket), !self.homing else { return }
+            #else
             self.asking = false
+            #endif
             // Between documents, what the page says is about the next one's
             // first video, as likely an advert as the film.
             guard var head, self.panel != nil, self.blind?.isHidden != false,
@@ -916,17 +943,37 @@ final class Floater {
 
     // MARK: - chapters
 
+    #if !PHANTOM_RUST
     /// The length the chapters were last asked for, how many times, and
     /// when: a new length is a new video, an advert before the film or the
     /// film after it, or the next one on YouTube.
     private var chaptersFor: (length: Double, tries: Int, at: CFTimeInterval)?
     private var askingChapters = false
+    #endif
 
     /// Asks once a video, and again a few seconds apart while the page has
     /// none to give: YouTube lists them a while after the video starts.
     /// After that, every so often while the buttons show, for a page that
     /// changed its list, or went on to a video as long as the last.
     private func chapter(_ head: Playhead) {
+        #if PHANTOM_RUST
+        guard onChapters != nil, let controls else { return }
+        let plan = polls.tracks(length: head.length, empty: controls.chapters.isEmpty, near: controls.near)
+        let fresh = plan.fresh
+        if fresh {
+            controls.chapters = []
+            controls.subtitles = nil
+            controls.heard = false
+            wordsOff = false
+        }
+        if plan.subtitles != 0 {
+            onSubtitles?(-2) { [weak self] found in
+                guard let self, self.polls.settle(.subtitles, ticket: plan.subtitles), let found else { return }
+                self.controls?.subtitles = found
+            }
+        }
+        guard plan.chapters != 0 else { return }
+        #else
         guard onChapters != nil, !askingChapters, let controls else { return }
         let now = CACurrentMediaTime()
         var fresh = false
@@ -954,12 +1001,17 @@ final class Floater {
         askSubtitles()
         guard head.length > 0 else { return }
         askingChapters = true
+        #endif
         let asked = generation, length = head.length
         onChapters? { [weak self] list in
             guard let self, asked == self.generation else { return }
+            #if PHANTOM_RUST
+            guard self.polls.settle(.chapters, ticket: plan.chapters) else { return }
+            #else
             self.askingChapters = false
             // Asked for another video than the one playing now.
             guard let current = self.chaptersFor, abs(current.length - length) < 1 else { return }
+            #endif
             let fitted = Chapter.fitted(list, length: length)
             // Asked again of the same video, a page that has put its list
             // away for a moment, a panel drawn anew, keeps the one it had.
@@ -968,6 +1020,7 @@ final class Floater {
         }
     }
 
+    #if !PHANTOM_RUST
     private func askSubtitles() {
         let asked = generation
         onSubtitles?(-2) { [weak self] found in
@@ -975,6 +1028,8 @@ final class Floater {
             self.controls?.subtitles = found
         }
     }
+
+    #endif
 
     /// Off (-1) or that track. A page with no tracks to choose from only
     /// has its words drawn here or not.
@@ -988,9 +1043,15 @@ final class Floater {
         }
         // Shown at once as asked; the page's answer puts it right.
         controls.subtitles = Subtitles(tracks: known.tracks, now: choice, spoken: known.spoken)
+        #if PHANTOM_RUST
+        guard let ticket = polls.read(.subtitles) else { return }
+        #endif
         let asked = generation
         onSubtitles?(choice) { [weak self] found in
             guard let self, asked == self.generation else { return }
+            #if PHANTOM_RUST
+            guard self.polls.settle(.subtitles, ticket: ticket) else { return }
+            #endif
             if let found { self.controls?.subtitles = found }
             if choice < 0 { self.captions?.text = "" }
         }
@@ -1089,6 +1150,10 @@ final class Floater {
     /// A step or a seek from here: waited on from now, said a little
     /// sooner than a stall.
     private func seeked() {
+        #if PHANTOM_RUST
+        // The next reading must belong to the new playhead.
+        polls.reset(progressOnly: true)
+        #endif
         hold.seeked(at: CACurrentMediaTime())
         showHold()
     }
@@ -1153,6 +1218,9 @@ final class Floater {
 
     /// Covers the page, or shows it again.
     func cover(_ on: Bool) {
+        #if PHANTOM_RUST
+        if on { polls.reset() }
+        #endif
         blind?.isHidden = !on
         // The old document's words have gone with it.
         if on { captions?.text = "" }
@@ -1215,9 +1283,13 @@ final class Floater {
         ticker?.invalidate()
         ticker = nil
         generation += 1
+        #if PHANTOM_RUST
+        polls.reset()
+        #else
         asking = false
         askingChapters = false
         chaptersFor = nil
+        #endif
         seeking = false
         retrying = false
         waitingSeek = nil

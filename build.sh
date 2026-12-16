@@ -312,10 +312,18 @@ if [ "$PHANTOM" = 1 ]; then
     _phantom_player_new _phantom_player_free _phantom_player_rules _phantom_player_heard \
     _phantom_player_promote _phantom_player_sources _phantom_player_plan \
     _phantom_stuck_probe _phantom_stuck_front _phantom_stuck_memory _phantom_stuck_window \
+    _phantom_core_activity _phantom_display_event _phantom_display_same_title \
+    _phantom_link_routes_new _phantom_link_routes_free _phantom_link_routes_best \
+    _phantom_media_tick _phantom_media_read _phantom_media_settle \
+    _phantom_media_tracks _phantom_media_reset \
+    _phantom_folder_settle _phantom_switch_walk_new _phantom_switch_walk_free \
+    _phantom_switch_walk_open _phantom_switch_walk_drop _phantom_switch_walk_page \
+    _phantom_switch_walk_request _phantom_switch_walk_settle _phantom_target_search \
+    _phantom_activity_summary _phantom_activity_workers _phantom_activity_lines \
     _phantom_stage_openings_new _phantom_stage_openings_free _phantom_stage_openings_mark \
     _phantom_stage_openings_check _phantom_stage_openings_copy _phantom_stage_openings_restore \
     _phantom_stage_still _phantom_stage_switch _phantom_stage_plan _phantom_stage_refresh \
-    _phantom_core_page _phantom_core_parked \
+    _phantom_core_page _phantom_core_parked _phantom_core_shared \
     _phantom_page_ends_new _phantom_page_ends_free _phantom_page_ends_settle \
     _phantom_page_termination _phantom_page_revival _phantom_page_load \
     _phantom_ext_groups_new _phantom_ext_groups_free _phantom_ext_groups_diff \

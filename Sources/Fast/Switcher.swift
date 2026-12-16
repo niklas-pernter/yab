@@ -55,10 +55,22 @@ final class Switcher: ObservableObject {
     /// The tabs, most recently looked at first, the one you are on leads.
     /// Taken once when ⌃Tab is first pressed: looking at a tab moves it to the
     /// front, and a list that reshuffled under the walk would be no list.
+    #if PHANTOM_RUST
+    private let walk = PhantomSwitchWalk()
+    var order: [Tab] { walk.order }
+    var count: Int { walk.count }
+    var visibleTabs: [Tab] { walk.visible }
+    var homes: [Tab.ID: Space] { walk.homes }
+    func tile(at index: Int) -> Tab? { walk.tile(at: index) }
+    #else
     @Published private(set) var order: [Tab] = []
+    var count: Int { order.count }
+    var visibleTabs: [Tab] { visibleIndices.map { order[$0] } }
+    func tile(at index: Int) -> Tab? { order.indices.contains(index) ? order[index] : nil }
     /// The space each tab of another space is in, by tab: going to one goes
     /// there first, and its tile wears that space's emoji.
     private(set) var homes: [Tab.ID: Space] = [:]
+    #endif
     /// Where the walk has got to.
     #if PHANTOM_RUST
     @Published private var cursor = PhantomCursor()
@@ -111,11 +123,11 @@ final class Switcher: ObservableObject {
 
     /// True from the first ⌃Tab until ⌃ is let go of.
     private(set) var open = false
-    var picked: Tab? { order.indices.contains(at) ? order[at] : nil }
+    var picked: Tab? { tile(at: at) }
 
     var visibleIndices: Range<Int> {
         #if PHANTOM_RUST
-        return min(cursor.lower, order.count)..<min(cursor.upper, order.count)
+        return min(cursor.lower, count)..<min(cursor.upper, count)
         #else
         let start = min((max(0, at) / Self.most) * Self.most, order.count)
         return start..<min(start + Self.most, order.count)
@@ -123,6 +135,24 @@ final class Switcher: ObservableObject {
     }
 
     private func pictureVisibleTabs(refresh: Bool = false) {
+        #if PHANTOM_RUST
+        if walk.page(visibleIndices) {
+            let kept = pictures.filter { id, _ in walk.visible.contains { $0.id == id } }
+            if kept.count != pictures.count { pictures = kept }
+        }
+        guard walk.visible.count == visibleIndices.count else { end(); return }
+        lazy var width = (SwitcherStrip.on ? SwitcherStrip.tile.width : Self.tile.width) * 2
+        for index in visibleIndices {
+            guard let tab = walk.tile(at: index), refresh || pictures[tab.id] == nil else { continue }
+            let ticket = walk.request(index)
+            guard ticket != 0 else { continue }
+            tab.glance(width: width) { [weak self, weak tab] image in
+                guard let self, self.walk.settle(index, ticket), self.open,
+                      let image, let tab, self.walk.tile(at: index) === tab else { return }
+                self.pictures[tab.id] = image
+            }
+        }
+        #else
         let visible = Set(visibleIndices.map { order[$0].id })
         pictures = pictures.filter { visible.contains($0.key) }
         for index in visibleIndices {
@@ -134,23 +164,33 @@ final class Switcher: ObservableObject {
                 self.pictures[tab.id] = image
             }
         }
+        #endif
     }
 
-    fileprivate func begin(_ tabs: [Tab], direction: Int, leads: Bool, homes: [Tab.ID: Space] = [:]) {
-        open = true
+    fileprivate func begin(in browser: Browser, direction: Int) {
+        #if PHANTOM_RUST
+        walk.open(in: browser, all: browser.spacesShown && SwitchReach.current == .everySpace)
+        guard count > 0 else { walk.end(); return }
+        let leads = walk.leads(browser.activeID)
+        #else
+        let (tabs, homes) = browser.recentTabs(limit: nil)
+        guard !tabs.isEmpty else { return }
+        let leads = tabs.first?.id == browser.activeID
         self.homes = homes
+        #endif
+        open = true
         pointerAtOpen = NSEvent.mouseLocation
         pointerMoved = false
-        order = tabs
         #if PHANTOM_RUST
-        cursor = phantom_begin(tabs.count, leads, direction, Self.most)
-        // pictureVisibleTabs immediately trims to the five visible IDs.
+        cursor = phantom_begin(count, leads, direction, Self.most)
         #else
+        order = tabs
         at = direction > 0 ? min(leads ? 1 : 0, tabs.count - 1) : tabs.count - 1
         let wanted = Set(tabs.map(\.id))
         pictures = pictures.filter { wanted.contains($0.key) }
         #endif
         pictureVisibleTabs(refresh: true)
+        guard open else { return }
         let reveal = DispatchWorkItem { [weak self] in
             guard let self, self.open else { return }
             self.showing = true
@@ -162,7 +202,7 @@ final class Switcher: ObservableObject {
     /// The pointer over a tile: it is the one picked once the pointer has
     /// moved, and letting go of ⌃ lands there, no click needed.
     func point(at index: Int) {
-        guard open, order.indices.contains(index) else { return }
+        guard open, tile(at: index) != nil else { return }
         if !pointerMoved {
             let now = NSEvent.mouseLocation
             guard hypot(now.x - pointerAtOpen.x, now.y - pointerAtOpen.y) > 2 else { return }
@@ -177,7 +217,7 @@ final class Switcher: ObservableObject {
     }
 
     fileprivate func step(_ by: Int, vertically: Bool = false) {
-        guard order.count > 1 else { return }
+        guard count > 1 else { return }
         #if PHANTOM_RUST
         cursor = phantom_advance(cursor, by, vertically ? max(1, across) : 0, Self.most)
         #else
@@ -197,13 +237,17 @@ final class Switcher: ObservableObject {
     }
 
     fileprivate func drop(_ tab: Tab) {
+        #if PHANTOM_RUST
+        guard picked === tab else { return }
+        let index = at
+        walk.drop(at: index)
+        pictures[tab.id] = nil
+        cursor = phantom_pick(cursor, index, true, Self.most)
+        #else
         guard let index = order.firstIndex(where: { $0.id == tab.id }) else { return }
         order.remove(at: index)
         homes[tab.id] = nil
         pictures[tab.id] = nil
-        #if PHANTOM_RUST
-        cursor = phantom_pick(cursor, index, true, Self.most)
-        #else
         if at > index || at == order.count { at = max(0, at - 1) }
         #endif
         pictureVisibleTabs()
@@ -223,13 +267,22 @@ final class Switcher: ObservableObject {
         guard !open else { return }
         tab.glance(width: SwitcherStrip.tile.width * 2) { [weak self] image in
             guard let self, let image else { return }
+            #if PHANTOM_RUST
+            // A prefetch begun in the foreground can finish after a walk
+            // opens. It must not displace a newer picture or a different page.
+            if self.open && (!self.walk.visible.contains(where: { $0 === tab }) || self.pictures[tab.id] != nil) { return }
+            #endif
             self.pictures[tab.id] = image
             self.remembered.removeAll { $0 == tab.id }
             self.remembered.append(tab.id)
             // The few a walk can show, and no more pictures than that.
             while self.remembered.count > Self.most * 2 {
                 let gone = self.remembered.removeFirst()
+                #if PHANTOM_RUST
+                if !self.open || !self.walk.visible.contains(where: { $0.id == gone }) { self.pictures[gone] = nil }
+                #else
                 if !self.open || !self.order.contains(where: { $0.id == gone }) { self.pictures[gone] = nil }
+                #endif
             }
         }
     }
@@ -241,7 +294,12 @@ final class Switcher: ObservableObject {
         open = false
         // Gone at once, as Arc's: the page you land on is what you look at.
         showing = false
+        #if PHANTOM_RUST
+        walk.end()
+        cursor = PhantomCursor()
+        #else
         order = []
+        #endif
     }
 }
 
@@ -316,13 +374,8 @@ extension Browser {
     /// takes one more step while ⌃ stays down.
     func switchStep(_ direction: Int) {
         guard switcher.open else {
-            let (recent, homes) = recentTabs(limit: nil)
-            guard !recent.isEmpty else { return }
             // On a sleeping pin, the first step is the latest of the rest.
-            // With the one you are on alone, held, the grid still comes up
-            // with its one tile, so the key never seems dead.
-            let leads = recent.first?.id == activeID
-            switcher.begin(recent, direction: direction, leads: leads, homes: homes)
+            switcher.begin(in: self, direction: direction)
             return
         }
         switcher.step(direction)
@@ -346,13 +399,34 @@ extension Browser {
         let home = target.flatMap { switcher.homes[$0.id] }
         switcher.end()
         guard let target else { return }
+        #if PHANTOM_RUST
+        if currentSlot(of: target) != nil { return select(target) }
+        guard let home, stillParked(target, in: home) else { return }
+        parked[home.id]?.active = target.id
+        switchSpace(to: home.id)
+        if activeID != target.id, currentSlot(of: target) != nil { select(target) }
+        #else
         if tabs.contains(where: { $0.id == target.id }) { return select(target) }
         // Another space's: it comes back on this tab, and the space comes.
         guard let home, parked[home.id]?.tabs.contains(where: { $0.id == target.id }) == true else { return }
         parked[home.id]?.active = target.id
         switchSpace(to: home.id)
         if activeID != target.id, tabs.contains(where: { $0.id == target.id }) { select(target) }
+        #endif
     }
+
+    #if PHANTOM_RUST
+    /// A row can move while Control is held. Never land on or close a new
+    /// native page just because it reused the saved ID in the old tile.
+    private func stillParked(_ tab: Tab, in home: Space) -> Bool {
+        guard let row = parked[home.id] else { return false }
+        if let hit = browserCore.parkedHit(in: self, for: .id(tab.id)), !hit.ambiguous {
+            return hit.found && spaces.indices.contains(hit.space) && spaces[hit.space].id == home.id
+                && row.tabs.indices.contains(hit.slot) && row.tabs[hit.slot] === tab
+        }
+        return row.tabs.first { $0.id == tab.id } === tab
+    }
+    #endif
 
     /// Escape, or the app losing the keyboard with ⌃ still down: stay put.
     func cancelSwitch() {
@@ -366,8 +440,16 @@ extension Browser {
         guard let tab = switcher.picked else { return }
         let home = switcher.homes[tab.id]
         switcher.drop(tab)
+        #if PHANTOM_RUST
+        if let home {
+            if stillParked(tab, in: home) { closeParked(tab, in: home.id) }
+        } else if currentSlot(of: tab) != nil {
+            close(tab)
+        }
+        #else
         if let home { closeParked(tab, in: home.id) } else { close(tab) }
-        if switcher.order.isEmpty { cancelSwitch() }
+        #endif
+        if switcher.count == 0 { cancelSwitch() }
     }
 }
 
@@ -407,7 +489,7 @@ struct SwitcherPanel: View {
     /// As many across as fit, never more than five: one row, as Arc's.
     private func columns(in width: CGFloat) -> Int {
         let fits = Int((width - 48) / (Switcher.tile.width + Self.gap + Self.pad * 2))
-        return max(1, min(Switcher.columns, fits, switcher.order.count))
+        return max(1, min(Switcher.columns, fits, switcher.count))
     }
 
     private static let gap: CGFloat = 1
@@ -419,22 +501,23 @@ struct SwitcherPanel: View {
 
     private func grid(_ across: Int) -> some View {
         let rows = stride(from: switcher.visibleIndices.lowerBound, to: switcher.visibleIndices.upperBound, by: across).map {
-            Array(switcher.order.indices[$0..<min($0 + across, switcher.visibleIndices.upperBound)])
+            Array($0..<min($0 + across, switcher.visibleIndices.upperBound))
         }
         return VStack(alignment: .leading, spacing: Self.gap) {
             ForEach(rows, id: \.first) { row in
                 HStack(spacing: Self.gap) {
                     ForEach(row, id: \.self) { index in
-                        let tab = switcher.order[index]
-                        Tile(
-                            tab: tab,
-                            home: switcher.homes[tab.id]?.icon,
-                            picture: switcher.pictures[tab.id],
-                            picked: index == switcher.at,
-                            glassy: glassy,
-                            point: { switcher.point(at: index) }
-                        )
-                        .onTapGesture { browser.landSwitch(on: tab) }
+                        if let tab = switcher.tile(at: index) {
+                            Tile(
+                                tab: tab,
+                                home: switcher.homes[tab.id]?.icon,
+                                picture: switcher.pictures[tab.id],
+                                picked: index == switcher.at,
+                                glassy: glassy,
+                                point: { switcher.point(at: index) }
+                            )
+                            .onTapGesture { browser.landSwitch(on: tab) }
+                        }
                     }
                 }
             }

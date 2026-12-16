@@ -29,8 +29,14 @@ enum AgentRow {
     /// pinned or put in a folder of yours. A tab of yours the agent was let
     /// into (TabReuse) stays yours, where it is.
     static func holds(_ tab: Tab) -> Bool {
-        guard on, tab.bench, tab.pin == nil, !tab.kept, tab.nest == nil, let id = tab.agent else { return false }
-        return rowed(Agents.shared.session(Agents.shared.root(of: id)))
+        on && owner(of: tab) != nil
+    }
+
+    /// Use after the preference check. Resolve a child only once per pass.
+    static func owner(of tab: Tab) -> Agents.Session? {
+        guard tab.bench, tab.pin == nil, !tab.kept, tab.nest == nil, let id = tab.agent else { return nil }
+        let root = Agents.shared.session(Agents.shared.root(of: id))
+        return rowed(root) ? root : nil
     }
 
     /// Whose tabs go behind the row: a routine's run, an agent that came on
@@ -86,6 +92,9 @@ enum AgentRow {
     /// first, then by when they began.
     static func workers(in browser: Browser) -> [Worker] {
         guard on else { return [] }
+        #if PHANTOM_RUST
+        return PhantomAgentActivity(browser, for: .workers).workers()
+        #else
         let agents = Agents.shared
         var order: [String] = []
         var tabs: [String: [Tab]] = [:]
@@ -100,6 +109,7 @@ enum AgentRow {
         }
         let found = order.compactMap { id in agents.session(id).map { Worker(session: $0, tabs: tabs[id] ?? []) } }
         return found.filter(\.busy) + found.filter { !$0.busy }
+        #endif
     }
 
     /// The row's words for what it shows.
@@ -114,6 +124,9 @@ enum AgentRow {
     static func shown(in browser: Browser) -> Shown? {
         guard on, !browser.inMail else { return nil }
         if let active = browser.active, holds(active) { return .front(active) }
+        #if PHANTOM_RUST
+        return PhantomAgentActivity(browser, for: .summary).shown()
+        #else
         let held = browser.tabs.filter(holds)
         // An agent in a terminal counts too, in whichever space its tab is.
         let terminals = TerminalSession.tabs(from: browser)
@@ -126,6 +139,7 @@ enum AgentRow {
         case 1: return .working(busy[0])
         default: return .working("\(busy.count) agents")
         }
+        #endif
     }
 }
 
@@ -238,7 +252,7 @@ struct AgentRowView: View {
     private func tip(_ shown: AgentRow.Shown) -> String {
         switch shown {
         case .asks(let tab), .front(let tab):
-            if let terminal = tab.terminal { return terminal.status?.message ?? tab.label }
+            if let terminal = tab.terminal { return terminal.statusMessage ?? tab.label }
             let name = agents.session(agents.root(of: tab.agent)).map { $0.title ?? $0.name } ?? ""
             if let ask = tab.handoff { return name.isEmpty ? ask : "\(name) needs you · \(ask)" }
             return name
@@ -446,7 +460,12 @@ struct AgentRowPanel: View {
     }
 
     private func close(_ line: AgentRow.Line) {
+        #if PHANTOM_RUST
+        // A tab can have opened a shell since the panel was drawn.
+        for tab in line.tabs where !tab.holdsTerminal { browser.close(tab) }
+        #else
         for tab in line.tabs { browser.close(tab) }
+        #endif
     }
 
     private func pick(_ lines: [AgentRow.Line]) {
@@ -540,6 +559,9 @@ extension AgentRow {
     /// or site: what asks, then what works, then the rest newest first.
     static func lines(in browser: Browser, query: String = "") -> [Line] {
         let words = query.trimmingCharacters(in: .whitespaces).lowercased()
+        #if PHANTOM_RUST
+        return PhantomAgentActivity(browser, for: .lines, query: words).lines()
+        #else
         func found(_ tab: Tab) -> Bool {
             words.isEmpty || tab.label.lowercased().contains(words) || (tab.address?.host()?.lowercased().contains(words) ?? false)
         }
@@ -586,6 +608,7 @@ extension AgentRow {
         }
         earlier.sort { ($0.tab?.touched ?? .distantPast) > ($1.tab?.touched ?? .distantPast) }
         return asks + working + earlier
+        #endif
     }
 
     /// Picked: its tab in front, or a tab-less run's chat.
