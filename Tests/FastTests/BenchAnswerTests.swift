@@ -1,4 +1,5 @@
 import CoreGraphics
+import Darwin
 import Foundation
 import XCTest
 @testable import Fast
@@ -8,6 +9,16 @@ import XCTest
 // empty and the next call refused.
 
 final class BenchAnswerTests: XCTestCase {
+    func testSocketStaysNonblockingAndClosesOnShellExec() {
+        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return XCTFail("Could not open a local socket") }
+        defer { close(fd) }
+        XCTAssertTrue(Bench.prepareSocket(fd))
+        XCTAssertEqual(fcntl(fd, F_GETFD) & FD_CLOEXEC, FD_CLOEXEC)
+        XCTAssertEqual(fcntl(fd, F_GETFL) & O_NONBLOCK, O_NONBLOCK)
+        XCTAssertFalse(Bench.prepareSocket(-1))
+    }
+
     func testWholeNumbersOfPlacesThatArentFinite() {
         XCTAssertEqual(Bench.whole(12.6), 13)
         XCTAssertEqual(Bench.whole(-4.4), -4)

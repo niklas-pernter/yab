@@ -588,10 +588,38 @@ def paint(root, files):
         files[name + ".swift"] += "\n" + code
 
 
+def frame_driver(root):
+    text = checked(root / "Apple/FrameDriver.swift",
+                   "c529cd0a7ae899d1525bcaad14665cae2c9d282cd36b45555ace54c2b3861a3a")
+    start = text.index("    private struct State: Sendable {")
+    end = text.index("    private func schedule(_ sink:", start)
+    bridge = (Path(__file__).parent / "phantom/FrameSignal.swift").read_text()
+    text = text[:start] + bridge + "\n\n" + text[end:]
+    # Arm suspension before stopping the display link. On reattach consume
+    # hidden output synchronously, before the first tick can paint stale rows.
+    text = text.replace("        visibilitySuspended = shouldSuspend\n",
+                        "        visibilitySuspended = shouldSuspend\n"
+                        "        if changed { signal.setSuspended(shouldSuspend) }\n", 1)
+    text = text.replace("        if !shouldSuspend {\n",
+                        "        if !shouldSuspend {\n            consumeSignalOnMain()\n", 1)
+    return "import PhantomTabs\n" + text + """
+#if os(macOS)
+extension LocalProcessTerminalView {
+    // This view's scroll delegate is empty. Cursor and scroller presentation
+    // can wait for the window, independently of PTY parsing and agent events.
+    @MainActor public func deferHiddenPresentation() {
+        frameSignal.deferHiddenUpdates()
+    }
+}
+#endif
+"""
+
+
 def prepare(scratch, reference_store=False, reference_grid=False, reference_screen=False,
             reference_resize=False, reference_scroll=False, reference_paint=False):
     root = scratch.resolve() / "checkouts/SwiftTerm/Sources/SwiftTerm"
-    files = {"CircularList.swift": ring(checked(root / "CircularList.swift", LIST)),
+    files = {"Apple/FrameDriver.swift": frame_driver(root),
+             "CircularList.swift": ring(checked(root / "CircularList.swift", LIST)),
              "ByteRunScanner.swift": scanner(checked(root / "ByteRunScanner.swift", SCANNER)),
              "CsiParameters.swift": parameters(checked(root / "CsiParameters.swift", PARAMETERS)),
              "EscapeSequenceParser.swift": parser(checked(root / "EscapeSequenceParser.swift", PARSER)),

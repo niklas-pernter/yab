@@ -5,10 +5,15 @@ use super::{phantom_foreground, phantom_poll, Foreground};
 #[derive(Default)]
 pub struct Watch {
     sampled: f64,
+    directory_sampled: f64,
     shell: i32,
     group: i32,
     retry: bool,
 }
+
+const CLOCK: u8 = 1;
+const PARKED_CLOCK: u8 = 2;
+const PROGRESS: u8 = 3;
 
 /// # Safety
 /// Pass exclusive initialized state and a PTY query which cannot reenter this watch.
@@ -18,7 +23,7 @@ pub unsafe extern "C" fn phantom_watch(
     shell: i32,
     fd: i32,
     now: f64,
-    periodic: bool,
+    source: u8,
     unresolved: bool,
     get_group: extern "C" fn(i32) -> i32,
 ) -> Foreground {
@@ -32,8 +37,12 @@ pub unsafe extern "C" fn phantom_watch(
     // A newly launched program can publish its first title before its
     // arguments are available. Retry once on the shared clock, never on
     // every title or progress event.
+    let periodic = matches!(source, CLOCK | PARKED_CLOCK);
     let retry = periodic && unresolved && watch.retry;
-    if !replaced && !retry && !phantom_poll(watch.sampled, now, periodic) {
+    // Repeated progress from the same running job can reuse a recent PTY
+    // sample. The report itself still reaches the tab immediately.
+    let reusable = periodic || (source == PROGRESS && watch.group != 0 && !unresolved);
+    if !replaced && !retry && !phantom_poll(watch.sampled, now, reusable) {
         return idle;
     }
     let group = get_group(fd);
@@ -51,6 +60,17 @@ pub unsafe extern "C" fn phantom_watch(
         watch.retry = false;
     } else if !unresolved {
         watch.retry = false;
+    }
+    // Keep detecting foreground jobs every tick. Only the separate directory
+    // lookup for a parked, unchanged prompt can wait until the next refresh.
+    if source == PARKED_CLOCK
+        && !plan.command
+        && (0.0..4.0).contains(&(now - watch.directory_sampled))
+    {
+        plan.directory = false;
+    }
+    if plan.directory {
+        watch.directory_sampled = now;
     }
     watch.sampled = now;
     watch.shell = shell;
@@ -143,7 +163,34 @@ mod tests {
         periodic: bool,
         missing: bool,
     ) -> Foreground {
-        unsafe { phantom_watch(watch, 10, reported, time, periodic, missing, echo) }
+        unsafe { phantom_watch(watch, 10, reported, time, u8::from(periodic), missing, echo) }
+    }
+
+    #[test]
+    fn parked_prompts_skip_only_redundant_directory_reads() {
+        let mut watch = Watch::default();
+        let mut sample = |group, time, source| unsafe {
+            phantom_watch(&mut watch, 10, group, time, source, false, echo)
+        };
+        assert!(sample(10, 1., PARKED_CLOCK).directory);
+        assert!(!sample(10, 2., PARKED_CLOCK).directory);
+        assert!(sample(10, 5., PARKED_CLOCK).directory);
+        assert!(sample(25, 6., PARKED_CLOCK).command);
+        assert!(sample(10, 7., PARKED_CLOCK).directory);
+        assert!(sample(10, 8., CLOCK).directory);
+        assert!(sample(10, 8.01, 0).directory);
+    }
+
+    #[test]
+    fn progress_reuses_the_group_but_events_and_replacements_preempt_it() {
+        let mut watch = Watch::default();
+        assert!(poll(&mut watch, 25, 1., false, false).command);
+        let progress = unsafe { phantom_watch(&mut watch, 10, 99, 1.1, PROGRESS, false, echo) };
+        assert_eq!(progress.group, 25);
+        assert!(!progress.command && !progress.directory);
+        assert!(poll(&mut watch, 99, 1.11, false, false).command);
+        let later = unsafe { phantom_watch(&mut watch, 10, 10, 1.5, PROGRESS, false, echo) };
+        assert!(later.command && later.group == 0);
     }
 
     #[test]
@@ -176,7 +223,7 @@ mod tests {
         assert!(poll(&mut w, 26, 4., true, true).command);
         assert!(!poll(&mut w, 26, 5., true, false).command);
         // The same group number after shell replacement must still refresh.
-        let replacement = unsafe { phantom_watch(&mut w, 11, 26, 5.1, true, false, echo) };
+        let replacement = unsafe { phantom_watch(&mut w, 11, 26, 5.1, CLOCK, false, echo) };
         assert!(replacement.command && replacement.directory);
     }
 

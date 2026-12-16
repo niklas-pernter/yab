@@ -239,6 +239,7 @@ final class Bench {
 
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return }
+        guard Self.prepareSocket(fd) else { close(fd); return }
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
         let room = MemoryLayout.size(ofValue: address.sun_path)
@@ -260,8 +261,6 @@ final class Bench {
             unlink(path)
             return
         }
-        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
-
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
         source.setEventHandler { [weak self] in self?.accept() }
         source.resume()
@@ -286,6 +285,16 @@ final class Bench {
         }
     }
 
+    /// A request can start a terminal before the writer closes its socket.
+    /// If the shell inherits a copy, the caller waits for EOF until that
+    /// shell exits. Keep both the listener and every client in this process.
+    nonisolated static func prepareSocket(_ fd: Int32) -> Bool {
+        let flags = fcntl(fd, F_GETFD)
+        guard flags >= 0, fcntl(fd, F_SETFD, flags | FD_CLOEXEC) == 0 else { return false }
+        let status = fcntl(fd, F_GETFL)
+        return status >= 0 && fcntl(fd, F_SETFL, status | O_NONBLOCK) == 0
+    }
+
     /// Every caller waiting, not one per wake: the queue empties at once.
     private func accept() {
         while take() {}
@@ -295,6 +304,7 @@ final class Bench {
     private func take() -> Bool {
         let fd = Darwin.accept(listener, nil, nil)
         guard fd >= 0 else { return false }
+        guard Self.prepareSocket(fd) else { close(fd); return true }
         // Only this user. The file mode already says so; this says it again,
         // for the day the folder's permissions are not what they were.
         var uid = uid_t(0)
@@ -344,7 +354,6 @@ final class Bench {
             self.fd = fd
             self.handle = handle
             self.gone = gone
-            fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
             source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
             source.setEventHandler { [weak self] in self?.read() }
             source.resume()

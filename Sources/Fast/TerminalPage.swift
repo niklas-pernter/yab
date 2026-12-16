@@ -83,6 +83,9 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
         // The page's own ground and ink (Palette), light and dark.
         view.nativeBackgroundColor = Palette.NS.ground
         view.nativeForegroundColor = Palette.NS.ink
+        #if PHANTOM_RUST
+        view.deferHiddenPresentation()
+        #endif
         // A test world's window is often behind others, and its pictures
         // are taken there: drawn all the same.
         if Store.testing { view.suspendsRenderingWhenNotVisible = false }
@@ -197,13 +200,14 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
 
     /// Title and status callbacks publish after sampling a possible process change.
     @discardableResult
-    private func look(periodic: Bool = false, checkUnseen: Bool = true) -> Bool {
+    private func look(periodic: Bool = false, progress: Bool = false, checkUnseen: Bool = true) -> Bool {
         guard let process = view.process, process.running else { return false }
         let shell = process.shellPid
         #if PHANTOM_RUST
         let unresolved = command?.isEmpty == true
+        let source: UInt8 = periodic ? (view.window == nil ? 2 : 1) : (progress ? 3 : 0)
         let plan = phantom_watch(&watch, shell, process.childfd, ProcessInfo.processInfo.systemUptime,
-                                 periodic, unresolved, tcgetpgrp)
+                                 source, unresolved, tcgetpgrp)
         let readDirectory = plan.directory
         #else
         let group = tcgetpgrp(process.childfd)
@@ -304,8 +308,11 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
     func programStatusChanged(source: TerminalView, records: [TerminalProgramStatus]) {
         // Of several, the one that most needs you leads: asking, failed, at work, done.
         #if PHANTOM_RUST
-        let commandChanged = look(checkUnseen: false)
         let lead = PhantomTerminals.lead(in: records)
+        let progress = lead?.state == .working && status?.state == .working
+            && lead?.id == status?.id && lead?.effectiveApp == status?.effectiveApp
+            && lead?.title == status?.title
+        let commandChanged = look(progress: progress, checkUnseen: false)
         var titleChanged = false
         if lead?.title != status?.title {
             let next = PhantomTerminalDisplay.cleaned(lead?.title, matching: statusTitle)

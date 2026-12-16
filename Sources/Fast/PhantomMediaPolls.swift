@@ -13,6 +13,10 @@ struct PhantomMediaPolls {
         phantom_media_tick(&state, watched, held)
     }
 
+    mutating func captions(available: Bool, visible: Bool, enabled: Bool) -> Bool {
+        phantom_media_captions(&state, available, visible, enabled)
+    }
+
     mutating func read(_ channel: Channel, settling: Double = 0, at now: Double = CACurrentMediaTime()) -> UInt64? {
         let ticket = phantom_media_read(&state, channel.rawValue, now, settling)
         return ticket == 0 ? nil : ticket

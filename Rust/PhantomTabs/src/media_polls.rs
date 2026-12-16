@@ -130,6 +130,24 @@ pub unsafe extern "C" fn phantom_media_tick(state: *mut State, watched: bool, he
 }
 
 /// # Safety
+/// Borrow the window's exclusive media state on caption visibility changes.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_media_captions(
+    state: *mut State,
+    available: bool,
+    visible: bool,
+    enabled: bool,
+) -> bool {
+    if available && visible && enabled {
+        return true;
+    }
+    // A reply from before a tuck or a toggle must not redraw old words
+    // on resume. Keep progress, chapter and track-selection reads alive.
+    unsafe { &mut *state }.words = 0;
+    false
+}
+
+/// # Safety
 /// Borrow a live exclusive state. Times use the host's monotonic clock.
 #[no_mangle]
 pub unsafe extern "C" fn phantom_media_read(
@@ -144,11 +162,7 @@ pub unsafe extern "C" fn phantom_media_read(
 /// # Safety
 /// Borrow a live exclusive state. A late answer cannot release a newer read.
 #[no_mangle]
-pub unsafe extern "C" fn phantom_media_settle(
-    state: *mut State,
-    channel: u8,
-    ticket: u64,
-) -> bool {
+pub unsafe extern "C" fn phantom_media_settle(state: *mut State, channel: u8, ticket: u64) -> bool {
     unsafe { &mut *state }.settle(channel, ticket)
 }
 

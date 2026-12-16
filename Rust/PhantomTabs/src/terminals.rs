@@ -1,4 +1,5 @@
 //! Terminal policy. The host owns the PTY, shell and displayed strings.
+mod signal;
 mod watch;
 use super::read;
 

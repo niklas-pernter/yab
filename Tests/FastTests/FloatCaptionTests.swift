@@ -3,6 +3,35 @@ import Testing
 @testable import Fast
 
 struct FloatCaptionTests {
+    #if PHANTOM_RUST
+    @Test func hiddenCaptionsRetireOnlyTheirOwnRead() throws {
+        var polls = PhantomMediaPolls()
+        func ticket(_ channel: PhantomMediaPolls.Channel, at time: Double) throws -> UInt64 {
+            let issued = polls.read(channel, at: time)
+            return try #require(issued)
+        }
+        let progress = try ticket(.progress, at: 1)
+        let selection = try ticket(.subtitles, at: 1)
+        let old = try ticket(.words, at: 1)
+        let hidden = polls.captions(available: true, visible: false, enabled: true)
+        let shown = polls.captions(available: true, visible: true, enabled: true)
+        #expect(!hidden && shown)
+        let fresh = try ticket(.words, at: 1.1)
+        let staleReply = polls.settle(.words, ticket: old)
+        let freshReply = polls.settle(.words, ticket: fresh)
+        #expect(!staleReply && freshReply)
+        let keptProgress = polls.settle(.progress, ticket: progress)
+        let keptSelection = polls.settle(.subtitles, ticket: selection)
+        #expect(keptProgress && keptSelection)
+
+        let last = try ticket(.words, at: 1.2)
+        let disabled = polls.captions(available: true, visible: true, enabled: false)
+        let lateReply = polls.settle(.words, ticket: last)
+        let missing = polls.captions(available: false, visible: true, enabled: true)
+        #expect(!disabled && !lateReply && !missing)
+    }
+    #endif
+
     @MainActor private func page() throws -> JSContext {
         let context = try #require(JSContext())
         context.evaluateScript("""

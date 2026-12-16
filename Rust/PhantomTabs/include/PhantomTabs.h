@@ -443,10 +443,11 @@ size_t phantom_tidy_plan(const PhantomTidyTab *row, size_t count, const intptr_t
 typedef struct { int32_t group; bool command, directory; } PhantomForeground;
 PhantomForeground phantom_foreground(int32_t previous, int32_t shell, int32_t group);
 // Zero-initialize one watch per terminal. The callback reads the live PTY group.
-typedef struct { double sampled; int32_t shell, group; bool retry; } PhantomWatch;
+typedef struct { double sampled, directory_sampled; int32_t shell, group; bool retry; } PhantomWatch;
 typedef int32_t (*PhantomGetGroup)(int32_t);
+// Source: 0 event, 1 clock, 2 detached clock, 3 same-job progress.
 PhantomForeground phantom_watch(PhantomWatch *, int32_t shell, int32_t fd, double now,
-                                 bool periodic, bool unresolved, PhantomGetGroup);
+                                 uint8_t source, bool unresolved, PhantomGetGroup);
 // Command bytes replace the start of a KERN_PROCARGS2 response. Agents are
 // 0 unknown, 1 Claude Code, 2 Codex, 3 Gemini.
 typedef struct { size_t length; uint8_t agent; } PhantomProgram;
@@ -972,6 +973,14 @@ double phantom_word_score(const uint8_t *, size_t, const uint8_t *, size_t, cons
 size_t phantom_bookmarks(const uint8_t *, size_t, const size_t *, size_t, const uint8_t *, size_t, size_t *);
 bool phantom_poll(double last, double now, bool periodic);
 
+// Under SwiftTerm's signal lock. Event bits follow FrameDriverSignal.Events.
+typedef struct {
+    uint8_t pending;
+    bool scheduled, running, suspended, defer_updates, shutdown;
+} PhantomTerminalSignal;
+bool phantom_terminal_publish(PhantomTerminalSignal *, uint8_t events, bool connected);
+uint8_t phantom_terminal_take(PhantomTerminalSignal *);
+
 bool phantom_core_gather(PhantomCore *, const PhantomTreeTab *, size_t, const size_t *, size_t,
                          const PhantomID *, size_t, size_t *);
 // Allow three slots per visible ID plus two for the window's recent tabs.
@@ -1029,6 +1038,7 @@ typedef struct {
 } PhantomMediaState;
 typedef struct { uint64_t chapters, subtitles; bool fresh; } PhantomMediaTracks;
 bool phantom_media_tick(PhantomMediaState *, bool watched, bool held);
+bool phantom_media_captions(PhantomMediaState *, bool available, bool visible, bool enabled);
 // 0 progress, 1 caption text, 2 chapter list, 3 subtitle tracks or choice.
 uint64_t phantom_media_read(PhantomMediaState *, uint8_t channel, double now, double settling);
 bool phantom_media_settle(PhantomMediaState *, uint8_t channel, uint64_t ticket);

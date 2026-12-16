@@ -296,7 +296,8 @@ if [ "$PHANTOM" = 1 ]; then
     _phantom_agent_cleanup_acted _phantom_agent_cleanup_reply _phantom_agent_awake \
     _phantom_advance_line _phantom_line_shift _phantom_rotate_lines _phantom_shift_columns \
     _phantom_core_picks _phantom_core_range _phantom_core_bulk _phantom_tidy_answer _phantom_tidy_plan \
-    _phantom_watch _phantom_program _phantom_undo_row _phantom_undo_same_tabs _phantom_undo_pick \
+    _phantom_watch _phantom_program _phantom_terminal_publish _phantom_terminal_take \
+    _phantom_undo_row _phantom_undo_same_tabs _phantom_undo_pick \
     _phantom_put_away _phantom_reopen _phantom_refold _phantom_kept_spot \
     _phantom_pin_order _phantom_pin_match _phantom_pin_pairs \
     _phantom_split_edit _phantom_split_neighbor _phantom_cleanup_probe _phantom_cleanup_finish _phantom_cleanup_dust \
@@ -317,7 +318,7 @@ if [ "$PHANTOM" = 1 ]; then
     _phantom_core_reorder _phantom_core_counts \
     _phantom_core_activity _phantom_display_event _phantom_display_same_title _phantom_watch_directory _phantom_watch_refresh \
     _phantom_link_routes_new _phantom_link_routes_free _phantom_link_routes_best \
-    _phantom_media_tick _phantom_media_read _phantom_media_settle \
+    _phantom_media_tick _phantom_media_captions _phantom_media_read _phantom_media_settle \
     _phantom_media_tracks _phantom_media_reset _phantom_tune_page _phantom_tune_native \
     _phantom_query_walk_new _phantom_query_walk_free _phantom_query_walk_match \
     _phantom_page_update _phantom_page_lightness _phantom_page_tone \

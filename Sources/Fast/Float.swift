@@ -116,7 +116,9 @@ final class Floater {
     }
     /// Asked a few times a second, for the subtitles showing now, drawn by
     /// the window itself (`Captions`).
-    var onWords: ((@escaping (String) -> Void) -> Void)?
+    var onWords: ((@escaping (String) -> Void) -> Void)? {
+        didSet { refreshCaptionTimer() }
+    }
     /// The video's chapters, as the page lists them: YouTube's, or a
     /// <track kind="chapters"> of its own. Asked once a video, not with
     /// every reading. Always answers, none when it had nothing to say.
@@ -373,11 +375,14 @@ final class Floater {
     /// The page's own words to read for the subtitles. Chromium's native
     /// picture has none to give (its captions are the player's, in its
     /// state): nothing is asked for them five times a second (T386).
-    var pageWords = true
+    var pageWords = true {
+        didSet { if pageWords != oldValue { refreshCaptionTimer() } }
+    }
     private var captions: Captions?
-    /// Turned off here, for a page with no tracks to turn off: its words
-    /// are still read, never drawn.
-    private var wordsOff = false
+    /// Turned off here, for a page with no tracks to turn off.
+    private var wordsOff = false {
+        didSet { if wordsOff != oldValue { refreshCaptionTimer() } }
+    }
     private var frost: Frost?
     /// A video or call window's corners: the browser window's own
     /// (`Radius.window`), so a picture floating beside it reads as one of
@@ -752,9 +757,30 @@ final class Floater {
             }
             return refreshCall()
         }
+        #if PHANTOM_RUST
+        refreshCaptionTimer()
+        #else
+        guard pageWords else { return }
+        startListening()
+        #endif
+    }
+
+    private func refreshCaptionTimer() {
+        #if PHANTOM_RUST
+        let available = ticker != nil && kind == .video && pageWords && onWords != nil
+        let visible = !homing && blind?.isHidden == true && parked == nil
+        guard polls.captions(available: available, visible: visible, enabled: !wordsOff) else {
+            listening?.invalidate()
+            listening = nil
+            return
+        }
+        if listening == nil { startListening() }
+        #endif
+    }
+
+    private func startListening() {
         // Subtitles change with speech, and half a second behind it reads as
         // late; a fifth is under what an eye notices against a mouth.
-        guard pageWords else { return }
         listening = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 // Tucked away, the words aren't shown: the page isn't asked
@@ -1222,6 +1248,7 @@ final class Floater {
         if on { polls.reset() }
         #endif
         blind?.isHidden = !on
+        refreshCaptionTimer()
         // The old document's words have gone with it.
         if on { captions?.text = "" }
     }
@@ -1233,6 +1260,7 @@ final class Floater {
     func release() {
         guard panel != nil, !homing else { return }
         homing = true
+        refreshCaptionTimer()
         // Home, the player draws its own again.
         captions?.text = ""
         (page as? WKWebView)?.allowsMagnification = true
@@ -1250,6 +1278,8 @@ final class Floater {
     /// it takes it back on their next layout.
     func drop() {
         guard let panel else { return }
+        ticker?.invalidate()
+        ticker = nil
         if let liftedAt { WrappedLedger.shared.add(.pipMinutes, Date().timeIntervalSince(liftedAt) / 60) }
         liftedAt = nil
         remember(resting ?? panel.frame)
@@ -1280,8 +1310,6 @@ final class Floater {
         controls?.stopGlide()
         controls?.stopWatching()
         mediaMuted = false
-        ticker?.invalidate()
-        ticker = nil
         generation += 1
         #if PHANTOM_RUST
         polls.reset()
@@ -1448,7 +1476,12 @@ final class Floater {
 
     /// The side of the screen the window is tucked behind, or nil.
     private(set) var parked: FloatPark.Side? {
-        didSet { if (parked == nil) != (oldValue == nil) { placeLevel() } }
+        didSet {
+            if (parked == nil) != (oldValue == nil) {
+                placeLevel()
+                refreshCaptionTimer()
+            }
+        }
     }
     /// Out a little further while the pointer rests on the lip.
     private var peeking = false
