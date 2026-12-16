@@ -70,6 +70,22 @@ impl PartialEq for Rank {
 }
 impl Eq for Rank {}
 
+impl Rank {
+    /// Bitwise equality agrees with total_cmp, including signed zero.
+    fn move_clock(index: &mut BTreeSet<Self>, parked: bool, offset: usize, from: f64, to: f64) {
+        if from.to_bits() == to.to_bits() {
+            return;
+        }
+        let old = Self {
+            touched: from,
+            parked,
+            offset,
+        };
+        index.remove(&old);
+        index.insert(Self { touched: to, ..old });
+    }
+}
+
 #[derive(Default)]
 struct Pool {
     recent: BTreeSet<Rank>,
@@ -169,6 +185,41 @@ impl Browser {
         }
     }
 
+    // Only a unique front row can be spliced without replacing its epoch.
+    // Exact offsets distinguish two live occurrences with the same saved ID.
+    fn registration(
+        &self,
+        parked: bool,
+        offset: usize,
+        space: usize,
+        slot: usize,
+        id: Id,
+    ) -> Option<usize> {
+        let pool = if parked { &self.away } else { &self.front };
+        if let Some(record) = pool.records.get(offset) {
+            if record.id == id {
+                return (record.space == space && record.slot == slot).then_some(offset);
+            }
+        }
+        if parked || slot != offset || space != 0 || pool.first.len() != pool.records.len() {
+            return None;
+        }
+        pool.first.get(&id).copied()
+    }
+
+    fn touch(&mut self, parked: bool, offset: usize, touched: f64, awake: f64) {
+        let pool = if parked {
+            &mut self.away
+        } else {
+            &mut self.front
+        };
+        let tab = &mut pool.records[offset];
+        Rank::move_clock(&mut pool.recent, parked, offset, tab.touched, touched);
+        self.sleep.touch(tab, awake, parked, offset);
+        tab.touched = touched;
+        tab.awake = awake;
+    }
+
     fn patch(&mut self, parked: bool, offset: usize, update: Record) -> bool {
         let pool = if parked {
             &mut self.away
@@ -181,18 +232,13 @@ impl Browser {
         if old.id != update.id || old.slot != update.slot || old.space != update.space {
             return false;
         }
-        if old.touched.total_cmp(&update.touched) != Ordering::Equal {
-            pool.recent.remove(&Rank {
-                touched: old.touched,
-                parked,
-                offset,
-            });
-            pool.recent.insert(Rank {
-                touched: update.touched,
-                parked,
-                offset,
-            });
-        }
+        Rank::move_clock(
+            &mut pool.recent,
+            parked,
+            offset,
+            old.touched,
+            update.touched,
+        );
         if !parked {
             if old.shared != update.shared {
                 match self.shared.binary_search(&offset) {
@@ -677,18 +723,35 @@ pub unsafe extern "C" fn phantom_core_patch(
 ) -> bool {
     let window = unsafe { &mut *core };
     let mut record = record;
-    // Front registrations may have shifted during an insertion/removal.
-    // Parked slots remain relative to their own space and never shift.
-    let offset = if !parked && window.front.records.get(offset).map(|t| t.id) != Some(record.id) {
-        let Some(&slot) = window.front.first.get(&record.id) else {
-            return false;
-        };
-        record.slot = slot;
-        slot
-    } else {
-        offset
+    let Some(index) = window.registration(parked, offset, record.space, record.slot, record.id)
+    else {
+        return false;
     };
-    window.patch(parked, offset, record)
+    if index != offset {
+        record.slot = index;
+    }
+    window.patch(parked, index, record)
+}
+
+/// # Safety
+/// Exclusive live window. Use the original registration from this epoch.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_core_touch(
+    core: *mut Browser,
+    parked: bool,
+    offset: usize,
+    space: usize,
+    slot: usize,
+    id: IdWrapper,
+    touched: f64,
+    awake: f64,
+) -> bool {
+    let window = unsafe { &mut *core };
+    let Some(index) = window.registration(parked, offset, space, slot, id.bytes) else {
+        return false;
+    };
+    window.touch(parked, index, touched, awake);
+    true
 }
 
 /// # Safety

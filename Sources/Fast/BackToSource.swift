@@ -12,14 +12,29 @@ extension Browser {
     func backSource(for tab: Tab) -> Tab? {
         guard let id = tab.backLinkSource, id != tab.id,
               !tab.gone, tab.pin == nil, !tab.kept, !tab.bench else { return nil }
+        #if PHANTOM_RUST
+        return liveBackSource(id)
+        #else
         return (tabs + outside).first { $0.id == id && !$0.gone }
+        #endif
     }
+
+    #if PHANTOM_RUST
+    func liveBackSource(_ id: Tab.ID) -> Tab? {
+        if let first = tab(id: id) {
+            if !first.gone { return first }
+            // A replacement can reuse the old ID before the old object leaves.
+            if let next = tabs.first(where: { $0.id == id && !$0.gone }) { return next }
+        }
+        return outside.first { $0.id == id && !$0.gone }
+    }
+    #endif
 
     /// Closing or moving a source updates the toolbar and menu immediately,
     /// including a link whose source lives in a Small Window.
     func refreshBackSources() {
         #if PHANTOM_RUST
-        PhantomTransitions.refreshSources(outside.isEmpty ? tabs : tabs + outside)
+        PhantomTransitions.refreshSources(self)
         #else
         for tab in tabs + outside where tab.backLinkSource != nil {
             let available = backSource(for: tab) != nil

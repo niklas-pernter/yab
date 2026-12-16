@@ -56,6 +56,19 @@ extension Tab {
                          activityChanged: activityChanged)
         }
     }
+
+    /// A visit changes just the two clocks. Reuse the registered occurrence
+    /// in each window without reading its page, folder or agent state.
+    func touchCoreRows(at when: Date, awake: Double) {
+        guard !coreRows.isEmpty else { return }
+        let key = PhantomID(bytes: id.uuid)
+        let touched = when.timeIntervalSinceReferenceDate
+        for link in coreRows {
+            guard let epoch = link.epoch, let owner = epoch.owner else { continue }
+            owner.touch(key, touched: touched, awake: awake, offset: link.offset,
+                        space: link.space, slot: link.slot, in: epoch)
+        }
+    }
 }
 
 /// Rust owns value records. The Swift window retains the tabs and resolves
@@ -132,6 +145,14 @@ final class PhantomBrowserCore {
         }
         if activityChanged { activity.revision &+= 1 }
         if pinChanged && !epoch.parked { pinGrid.revision &+= 1 }
+    }
+
+    fileprivate func touch(_ id: PhantomID, touched: Double, awake: Double, offset: Int,
+                           space: Int, slot: Int, in epoch: PhantomRowEpoch) {
+        guard epoch === (epoch.parked ? parked : current) else { return }
+        if !phantom_core_touch(core, epoch.parked, offset, space, slot, id, touched, awake) {
+            if epoch.parked { invalidateParked() } else { invalidateRow() }
+        }
     }
 
     private func prepare(_ tabs: [Tab]) {

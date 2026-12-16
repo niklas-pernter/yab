@@ -489,6 +489,10 @@ void phantom_core_free(PhantomCore *);
 void phantom_core_replace(PhantomCore *, bool parked, const PhantomRecord *, size_t count);
 void phantom_core_splits(PhantomCore *, bool parked, const PhantomPair *, size_t count);
 bool phantom_core_patch(PhantomCore *, bool parked, size_t offset, PhantomRecord record);
+// Touch only the two clocks. A shifted front registration can follow its
+// unique ID. Parked and duplicate records require the original occurrence.
+bool phantom_core_touch(PhantomCore *, bool parked, size_t offset, size_t space, size_t slot,
+                        PhantomID id, double touched, double awake);
 void phantom_core_focus(PhantomCore *, const PhantomID *);
 size_t phantom_core_find(const PhantomCore *, PhantomID id);
 // Page keys are transient identity tokens, zero when a tab has no page.
@@ -813,6 +817,14 @@ double phantom_page_lightness(const uint8_t *rgba, size_t bytes);
 typedef struct { double red, green, blue; bool valid; } PhantomPageRGB;
 PhantomPageRGB phantom_page_tone(const uint8_t *rgba, size_t bytes, size_t width, size_t height);
 
+// One primary window. Each pin_end is a cumulative UTF-8 byte count.
+typedef struct PhantomShape PhantomShape;
+typedef struct { PhantomID id; size_t pin_end; bool kept; } PhantomShapeMember;
+PhantomShape *phantom_shape_new(void);
+void phantom_shape_free(PhantomShape *);
+bool phantom_shape_check(PhantomShape *, const PhantomShapeMember *, size_t count,
+                         const uint8_t *pins, size_t length, bool save);
+
 // Requests borrow the exact destination file key. The caller serializes all
 // access and retains the native row for each ticket through its batch.
 typedef struct PhantomSaves PhantomSaves;
@@ -1095,8 +1107,13 @@ PhantomMovePlan phantom_departure(PhantomDeparture *, size_t count, const Phanto
 typedef struct { bool pin, kept, discard, active; } PhantomArrival;
 typedef struct { size_t count; bool kept_active; } PhantomMerge;
 PhantomMerge phantom_arrival(const PhantomArrival *, size_t count, size_t existing, bool top, size_t *);
-typedef struct { PhantomID id, parent; bool linked, available, gone, eligible; } PhantomSource;
-size_t phantom_sources(const PhantomSource *, size_t count, size_t *changed);
+typedef struct {
+    PhantomID id, parent;
+    size_t slot;
+    bool eligible, available;
+} PhantomSourceLink;
+size_t phantom_source_links(PhantomSourceLink *links, size_t count,
+                            const PhantomID *live, size_t live_count);
 size_t phantom_core_after_close(const PhantomCore *, PhantomID leaving, const PhantomID *source,
                                 bool consecutive, bool mail, size_t *slots, size_t capacity);
 

@@ -317,6 +317,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     let id: UUID
     #if PHANTOM_RUST
     @ObservationIgnored var coreRows: [PhantomLinkToRow] = []
+    @ObservationIgnored var shapeWatch: PhantomShapeWatch?
     @ObservationIgnored var fieldName: PhantomTabName?
     #endif
     /// Browser-specific observers are replaced when this live tab moves to
@@ -710,6 +711,9 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     private(set) var address: URL? {
         willSet { relay.send(\.address, newValue) }
         didSet {
+            #if PHANTOM_RUST
+            if pending == nil { shapeWatch?.addressChanged(from: oldValue, to: address, pinned: pin != nil) }
+            #endif
             if address?.host() != oldValue?.host() { paceHiddenTimers() }
             if address != oldValue { Browser.visitMoved(self) }
             settleAddressFlags()
@@ -1783,6 +1787,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     func adopt() {
         bench = false
         #if PHANTOM_RUST
+        shapeWatch?.dirty = true
         updateCoreRows(activityChanged: true)
         #endif
         assistantSpace = nil
@@ -1997,6 +2002,9 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     var pin: String? {
         willSet { relay.send(\.pin, newValue) }
         didSet {
+            #if PHANTOM_RUST
+            if oldValue != pin { shapeWatch?.dirty = true }
+            #endif
             guard (oldValue == nil) != (pin == nil) else { return }
             #if PHANTOM_RUST
             updateCoreRows(pinChanged: true, activityChanged: bench)
@@ -2042,7 +2050,10 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         willSet { relay.send(\.kept, newValue) }
         didSet {
             #if PHANTOM_RUST
-            if oldValue != kept { updateCoreRows(activityChanged: bench) }
+            if oldValue != kept {
+                shapeWatch?.dirty = true
+                updateCoreRows(activityChanged: bench)
+            }
             #endif
             if oldValue != kept { settleHome() }
             if oldValue != kept, unopened { Tab.unopenedChanged.send(self) }
@@ -2102,6 +2113,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     private(set) var pending: URL? {
         didSet {
             #if PHANTOM_RUST
+            shapeWatch?.addressChanged(from: oldValue ?? address, to: pending ?? address, pinned: pin != nil)
             if (pending == nil) != (oldValue == nil) { updateCoreRows() }
             #endif
             if pending != oldValue { settleAddressFlags() }
@@ -4673,9 +4685,10 @@ final class Tab: ObservableObject, Identifiable, Relaying {
 
     func touch(at when: Date = Date()) {
         touched = when
-        touchedAwake = AwakeClock.since(when)
+        let awake = AwakeClock.since(when)
+        touchedAwake = awake
         #if PHANTOM_RUST
-        updateCoreRows()
+        touchCoreRows(at: when, awake: awake)
         #endif
     }
 

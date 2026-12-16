@@ -65,6 +65,14 @@ restores history and opens the address separately only if needed.
 
 ## Repeated updates
 
+- When focus moves, a [visit](../Rust/PhantomTabs/src/browser.rs) updates
+  the recency and awake-time indexes directly. The tab keeps its page,
+  opener and shell associations. A shifted tab can reuse its registration
+  if the ID still identifies a unique member of the current row.
+- [Back navigation](../Rust/PhantomTabs/src/transitions.rs) checks only
+  tabs linked to a source. Links from one page share an indexed lookup.
+  Rust returns the positions whose Back button availability changed,
+  including links to a page in a Small Window.
 - The tab index tracks shared pins, agents and shells as tabs open, move
   and close. The [activity panel](../Rust/PhantomTabs/src/agent_activity.rs)
   combines those positions with session state, preserving window order

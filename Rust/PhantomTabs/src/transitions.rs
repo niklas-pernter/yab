@@ -231,41 +231,68 @@ pub unsafe extern "C" fn phantom_arrival(
 
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
-pub struct Source {
+pub struct SourceLink {
     id: Id,
     parent: Id,
-    linked: bool,
-    available: bool,
-    gone: bool,
+    slot: usize,
     eligible: bool,
+    available: bool,
 }
 
-// Repeatedly scanning every tab for each open child used quadratic work
-// for a row of links. Include detached windows and ignore closed sources.
-fn changes(row: &[Source], out: &mut [usize]) -> usize {
-    let live: HashSet<_> = row.iter().filter(|t| !t.gone).map(|t| t.id).collect();
-    let mut count = 0;
-    for (i, t) in row.iter().enumerate() {
-        if !t.linked {
-            continue;
-        }
-        let available = t.eligible && !t.gone && t.parent != t.id && live.contains(&t.parent);
-        if t.available != available {
-            out[count] = i;
-            count += 1
+// Compact changes in place, preserving the original row and Small Window
+// slots even when several objects share an ID during a move.
+fn compact_links(links: &mut [SourceLink], present: impl Fn(&Id) -> bool) -> usize {
+    let mut changed = 0;
+    for i in 0..links.len() {
+        let link = links[i];
+        let available = link.eligible && link.parent != link.id && present(&link.parent);
+        if available != link.available {
+            links[changed] = SourceLink { available, ..link };
+            changed += 1;
         }
     }
-    count
+    changed
 }
+
+fn source_links(links: &mut [SourceLink], live: &[Id]) -> usize {
+    // An indexed lookup for one shared parent supplies at most one ID.
+    // Small batches can also skip the hash table entirely.
+    if live.len() <= 4 || links.len() <= 4 {
+        return compact_links(links, |parent| live.contains(parent));
+    }
+    let mut parents = HashMap::new();
+    for link in links
+        .iter()
+        .filter(|link| link.eligible && link.parent != link.id)
+    {
+        parents.insert(link.parent, false);
+    }
+    let mut missing = parents.len();
+    for id in live {
+        if missing == 0 {
+            break;
+        }
+        if let Some(found) = parents.get_mut(id) {
+            if !*found {
+                *found = true;
+                missing -= 1;
+            }
+        }
+    }
+    compact_links(links, |parent| parents.get(parent) == Some(&true))
+}
+
 /// # Safety
-/// Lend count source records and count disjoint writable slots.
+/// Lend count exclusive links and live_count disjoint readable IDs.
+/// The result is the number of changed links at the front of the buffer.
 #[no_mangle]
-pub unsafe extern "C" fn phantom_sources(
-    row: *const Source,
+pub unsafe extern "C" fn phantom_source_links(
+    links: *mut SourceLink,
     count: usize,
-    out: *mut usize,
+    live: *const Id,
+    live_count: usize,
 ) -> usize {
-    unsafe { changes(read(row, count), write(out, count)) }
+    unsafe { source_links(write(links, count), read(live, live_count)) }
 }
 
 #[cfg(test)]
@@ -325,20 +352,59 @@ mod tests {
 
     #[test]
     fn source_availability_filters_stale_self_and_ineligible_links() {
-        let mut row = [0u8, 1, 2, 3, 4, 5].map(|i| Source {
+        let mut links = [0u8, 1, 2, 3, 4, 5].map(|i| SourceLink {
             id: [i; 16],
             parent: [0; 16],
-            linked: true,
+            slot: 12 * i as usize,
+            eligible: i != 2 && i != 3,
             available: i != 1,
-            gone: i == 3,
-            eligible: i != 2,
         });
-        row[4].parent = [3; 16];
-        let mut out = [0; 6];
-        let n = changes(&row, &mut out);
-        assert_eq!(&out[..n], &[0, 1, 2, 3, 4]);
-        row[0].gone = true;
-        assert_eq!(changes(&row, &mut out), 5);
+        links[4].parent = [3; 16];
+        let mut missing = links;
+        let count = source_links(&mut links, &[[0; 16]]);
+        assert_eq!(count, 5);
+        assert_eq!(
+            links[..count]
+                .iter()
+                .map(|t| (t.slot, t.available))
+                .collect::<Vec<_>>(),
+            [
+                (0, false),
+                (12, true),
+                (24, false),
+                (36, false),
+                (48, false)
+            ]
+        );
+        assert_eq!(source_links(&mut missing, &[]), 5);
+        assert_eq!(
+            missing[..5]
+                .iter()
+                .map(|link| link.slot)
+                .collect::<Vec<_>>(),
+            [0, 24, 36, 48, 60]
+        );
+    }
+
+    #[test]
+    fn live_duplicates_do_not_hide_later_parents_or_reorder_changes() {
+        let mut links = [1u8, 2, 3, 4, 5, 6].map(|i| SourceLink {
+            id: [9; 16],
+            parent: [i; 16],
+            slot: 100 + i as usize,
+            eligible: true,
+            available: i == 3 || i == 4,
+        });
+        let live = [1u8, 1, 1, 1, 1, 3, 6].map(|id| [id; 16]);
+        let count = source_links(&mut links, &live);
+        assert_eq!(count, 3);
+        assert_eq!(
+            links[..count]
+                .iter()
+                .map(|t| (t.slot, t.available))
+                .collect::<Vec<_>>(),
+            [(101, true), (104, false), (106, true)]
+        );
     }
 
     #[test]

@@ -46,6 +46,7 @@ mod reflow;
 mod rendition;
 mod reopen;
 mod restore_rows;
+mod row_shape;
 mod rows;
 mod runtime;
 mod save_queue;

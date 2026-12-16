@@ -22,6 +22,14 @@ the batch if it fails. Recovery copies, blocking writes and removal of
 a space keep separate batches so writes cannot cross those operations.
 An earlier batch finishing cannot retire a newer request for the same file.
 
+The primary window checks if a tab switch needs an immediate save. The
+[row comparison](../Rust/PhantomTabs/src/row_shape.rs) uses the order of
+eligible tabs, their IDs, kept flags and pin labels. A shared invalidation
+flag lets focus and title changes reuse the previous answer. Opening,
+moving or closing a tab invalidates the row, as does a change to a pin,
+kept flag or session eligibility. The ordinary delayed save still records
+the active tab, titles, addresses and visit times.
+
 Unknown fields, duplicate keys, unsupported representations and malformed
 data go through the original whole-file Codable reader. This also covers
 older encodings, explicit nulls and future enum values. If both readers

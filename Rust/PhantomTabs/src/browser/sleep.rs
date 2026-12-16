@@ -44,13 +44,20 @@ impl Index {
         }
     }
 
+    pub(super) fn touch(&mut self, tab: &Record, awake: f64, parked: bool, offset: usize) {
+        if !tab.asleep {
+            Rank::move_clock(&mut self.live, parked, offset, tab.awake, awake);
+        }
+    }
+
     pub(super) fn patch(&mut self, old: &Record, new: &Record, parked: bool, offset: usize) {
         if old.asleep != new.asleep
-            || old.awake.to_bits() != new.awake.to_bits()
             || (!parked && (old.has_opener != new.has_opener || old.opener != new.opener))
         {
             self.remove(old, parked, offset);
             self.insert(new, parked, offset);
+        } else {
+            self.touch(old, new.awake, parked, offset);
         }
     }
 }
@@ -284,6 +291,88 @@ mod tests {
             asleep: i % 4 == 1,
             ..Record::default()
         }
+    }
+
+    fn visit(
+        window: &mut Browser,
+        parked: bool,
+        offset: usize,
+        row: Record,
+        wall: f64,
+        awake: f64,
+    ) -> bool {
+        unsafe {
+            super::super::phantom_core_touch(
+                window,
+                parked,
+                offset,
+                row.space,
+                row.slot,
+                IdWrapper { bytes: row.id },
+                wall,
+                awake,
+            )
+        }
+    }
+
+    #[test]
+    fn clock_updates_follow_a_shifted_shell_and_do_not_change_its_opener() {
+        let mut window = Browser::default();
+        let parent = tab(2, 0);
+        let shell = Record {
+            shell: true,
+            shared: true,
+            opener: parent.id,
+            has_opener: true,
+            ..tab(3, 1)
+        };
+        window.replace(false, &[parent, shell]);
+        assert!(window.splice(2, 0, 0, &[tab(4, 0)]));
+        assert!(visit(&mut window, false, 1, shell, 300., 90.));
+        assert_eq!(window.front.recent.first().unwrap().offset, 2);
+        assert_eq!(window.front.activity, [2]);
+        assert_eq!(window.shared, [2]);
+        assert_eq!(window.sleep.children[&parent.id], BTreeSet::from([2]));
+        let mut hits = [Hit::default(); 3];
+        assert_eq!(window.due(100., 20., false, &[], &[], &mut hits), 2);
+        assert!(hits[..2].iter().all(|hit| hit.id != shell.id));
+
+        // The old offset is now out of bounds. The wall and awake clocks
+        // can move independently when the system clock changes.
+        assert!(window.splice(3, 0, 2, &[]));
+        assert!(visit(&mut window, false, 1, shell, 300., 70.));
+        assert_eq!(window.due(100., 20., false, &[], &[], &mut hits), 1);
+        assert_eq!((hits[0].id, hits[0].slot), (shell.id, 0));
+        assert_eq!(window.sleep.children[&parent.id], BTreeSet::from([0]));
+        let mut sleeping = window.front.records[0];
+        sleeping.asleep = true;
+        assert!(window.patch(false, 0, sleeping));
+        assert!(visit(&mut window, false, 1, shell, 400., 10.));
+        assert!(window.sleep.live.is_empty());
+        assert_eq!(window.front.records[0].awake, 10.);
+        assert_eq!(window.front.recent.first().unwrap().touched, 400.);
+    }
+
+    #[test]
+    fn duplicate_and_parked_touches_require_the_exact_occurrence() {
+        let mut window = Browser::default();
+        let first = tab(2, 0);
+        let second = tab(2, 1);
+        let away = Record { space: 2, ..first };
+        let other = Record { space: 3, ..first };
+        window.replace(false, &[first, second]);
+        window.replace(true, &[away, other]);
+        assert!(visit(&mut window, false, 1, second, 50., 5.));
+        assert!(visit(&mut window, true, 1, other, 60., 6.));
+        assert!(!visit(&mut window, false, 0, second, 90., 9.));
+        assert!(!visit(&mut window, false, 2, tab(2, 2), 90., 9.));
+        assert!(!visit(&mut window, true, 0, other, 90., 9.));
+        assert!(!visit(&mut window, true, 1, away, 90., 9.));
+        assert_eq!(window.front.records[0].touched, first.touched);
+        assert_eq!(window.front.records[1].touched, 50.);
+        assert_eq!(window.away.records[0].awake, away.awake);
+        assert_eq!(window.away.records[1].awake, 6.);
+        assert_eq!(window.sleep.live.len(), 4);
     }
 
     #[test]

@@ -312,6 +312,7 @@ if [ "$PHANTOM" = 1 ]; then
     _phantom_player_new _phantom_player_free _phantom_player_rules _phantom_player_heard \
     _phantom_player_promote _phantom_player_sources _phantom_player_plan \
     _phantom_stuck_probe _phantom_stuck_front _phantom_stuck_memory _phantom_stuck_window \
+    _phantom_core_touch _phantom_source_links _phantom_shape_new _phantom_shape_free _phantom_shape_check \
     _phantom_core_activity _phantom_display_event _phantom_display_same_title \
     _phantom_link_routes_new _phantom_link_routes_free _phantom_link_routes_best \
     _phantom_media_tick _phantom_media_read _phantom_media_settle \

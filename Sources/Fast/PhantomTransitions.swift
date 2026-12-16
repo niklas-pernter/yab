@@ -81,17 +81,55 @@ enum PhantomTransitions {
         return (row, plan.kept_active ? active : tabs.first?.id, blanks)
     }
 
-    static func refreshSources(_ tabs: [Tab]) {
-        guard tabs.contains(where: { $0.backLinkSource != nil }) else { return }
-        let sources = tabs.map { tab in
-            let parent = tab.backLinkSource
-            return PhantomSource(id: PhantomID(bytes: tab.id.uuid), parent: PhantomID(bytes: (parent ?? tab.id).uuid),
-                                 linked: parent != nil, available: tab.backSourceAvailable, gone: tab.gone,
-                                 eligible: tab.pin == nil && !tab.kept && !tab.bench)
+    private struct SourceBuffers {
+        var links: [PhantomSourceLink] = []
+        var live: [PhantomID] = []
+    }
+    private static var spare = SourceBuffers()
+
+    static func refreshSources(_ browser: Browser) {
+        let tabs = browser.tabs, outside = browser.outside
+        // Borrow storage only. A toolbar notification can reenter this method.
+        var buffers = SourceBuffers()
+        swap(&buffers, &spare)
+        defer {
+            buffers.links.removeAll(keepingCapacity: true)
+            buffers.live.removeAll(keepingCapacity: true)
+            spare = buffers
         }
-        var changes = [Int](repeating: 0, count: tabs.count)
-        let count = phantom_sources(sources, sources.count, &changes)
-        for index in changes.prefix(count) { tabs[index].backSourceAvailable = !sources[index].available }
+        var first: UUID?
+        var multiple = false
+        func collect(_ row: [Tab], offset: Int) {
+            for (index, tab) in row.enumerated() {
+                guard let parent = tab.backLinkSource else { continue }
+                let eligible = !tab.gone && tab.pin == nil && !tab.kept && !tab.bench
+                if eligible && !multiple {
+                    if let first { multiple = first != parent }
+                    else { first = parent }
+                }
+                buffers.links.append(PhantomSourceLink(id: PhantomID(bytes: tab.id.uuid),
+                    parent: PhantomID(bytes: parent.uuid), slot: offset + index,
+                    eligible: eligible, available: tab.backSourceAvailable))
+            }
+        }
+        collect(tabs, offset: 0)
+        collect(outside, offset: tabs.count)
+        let count = buffers.links.count
+        guard count > 0 else { return }
+        // A burst of opens from one page needs just one indexed lookup.
+        if multiple {
+            buffers.live.reserveCapacity(tabs.count + outside.count)
+            for tab in tabs where !tab.gone { buffers.live.append(PhantomID(bytes: tab.id.uuid)) }
+            for tab in outside where !tab.gone { buffers.live.append(PhantomID(bytes: tab.id.uuid)) }
+        } else if let first, browser.liveBackSource(first) != nil {
+            buffers.live.append(PhantomID(bytes: first.uuid))
+        }
+        let live = buffers.live
+        let changed = phantom_source_links(&buffers.links, count, live, live.count)
+        for link in buffers.links.prefix(changed) {
+            let tab = link.slot < tabs.count ? tabs[link.slot] : outside[link.slot - tabs.count]
+            tab.backSourceAvailable = link.available
+        }
     }
 }
 #endif

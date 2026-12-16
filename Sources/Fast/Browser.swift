@@ -177,6 +177,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         willSet { relay.send(\.tabs, newValue) }
         didSet {
             #if PHANTOM_RUST
+            sessionShape.invalidate()
             browserCore.changed(from: oldValue, to: tabs)
             #endif
             ChromiumTabGroups.shared.changed()
@@ -3099,12 +3100,16 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// is written at once, so sync carries it to the other devices in a
     /// moment (R8, Phone/Reference/digest/sync-ios.md); titles and the like
     /// wait out the second.
+    #if PHANTOM_RUST
+    @ObservationIgnored private let sessionShape = PhantomSessionShape()
+    #else
     private struct SavedTab: Equatable {
         let id: UUID
         let kept: Bool
         let pin: String
     }
     @ObservationIgnored private var writtenShape: [SavedTab] = []
+    #endif
     @ObservationIgnored private var rushing = false
     /// The observer for `yab setup` turning agents on, removed with the window.
     @ObservationIgnored private var cliAllowed: NSObjectProtocol?
@@ -3836,10 +3841,11 @@ final class Browser: NSObject, ObservableObject, Relaying {
     }
 
     func writeSession(now: Bool = false) {
-        if windowID == nil { writtenShape = rowShape }
         #if PHANTOM_RUST
+        if windowID == nil { sessionShape.record(tabs) }
         writeCheckpoint(now: now, full: false)
         #else
+        if windowID == nil { writtenShape = rowShape }
         // One in from another space with you (a call, an agent at work in
         // it) is written in its own space's row, never this one's, where it
         // was found stuck after the call, in its home's folder (row 1149).
@@ -3856,6 +3862,15 @@ final class Browser: NSObject, ObservableObject, Relaying {
         #endif
     }
 
+    private var rowChanged: Bool {
+        #if PHANTOM_RUST
+        sessionShape.differs(tabs)
+        #else
+        rowShape != writtenShape
+        #endif
+    }
+
+    #if !PHANTOM_RUST
     /// What sync's row is made of, per tab: its id, kept, pinned.
     /// Only tabs `writeRow` writes: a new tab without its address yet isn't
     /// in it, so it is written at once when the address comes.
@@ -3865,6 +3880,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             return SavedTab(id: tab.id, kept: tab.kept, pin: tab.pin ?? "")
         }
     }
+    #endif
 
     /// A space's row, to its own file, its pairs with it. Agents' tabs and
     /// private ones are never written. The shared pins in it go to their
@@ -3984,12 +4000,12 @@ final class Browser: NSObject, ObservableObject, Relaying {
 
     func rememberSession() {
         guard windowPurpose == .normal else { return }
-        if windowID == nil, !rushing, MainBudget.chunk("session.shape", { rowShape != writtenShape }) {
+        if windowID == nil, !rushing, MainBudget.chunk("session.shape", { rowChanged }) {
             rushing = true
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 rushing = false
-                if rowShape != writtenShape { writeSession() }
+                if rowChanged { writeSession() }
             }
         }
         guard !remembering else { return }
@@ -4014,7 +4030,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
     func writeRows() {
         guard windowPurpose == .normal else { return }
         #if PHANTOM_RUST
-        if windowID == nil { writtenShape = rowShape }
+        if windowID == nil { sessionShape.record(tabs) }
         writeCheckpoint(now: true, full: true)
         #else
         writeSession(now: true)

@@ -76,15 +76,54 @@ struct PhantomTransitionTests {
     }
 
     @Test func sourceEligibilityChangesWithoutBuildingPages() {
+        let browser = Browser(windowID: UUID())
+        defer { browser.letGo(); browser.stopWatching() }
         let row = makeTabs(7)
         for child in row.dropFirst() { child.backLinkSource = row[0].id }
         row[0].backLinkSource = row[0].id
         row[1].kept = true
         row[2].pin = "test"
-        PhantomTransitions.refreshSources(row)
+        browser.lay(row)
         #expect(row.map(\.backSourceAvailable) == [false, false, false, true, true, true, true])
-        PhantomTransitions.refreshSources(Array(row.dropFirst()))
+        browser.lay(Array(row.dropFirst()))
         #expect(row.allSatisfy { !$0.backSourceAvailable && $0.builtPage == nil })
+    }
+
+    @Test func backSourcesFollowLiveReplacementsAndSmallWindows() {
+        let browser = Browser(windowID: UUID())
+        defer { browser.letGo(); browser.stopWatching() }
+        let row = makeTabs(42)
+        let old = row[0], child = row[35], outsideChild = row[41]
+        old.close()
+        let replacement = Tab(id: old.id, later: WKWebsiteDataStore.nonPersistent(), factory: .webKitOnly)
+        child.backLinkSource = old.id
+        outsideChild.backLinkSource = old.id
+        browser.lay(Array(row.dropLast()))
+        #expect(!child.backSourceAvailable)
+        browser.outside = [outsideChild, replacement]
+        #expect(child.backSourceAvailable && outsideChild.backSourceAvailable)
+        #expect(browser.backSource(for: child) === replacement)
+        browser.lay(browser.tabs + [replacement])
+        browser.outside = [outsideChild]
+        #expect(browser.backSource(for: outsideChild) === replacement)
+        #expect(child.backSourceAvailable && outsideChild.backSourceAvailable)
+        browser.lay(Array(row.dropLast()))
+        #expect(!child.backSourceAvailable && !outsideChild.backSourceAvailable)
+        #expect(row.allSatisfy { $0.builtPage == nil })
+    }
+
+    @Test func batchedBackSourcesKeepOriginalSlotsWhenMovingBetweenWindows() {
+        let browser = Browser(windowID: UUID())
+        defer { browser.letGo(); browser.stopWatching() }
+        let row = makeTabs(40)
+        for i in 0..<6 { row[30 + i].backLinkSource = row[i].id }
+        browser.lay(Array(row[2..<34]))
+        browser.outside = [row[34], row[0], row[35]]
+        #expect(row[30...35].map(\.backSourceAvailable) == [true, false, true, true, true, true])
+        browser.outside = [row[34], row[1], row[35]]
+        #expect(row[30...35].map(\.backSourceAvailable) == [false, true, true, true, true, true])
+        browser.lay(Array(row[10..<34]))
+        #expect(row[30...35].map(\.backSourceAvailable) == [false, true, false, false, false, false])
     }
 
     @Test func transferPreservesWholeSubtreesAndRestrictsPartialPairs() {
