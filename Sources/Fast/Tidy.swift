@@ -217,7 +217,7 @@ extension Browser {
     /// haven't come to see. Its folder puts those away itself, once you
     /// have (Agents.putAway, AgentFeed).
     private func tasksHold(_ tab: Tab) -> Bool {
-        if tab.unread != nil { return true }
+        if tab.unread != nil || tab.holdsTerminal { return true }
         let agents = Agents.shared
         for id in [tab.worker, tab.agent, tab.answering, tab.began] {
             guard let id else { continue }

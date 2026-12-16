@@ -16,7 +16,10 @@ for mode in regular phantom; do
         for symbol in _phantom_scan _phantom_ring _phantom_parser_new _phantom_parser_free _phantom_parser_next _phantom_parser_finish \
             _phantom_sgr _phantom_motion _phantom_wrap_back _phantom_tab_stop \
             _phantom_status _phantom_reports_replace _phantom_reports_clear _phantom_reports_new _phantom_reports_free \
-            _phantom_unicode _phantom_glyphs _phantom_ascii_cells _phantom_put_cells _phantom_text_end _phantom_reflow; do
+            _phantom_unicode _phantom_glyphs _phantom_ascii_cells _phantom_put_cells _phantom_text_end _phantom_reflow \
+            _phantom_arena_new _phantom_arena_snapshot _phantom_arena_free _phantom_arena_sync _phantom_arena_covers \
+            _phantom_arena_style _phantom_arena_intern _phantom_arena_count _phantom_arena_cluster \
+            _phantom_cells_new _phantom_cells_free _phantom_cells_fill _phantom_cells_copy _phantom_cells_any _phantom_cells_seam _phantom_cells_shift; do
             grep -Fx "$symbol" <<< "$references" >/dev/null
         done
     elif [ -n "$references" ]; then

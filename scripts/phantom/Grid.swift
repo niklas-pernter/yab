@@ -140,22 +140,17 @@ extension CellStoragePage {
     // their lifetime. The reflow caller lends the lines for a single call.
     func phantomPrefix(_ length: Int) -> PhantomGridRow {
         precondition(length >= 0 && length <= count)
-        return PhantomGridRow(cells: UnsafeRawPointer(cells.baseAddress), count: length)
+        return PhantomGridRow(cells: UnsafeRawPointer(cells.base), count: length)
     }
 
     func phantomTextEnd(_ limit: Int) -> Int {
         let length = max(0, min(count, limit))
-        guard length > 0 else { return 0 }
-        return cells.baseAddress!.withMemoryRebound(to: UInt64.self, capacity: length) {
-            phantom_text_end($0, length)
-        }
+        return phantom_text_end(cells.base, length, arena.raw)
     }
 
     func putPhantomCells(_ source: UnsafeBufferPointer<UInt64>, from start: Int, at x: Int, room: Int) -> Int {
         precondition(x >= 0 && room >= 0 && room <= count - x)
         precondition(start >= 0 && start < source.count)
-        return cells.baseAddress!.withMemoryRebound(to: UInt64.self, capacity: count) {
-            phantom_put_cells($0, count, x, room, source.baseAddress!.advanced(by: start), source.count - start)
-        }
+        return phantom_put_cells(cells.base, count, x, room, source.baseAddress!.advanced(by: start), source.count - start)
     }
 }

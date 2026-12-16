@@ -1,4 +1,7 @@
 import AppKit
+#if PHANTOM_RUST
+import PhantomTabs
+#endif
 import QuartzCore
 import SwiftUI
 
@@ -34,6 +37,17 @@ final class SpacePager {
     private var stage: PagerStage?
     /// The spaces, in the order the row of pages has them, when it came up.
     private var order: [UUID] = []
+    /// The Terminal group is the suffix of pageOrder. Cache its boundary
+    /// and Mail once per slide, including a swipe that skips workspaces.
+    private var terminalStart = 0
+    private var mailIndex = 0
+
+    private func takeOrder(_ order: [UUID], browser: Browser) {
+        self.order = order
+        terminalStart = order.firstIndex(of: Space.terminalID)
+            ?? (browser.inTerminal ? order.firstIndex(of: browser.spaceID) : nil) ?? order.count
+        mailIndex = order.firstIndex(of: Space.mailID) ?? order.count
+    }
     /// Which of them stands at no offset: the one on screen when it came up.
     private var home = 0
     /// How far the row of pages is slid, the model's value, negative
@@ -150,9 +164,7 @@ final class SpacePager {
         for index in min(now, target)...max(now, target) where index != home { build(index) }
         // The pins stand still when every space the row goes past shows
         // the same ones.
-        hold(same(min(home, now, target)...max(home, now, target)))
-        word(min(home, now, target)...max(home, now, target))
-        doors(toward: Array(min(home, now, target)...max(home, now, target)))
+        hold(from: now, toward: target)
         SpaceShown.shared.pulled = true
         pendingTarget = target
         return true
@@ -199,9 +211,7 @@ final class SpacePager {
         // Toward a space that shows the same pins they stand still, toward
         // one with others, or none, they go with their page; past the first
         // or the last space, where the row only gives, they stay.
-        if x != 0 { hold(!order.indices.contains(toward) || same(toward...toward)) }
-        if x != 0 { word(toward...toward) }
-        if x != 0 { doors(toward: [toward]) }
+        if x != 0 { hold(from: home, toward: toward) }
         set(x)
         pull(travel, browser)
         // The window takes on that space's color as far as the row has gone,
@@ -518,7 +528,7 @@ final class SpacePager {
         let order = browser.pageOrder.map(\.id)
         guard let home = order.firstIndex(of: browser.spaceID) else { return false }
         self.browser = browser
-        self.order = order
+        takeOrder(order, browser: browser)
         self.home = home
         page = band.width
         offset = 0
@@ -581,7 +591,7 @@ final class SpacePager {
         let order = browser.pageOrder.map(\.id)
         guard let home = order.firstIndex(of: browser.spaceID), pages.beginSlide(order: order, home: home) else { return false }
         self.browser = browser
-        self.order = order
+        takeOrder(order, browser: browser)
         self.home = home
         page = pages.bounds.width
         offset = 0
@@ -613,42 +623,47 @@ final class SpacePager {
         browser?.column?.maskSpace(hidden, also: stage.hasDoors && stage.doorsGo ? stage.doorsFrame : nil)
     }
 
-    /// The pins over the row stand still, or go with their pages. Still
-    /// while every page it goes past shows the same ones, the pins every
-    /// space shares: the window onto the row starts under them, the pages'
-    /// own drawing of them out of it, and the column's own, live, let
-    /// through. With their pages to or from a space with pins of its own,
-    /// Mail, as every space's pins went before they were shared.
-    private func hold(_ still: Bool) {
+    /// Keys may retarget a spring already in flight. A swipe may reverse into
+    /// Mail or another space. Both pagers use the same crossed page range.
+    nonisolated static func headerRoute(count: Int, home: Int, from: Int, toward: Int, terminal: Int, mail: Int)
+        -> (places: ClosedRange<Int>, word: Bool, doors: Bool) {
+        #if PHANTOM_RUST
+        let route = phantom_page_route(count, home, from, toward, terminal, mail)
+        return (route.first...route.last, route.hold_word, route.move_doors)
+        #else
+        guard (0..<count).contains(home) else { return (0...0, false, false) }
+        let places = max(0, min(home, from, toward))...min(count - 1, max(home, from, toward))
+        return (places, places.lowerBound >= terminal, places.contains(mail))
+        #endif
+    }
+
+    private func hold(from: Int, toward: Int) {
+        let route = Self.headerRoute(count: order.count, home: home, from: from, toward: toward,
+                                     terminal: terminalStart, mail: mailIndex)
+        let pinsStay = !order.indices.contains(toward) || same(route.places)
         if let live {
-            live.holdPins(still)
+            live.holdPins(pinsStay)
+            live.holdWord(route.word)
             return
         }
-        guard let stage else { return }
-        // Identical pin IDs do not stand at the same height when the
-        // plate changes. Keep the whole plate/pins band in the row.
-        let cut = still && !plate ? underPins : 0
-        guard cut != stage.cut else { return }
-        stage.hold(cut)
-        mask()
+        guard let stage, let browser else { return }
+        // A pictured switch also has one live Terminal title. Let it and
+        // everything above it through, sliding only the workspace below.
+        let word = route.word && ColumnKit.on
+            ? (browser.nameTop ?? stage.top + TerminalWord.top(browser)) + ColumnLayout.step : nil
+        let previous = stage.cut
+        stage.hold(pinsStay && !plate ? underPins : 0, word: word)
+        let doorsChange = stage.hasDoors && stage.doorsGo != route.doors
+        if doorsChange { stage.doors(go: route.doors) }
+        if previous != stage.cut || doorsChange { mask() }
     }
 
-    /// The head's doors go with the row when Mail is on screen or among
-    /// the places it goes to, and stand still otherwise.
-    private func doors(toward places: [Int]) {
-        guard let stage, stage.hasDoors else { return }
-        let go = ([home] + places).contains { order.indices.contains($0) && order[$0] == Space.mailID }
-        guard go != stage.doorsGo else { return }
-        stage.doors(go: go)
+    /// A split, different extension grid or different pins can move the
+    /// live title when the selected workspace changes under the pictures.
+    func headerMoved(_ browser: Browser, top: CGFloat) {
+        guard self.browser === browser, let stage, stage.holdingWord else { return }
+        stage.hold(0, word: top + ColumnLayout.step)
         mask()
-    }
-
-    /// Terminal's word stands still while every page the row goes past is
-    /// one of Terminal's, and past its last where the row only gives; to
-    /// or from a space of yours it goes with its page.
-    private func word(_ places: ClosedRange<Int>) {
-        guard let live, let browser, order.indices.contains(home) else { return }
-        live.holdWord(browser.inTerminal(order[home]) && places.allSatisfy { !order.indices.contains($0) || browser.inTerminal(order[$0]) })
     }
 
     private func same(_ places: ClosedRange<Int>) -> Bool {
@@ -703,6 +718,17 @@ final class SpacePager {
             return
         }
         guard let stage else { return }
+        if home >= terminalStart, index >= terminalStart, let row {
+            // Match PagedSpace's header, including pinned pairs occupying
+            // one cell. A picture and a hosted page use the same geometry.
+            let all = row.tabs + travelling
+            let pinIDs = Set(all.lazy.filter { $0.pin != nil }.map(\.id))
+            let pairs = row.pairs.filter { pinIDs.contains($0.first) && pinIDs.contains($0.second) }
+            let grid = ColumnLayout.pinBlock(count: pinIDs.count - pairs.count, width: browser.prefs.sideWidth)
+            let tab = all.first { $0.id == row.active }
+            let top = SideBar.pinsTop(plated: browser.sidePlated(row), extensions: SidePlate.pinsHeight(in: browser, space: id, tab: tab))
+            stage.terminalEdge(top + grid + ColumnLayout.step, at: index)
+        }
         let painted = paint(index, browser)
         // A picture made while the pointer was away cannot show the plate's
         // hover doors or extension grid. Draw a live page under the pointer
@@ -1440,6 +1466,7 @@ final class PagerStage: NSView {
         override var isFlipped: Bool { true }
     }
     private let clip = Clip()
+    private let here = NSView()
     /// The band, in the column's space.
     var bandFrame: CGRect { band }
     /// Where the window onto the row is, in the same space: the band, or
@@ -1450,7 +1477,7 @@ final class PagerStage: NSView {
     private let band: CGRect
     /// Where the column's top is, in the column's space, and how tall it
     /// is: its pages are laid from there, as its rows are.
-    private let top: CGFloat
+    fileprivate let top: CGFloat
     private let height: CGFloat
     private let rim: CGFloat
     /// How far down the band the window onto the row starts: over it the
@@ -1478,7 +1505,7 @@ final class PagerStage: NSView {
         addSubview(clip)
 
         // The space on screen, as it was drawn.
-        let here = NSView(frame: CGRect(origin: .zero, size: band.size))
+        here.frame = CGRect(origin: .zero, size: band.size)
         here.wantsLayer = true
         here.layer?.contents = picture
         here.layer?.contentsScale = scale
@@ -1617,15 +1644,38 @@ final class PagerStage: NSView {
     /// The windows that slide: the row, and the doors' when they go too.
     private var sliding: [CALayer] { [clip.layer, hasDoors && doorsGo ? doorsRowView.layer : nil].compactMap { $0 } }
 
-    /// The window onto the row from `cut` points down the band, the pages
-    /// where they were: over it, the pins every space it goes past shows
-    /// stand still, the column's own drawing of them let through
-    /// (SpacePager.hold). Zero gives the row the whole band again.
-    func hold(_ cut: CGFloat) {
-        guard cut != self.cut else { return }
+    /// Page-local bottom edge of each Terminal title. The picture on screen
+    /// was captured from the band, the others from the column's top.
+    private var wordEdges: [Int: CGFloat] = [:]
+    private var originalWord: CGFloat?
+    private var word: CGFloat?
+    private var addedPage = false
+    var holdingWord: Bool { word != nil }
+
+    func terminalEdge(_ y: CGFloat, at index: Int) {
+        wordEdges[index] = top + y
+        // Another key can add a further page to a still-landing slide.
+        addedPage = true
+    }
+
+    /// With the shared title held, align each workspace below its live
+    /// bottom edge. Reversing into a regular space restores the full pages.
+    func hold(_ pins: CGFloat, word: CGFloat? = nil) {
+        let cut = word.map { min(band.height, max(0, $0 - band.minY)) } ?? pins
+        let align = word != self.word || (word != nil && addedPage)
+        guard cut != self.cut || align else { return }
         self.cut = cut
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        if align {
+            if originalWord == nil { originalWord = word }
+            here.frame.origin.y = word.map { $0 - (originalWord ?? $0) } ?? 0
+            for (index, edge) in wordEdges {
+                pages[index]?.frame.origin.y = top - band.minY + (word.map { $0 - edge } ?? 0)
+            }
+            self.word = word
+            addedPage = false
+        }
         let windows: [(view: NSView, edge: CGFloat)] = [(clip, rim), (groundsView, rim), (shadows, 0)]
         for (view, edge) in windows where view === clip || view.superview != nil {
             view.frame = CGRect(x: band.minX + edge, y: band.minY + cut, width: band.width - 2 * edge, height: band.height - cut)

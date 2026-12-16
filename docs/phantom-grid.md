@@ -28,15 +28,31 @@ SwiftTerm source files must be reviewed before their hashes are updated.
    the other half of any overwritten wide character. A short write with
    wrap disabled resumes the scalar path at the first unconsumed byte.
 5. During resize Rust scans trailing cells, treating colored blanks as
-   empty. A grapheme reference at the end needs the host's arena. Rust
-   computes new row lengths across borrowed slices, moving a wide glyph
-   to the next row if it would straddle the right margin. SwiftTerm moves
-   the rows, preserving scroll position, prompt marks and wrap metadata.
+   empty. It resolves combined characters in the terminal's own arena,
+   then computes new row lengths across borrowed slices. A wide glyph
+   moves to the next row if it would straddle the right margin. SwiftTerm
+   moves rows and preserves scroll position, prompt marks and wrap metadata.
 
-The terminal owns every cell page. No row pointer, cell arena ID or
-terminal text survives a call in Rust. The Unicode tables are independent
-of the session. See [agent reports](phantom-reports.md) for the separate
-per-session status index.
+## Row storage and snapshots
+
+The [Swift adapter](../scripts/phantom/Cells.swift) gives each storage
+page one [Rust allocation](../Rust/PhantomTabs/src/cells.rs) of packed
+64-bit cells. Resizing copies the retained prefix into a fresh page.
+The allocation stays at a fixed address until its owner releases it.
+Pages with the same encoding can copy overlapping ranges directly.
+A transfer between different terminals decodes and repacks the cells
+because the same identifier can describe different colors or text.
+
+Character insertion and deletion repair wide glyphs at the cursor,
+shift boundary and right margin. Rust returns the repair count so Swift
+can update the same generation counters and prompt marks as SwiftTerm.
+
+Each [arena](../Rust/PhantomTabs/src/arena.rs) assigns stable style and
+grapheme IDs. A render snapshot shares immutable scalar sequences and
+holds an independent prefix of native attributes. Refresh accepts only
+new entries from that same terminal while the caller holds its lock.
+Releasing the live terminal leaves existing snapshots readable. Only the
+Unicode tables are global.
 
 ## Verification
 
@@ -58,6 +74,8 @@ cursor positions, widths, styles, protection, hyperlinks, semantic roles
 and status records. Its 554 grid snapshots include every cut in each
 test sequence. It also captures 283 cursor and style frames, 16 report
 cases, 274 status checkpoints and eight resizes of long wrapped output.
+A further 28 frames cover character insertion and deletion inside margins,
+wide glyphs and resizes after hundreds of different styles and clusters.
 The Rust tests cover every valid scalar and a truncated prefix, malformed
 sequences, split input, packed fields, wide seams, partial writes and
 reflow over empty and short rows.

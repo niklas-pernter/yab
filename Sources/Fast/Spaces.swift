@@ -433,8 +433,6 @@ enum Spaces {
     static var current = Space.firstID
     /// The spaces signed in wherever the first one is.
     static var sharing: Set<UUID> = []
-    /// Spaces turned off, the window going back to the first one.
-    static var leaving = false
 
     /// The spaces signed in with another's own sign-ins (Space.signInWith).
     private(set) static var routes: [UUID: UUID] = [:]
@@ -777,7 +775,9 @@ extension Browser {
     /// ⌃1 to ⌃9, the menu, a swipe.
     /// `washed`: the fingers already have the new color over the window
     /// (SpacePull), and hand it over themselves.
-    func switchSpace(to id: UUID, washed: Bool = false) {
+    /// When the current selection is being removed or hidden, switching
+    /// to its replacement must work even with Spaces turned off.
+    func switchSpace(to id: UUID, washed: Bool = false, replacingSelection: Bool = false) {
         guard windowPurpose == .normal else { return }
         // Mail's space is gone in and out of with spaces off too (MailSpace).
         let mail = id == Space.mailID || spaceID == Space.mailID
@@ -786,7 +786,8 @@ extension Browser {
         // A Blank Window stays in the space it signs in as, unless that
         // space is gone (Arc's Spaces menu is off there).
         guard !blank || !spaces.contains(where: { $0.id == spaceID }) else { return }
-        guard prefs.usesSpaces || mail || terminal, id != spaceID, mail || spaces.contains(where: { $0.id == id }) else { return }
+        guard prefs.usesSpaces || mail || terminal || replacingSelection, id != spaceID,
+              mail || spaces.contains(where: { $0.id == id }) else { return }
         // By a key or a click, out of a workspace to a space of yours:
         // straight there, not past the workspaces before it. Fingers say
         // which themselves (SpaceSwipe).
@@ -1313,6 +1314,21 @@ extension Browser {
         Spaces.write(spaces)
     }
 
+    /// A workspace returns to the mark on its left or to Terminal itself.
+    /// Header swipes temporarily hide workspace pages in pageOrder, so use
+    /// the full row even when a swipe is settling.
+    private func neighborForClose(at index: Int) -> UUID? {
+        #if PHANTOM_RUST
+        return PhantomTerminals.neighbor(spaces, closing: index)
+        #else
+        if spaces[index].workspace == true {
+            return spaces[..<index].last(where: { $0.workspace == true && !$0.isTerminal })?.id
+                ?? spaces.first(where: \.isTerminal)?.id
+        }
+        return spaces.count > 1 ? spaces[index > 0 ? index - 1 : 1].id : nil
+        #endif
+    }
+
     /// A space, its tabs, and, if it had its own, its cookies and sign-ins,
     /// gone. At least one space stays; the original shared store is never
     /// erased, since other spaces, Mail and extensions may still use it.
@@ -1326,13 +1342,12 @@ extension Browser {
             announce("Switch the other window away from this Space first", mark: "macwindow.on.rectangle", on: corner)
             return
         }
-        // The one above on screen in its place (below, for the top one), in
-        // the same beat.
+        // Toggling the Spaces setting to permit this switch used to queue
+        // leaveSpaces() and close unrelated parked rows in this window.
         if spaceID == id {
-            let enabled = prefs.usesSpaces
-            prefs.usesSpaces = true
-            switchSpace(to: spaces[at > 0 ? at - 1 : 1].id)
-            prefs.usesSpaces = enabled
+            guard let next = neighborForClose(at: at) else { return }
+            switchSpace(to: next, replacingSelection: true)
+            guard spaceID == next, spaces.indices.contains(at), spaces[at].id == id else { return }
         }
         // Its pages kept for ⌘⇧T, whether or not its row was ever opened.
         let before = steps.count
@@ -1849,24 +1864,26 @@ extension Browser {
         return count
     }
 
-    /// Spaces turned off: back to the first one. The others are kept, in
-    /// case they are turned on again.
+    /// The setting is observed before it changes. By the next main queue
+    /// turn it might already be on again.
     func leaveSpaces() {
-        guard windowPurpose == .normal else { return }
+        guard windowPurpose == .normal, !prefs.usesSpaces else { return }
         let home = homeSpaceID
         guard spaceID != home else { return }
-        let was = prefs.usesSpaces
-        // On for the one switch only: the pins don't turn with it.
-        Spaces.leaving = true
-        prefs.usesSpaces = true
-        switchSpace(to: home)
-        prefs.usesSpaces = was
-        Spaces.leaving = false
+        switchSpace(to: home, replacingSelection: true)
+        guard spaceID == home else { return }
+        var retained: [UUID: Parked] = [:]
         for (space, row) in parked {
             writeRow(row.tabs, active: row.active, space: space, pairs: row.pairs, now: true)
-            row.tabs.forEach { $0.close() }
+            // Terminal stays accessible with Spaces off. A shell in a
+            // regular space also needs its live tab, including its split.
+            if inTerminal(space) || row.tabs.contains(where: \.holdsTerminal) {
+                retained[space] = row
+            } else {
+                row.tabs.forEach { $0.close() }
+            }
         }
-        parked = [:]
+        parked = retained
     }
 }
 

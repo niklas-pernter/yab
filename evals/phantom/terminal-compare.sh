@@ -37,6 +37,9 @@ if [ "${1:-}" != --skip-build ]; then
         fi
         if [ "$mode" = after ] || [ "$reference" != --reference-grid ]; then
             expected="$expected _phantom_unicode _phantom_glyphs _phantom_ascii_cells _phantom_put_cells _phantom_text_end _phantom_reflow"
+            expected="$expected _phantom_arena_new _phantom_arena_snapshot _phantom_arena_free _phantom_arena_sync _phantom_arena_covers"
+            expected="$expected _phantom_arena_style _phantom_arena_intern _phantom_arena_count _phantom_arena_cluster"
+            expected="$expected _phantom_cells_new _phantom_cells_free _phantom_cells_fill _phantom_cells_copy _phantom_cells_any _phantom_cells_seam _phantom_cells_shift"
         fi
         if [ "$symbols" != "$(printf '%s\n' $expected | sort)" ]; then
             echo "Unexpected SwiftTerm imports for $mode: $symbols" >&2

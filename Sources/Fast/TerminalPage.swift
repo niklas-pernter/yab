@@ -298,6 +298,12 @@ extension TerminalSession {
 }
 
 extension Tab {
+    /// Closing a shell loses the process. A sleeping terminal's address
+    /// also cannot be recovered from the session file (Session.writes).
+    var holdsTerminal: Bool {
+        terminalSession != nil || TerminalPage.isTerminal(pending ?? address)
+    }
+
     /// The tab's terminal while it is on the terminal's page. Gone to another
     /// address, the shell stays behind it, and Back finds it as it was.
     var terminal: TerminalSession? {

@@ -43,7 +43,9 @@ are optional.
   user account. Each tab retains its session when you switch workspaces.
 - The [Rust workspace code](phantom-rows.md) plans tab moves, bulk
   closes, nested folder disclosure, split repair, terminal status and
-  workspace transfers.
+  workspace transfers. Closing a Terminal workspace selects the workspace
+  immediately to its left. Closing the first returns to Terminal. A confirmed
+  deletion still ends the shells belonging to the deleted workspace.
 
 - The [Rust tab core](phantom-tabs.md) handles tab lookup, keyboard
   navigation, selection after closing, sleep priority and preview budgets.

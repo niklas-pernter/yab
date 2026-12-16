@@ -15,7 +15,7 @@ A tab keeps its shell and its native view when it changes position.
 | Split views | Rust computes positions once, drops missing pairs, and moves each later half behind its earlier one. A reversal also reverses the divider share. An ambiguous row uses the existing sequential repair. The pair index expires whenever the pairs change. |
 | Drag and bulk close | Rust moves split partners together and rejects incomplete or repeated IDs when reordering loose tabs. For a bulk close it finds a landing first. A new snapshot after selection preserves original undo positions. Pins and kept tabs rest. Sealed tabs remain untouched. |
 | Terminal activity | The shared one-second monitor keeps weak references. Rust decides when to refresh foreground process and working directory data. A blocked request has priority over a failure, then working, done and idle. Repeated status updates leave acknowledged alerts cleared. |
-| Workspace navigation | Rust orders regular spaces, Mail, Terminal and workspace pages. A swipe across the header can skip the other workspaces. Private windows retain their single-page rule. |
+| Workspace navigation | Rust orders regular spaces, Mail, Terminal and workspace pages. It uses the same workspace order for dragging marks and selecting the left neighbor on close. Closing the first workspace returns to Terminal. Closing a background workspace leaves the selection alone. A header swipe can skip other workspaces. Private windows retain their single-page rule. |
 | Moving terminals | Rust selects local terminal tabs and keeps a pair together when both halves move to the same parked workspace. Private tabs, visiting tabs and web pages stay in place. Swift moves the existing sessions between windows. |
 
 The [Phantom terminal overlay](phantom-core.md) lends raw terminal output
@@ -23,9 +23,20 @@ to Rust for [streaming control sequences](phantom-terminal.md), cursor
 movement, styling and OSC 7501 program status.
 The [record index](phantom-reports.md) retains validated status IDs and flags.
 See the [replay checks](phantom-transitions.md).
-SwiftTerm owns the PTY, cell data and drawing. The status
+SwiftTerm owns the PTY and drawing. Rust owns [packed rows and their lookup tables](phantom-grid.md). The status
 policy receives numeric process groups and state codes. The OS supplies the
 foreground process group. There is no new daemon or polling thread.
+
+Closing a workspace switches directly to its neighbor without changing the
+Spaces preference. The cleanup for disabling Spaces keeps Terminal pages
+and rows containing live shells. Age-based cleanup also skips terminal
+tabs. The delete confirmation checks parked rows in other windows before
+treating a workspace as empty. Confirming a deletion ends that workspace's
+processes. Undo cannot restart a terminated process.
+
+Both live and pictured transitions use the same Rust decision about when
+to keep the Terminal heading visible. A slide within Terminal moves the
+workspace below the heading. A slide into another space moves the full page.
 
 ## Reproducing the checks
 
@@ -35,7 +46,7 @@ fresh profile and a generated local job. It makes no paid agent calls.
 
 ```sh
 ./build.sh phantom
-YAB_TAB_BENCH=1 scripts/phantom-rust test --scratch-path .build/dev-optimized -Xswiftc -O --no-parallel --filter 'PhantomRowTests|PhantomTests|KeptOnlySpaceTests|FieldCommandLeadTests'
+YAB_TAB_BENCH=1 scripts/phantom-rust test --scratch-path .build/dev-optimized -Xswiftc -O --no-parallel --filter 'PhantomRowTests|PhantomTests|KeptOnlySpaceTests|FieldCommandLeadTests|TerminalRetentionTests|TerminalWorkspaceCloseTests|PagerStageTests'
 python3 -B evals/phantom/verify.py "build/Yab Phantom.app"
 python3 -B evals/phantom/terminals.py "build/Yab Phantom.app"
 ```
@@ -47,7 +58,32 @@ status events, and updates a file named for its process ID. Each terminal
 must start exactly one job. The probe follows each job by process ID
 through bulk close, tab moves and a window round trip.
 
-### Live app results
+### Workspace close regression on December 16, 2026
+
+Run `python3 -B evals/phantom/terminals.py "build/Yab Phantom.app" --count 4`.
+This starts four synthetic local jobs in Workspace 1 with ordinary Spaces
+off, creates Workspace 2 and closes it. A distinct file per process records
+whether that same job is still writing.
+
+| Result after closing Workspace 2 | Build 202612160813 | Build 202612160900 |
+| --- | --- | --- |
+| Selected page | Personal | Workspace 1 |
+| Original terminal tabs visible on the selected page | 0 | 4 |
+| Original jobs still writing | 1 | 4 |
+| Close request | Timed out | Returned |
+
+In the new build, closing 96 background web tabs kept the four shells
+running. Explicitly closing two terminals stopped only their jobs. The
+remaining split pair kept its tab IDs and running processes through a
+window transfer and return.
+
+The pictured pager test uses color markers for the title and workspace
+rows. Halfway through a swipe, the moving pictures contained 800 title
+pixels before holding the live heading and zero afterward. All 800
+workspace pixels remained visible. The test also changes the header
+height during the slide and reverses out of the Terminal group.
+
+### Earlier live app results
 
 Both the original terminal build and the signed Rust build passed the same
 test. These were local shells with synthetic output. No real Claude Code

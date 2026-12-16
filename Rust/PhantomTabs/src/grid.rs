@@ -4,11 +4,11 @@
 use super::{read, write};
 use std::{mem::MaybeUninit, sync::OnceLock};
 
-const CONTENT: u64 = 0xff_ffff << 2;
-const WIDTH: u64 = 3 << 42;
-const WIDE: u64 = 1 << 42;
-const TAIL: u64 = 2 << 42;
-const BLANK: u64 = !(3 | CONTENT | WIDTH);
+pub(super) const CONTENT: u64 = 0xff_ffff << 2;
+pub(super) const WIDTH: u64 = 3 << 42;
+pub(super) const WIDE: u64 = 1 << 42;
+pub(super) const TAIL: u64 = 2 << 42;
+pub(super) const BLANK: u64 = !(3 | CONTENT | WIDTH);
 const PAGES: usize = 0x1100;
 
 struct Unicode {
@@ -340,22 +340,21 @@ pub unsafe extern "C" fn phantom_put_cells(
 }
 
 /// # Safety
-/// Lend an initialized array of packed cells. A grapheme ID needs the host's
-/// arena, so return -1 for a final cluster rather than guessing its content.
+/// Lend an initialized prefix of packed cells and its decoding arena.
 #[no_mangle]
-pub unsafe extern "C" fn phantom_text_end(row: *const u64, width: usize) -> isize {
+pub unsafe extern "C" fn phantom_text_end(
+    row: *const u64,
+    width: usize,
+    arena: &super::arena::Arena,
+) -> usize {
     for (i, &cell) in read(row, width).iter().enumerate().rev() {
-        match cell & 3 {
-            1 => return -1,
-            0 if cell & CONTENT != 0 => {
-                let size = match cell & WIDTH {
-                    0 => 1,
-                    WIDE => 2,
-                    _ => 0,
-                };
-                return (i + size).min(width) as isize;
-            }
-            _ => {}
+        if super::cells::has_text(cell, arena) {
+            let size = match cell & WIDTH {
+                0 => 1,
+                WIDE => 2,
+                _ => 0,
+            };
+            return (i + size).min(width);
         }
     }
     0
@@ -588,14 +587,18 @@ mod tests {
     }
 
     #[test]
-    fn trailing_blanks_backgrounds_and_grapheme_fallback() {
-        let end = |r: &[u64]| unsafe { phantom_text_end(r.as_ptr(), r.len()) };
+    fn trailing_blanks_backgrounds_and_graphemes() {
+        let mut arena = crate::arena::Arena::new(0, 2);
+        let cluster = ((arena.intern(&[101, 0x301]) as u64) << 2) | 1;
+        let end = |r: &[u64]| unsafe { phantom_text_end(r.as_ptr(), r.len(), &arena) };
         assert_eq!(end(&[]), 0);
         assert_eq!(end(&[STYLE, cell('a') | 2, cell('b') | 3]), 0);
         assert_eq!(end(&[cell(' '), STYLE]), 1);
         assert_eq!(end(&[cell('中') | WIDE, STYLE | TAIL, STYLE]), 2);
         assert_eq!(end(&[cell('中') | WIDE]), 1);
-        assert_eq!(end(&[1, STYLE]), -1);
+        assert_eq!(end(&[1, STYLE]), 0);
+        assert_eq!(end(&[cluster, STYLE]), 1);
+        assert_eq!(end(&[cluster | WIDE, TAIL, STYLE]), 2);
         assert_eq!(end(&[1, cell('x')]), 2);
     }
 

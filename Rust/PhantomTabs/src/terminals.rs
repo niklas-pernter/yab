@@ -104,6 +104,65 @@ pub struct Navigation {
     mail_at: usize,
 }
 
+// Workspaces follow Terminal in the column even when an import or a
+// reorder put a regular space between two of them in the saved list.
+fn workspace_slots(spaces: &[Space]) -> impl DoubleEndedIterator<Item = usize> + '_ {
+    spaces
+        .iter()
+        .enumerate()
+        .filter_map(|(i, space)| (space.workspace && !space.terminal).then_some(i))
+}
+
+fn neighbor(spaces: &[Space], closing: usize) -> Option<usize> {
+    let space = spaces.get(closing)?;
+    if space.terminal {
+        return None;
+    }
+    if space.workspace {
+        return workspace_slots(&spaces[..closing])
+            .next_back()
+            .or_else(|| spaces.iter().position(|space| space.terminal));
+    }
+    // Regular spaces keep their tray rule, above or below the first.
+    (spaces.len() > 1).then(|| closing.checked_sub(1).unwrap_or(1))
+}
+
+/// # Safety
+/// Lend count readable spaces. Returns count if there is no destination.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_space_neighbor(
+    spaces: *const Space,
+    count: usize,
+    closing: usize,
+) -> usize {
+    neighbor(unsafe { read(spaces, count) }, closing).unwrap_or(count)
+}
+
+/// # Safety
+/// Lend count readable spaces. Convert a drop between workspace marks
+/// to the corresponding saved slot, or count for an invalid move.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_workspace_drop(
+    spaces: *const Space,
+    count: usize,
+    target: usize,
+) -> usize {
+    let spaces = unsafe { read(spaces, count) };
+    let mut found = false;
+    let mut destination = count;
+    for (position, slot) in workspace_slots(spaces).enumerate() {
+        found |= spaces[slot].current;
+        if position == target {
+            destination = slot;
+        }
+    }
+    if found {
+        destination
+    } else {
+        count
+    }
+}
+
 // Slots refer to saved spaces. One extra slot, spaces.len(), is the
 // synthetic Mail space. A header swipe substitutes the current workspace
 // for the Terminal page instead of visiting every workspace on the way.
@@ -147,11 +206,9 @@ fn navigate(spaces: &[Space], nav: Navigation, order: &mut [usize]) -> usize {
         order[n] = page.unwrap_or(t);
         n += 1;
         if nav.pages && page.is_none() {
-            for (i, space) in spaces.iter().enumerate() {
-                if space.workspace && !space.terminal {
-                    order[n] = i;
-                    n += 1;
-                }
+            for i in workspace_slots(spaces) {
+                order[n] = i;
+                n += 1;
             }
         }
     }
@@ -327,6 +384,41 @@ mod tests {
         nav.mail = false;
         assert_eq!(order(nav), [0, 3]);
         assert_eq!(navigate(&[], nav, &mut [0]), 0);
+    }
+
+    #[test]
+    fn closing_and_reordering_follow_the_visible_workspace_marks() {
+        let mut spaces = [Space::default(); 6];
+        spaces[1].workspace = true;
+        spaces[2].terminal = true;
+        spaces[3].workspace = true;
+        spaces[5].workspace = true;
+        spaces[5].current = true;
+        let len = spaces.len();
+        let neighbor = |at| unsafe { phantom_space_neighbor(spaces.as_ptr(), len, at) };
+        assert_eq!(neighbor(5), 3);
+        assert_eq!(neighbor(3), 1);
+        assert_eq!(neighbor(1), 2);
+        assert_eq!(neighbor(2), len);
+        assert_eq!(neighbor(len), len);
+        let drop = |target| unsafe { phantom_workspace_drop(spaces.as_ptr(), len, target) };
+        assert_eq!([drop(0), drop(1), drop(2), drop(3)], [1, 3, 5, len]);
+        spaces[5].current = false;
+        spaces[0].current = true;
+        assert_eq!(
+            unsafe { phantom_workspace_drop(spaces.as_ptr(), len, 1) },
+            len
+        );
+    }
+
+    #[test]
+    fn closing_regular_spaces_respects_the_tray() {
+        let spaces = [Space::default(); 3];
+        assert_eq!(neighbor(&spaces, 0), Some(1));
+        assert_eq!(neighbor(&spaces, 1), Some(0));
+        assert_eq!(neighbor(&spaces, 2), Some(1));
+        assert_eq!(neighbor(&spaces[..1], 0), None);
+        assert_eq!(neighbor(&[], 0), None);
     }
 
     #[test]

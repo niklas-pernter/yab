@@ -136,6 +136,13 @@ typedef struct { bool first, terminal, workspace, current; } PhantomSpace;
 typedef struct { bool enabled, terminal, mail, pages, skip; size_t mail_at; } PhantomNavigation;
 // One extra output slot for Mail, which is represented by count.
 size_t phantom_spaces(const PhantomSpace *spaces, size_t count, PhantomNavigation nav, size_t *order);
+// Inclusive page indices. A missing Terminal group or Mail page uses count.
+typedef struct { size_t first, last; bool hold_word, move_doors; } PhantomPageRoute;
+PhantomPageRoute phantom_page_route(size_t count, size_t home, ptrdiff_t from, ptrdiff_t toward,
+                                    size_t terminal, size_t mail);
+// Saved slot, or count if no destination. For drops current marks the dragged workspace.
+size_t phantom_space_neighbor(const PhantomSpace *spaces, size_t count, size_t closing);
+size_t phantom_workspace_drop(const PhantomSpace *spaces, size_t count, size_t target);
 typedef struct { PhantomID id; bool terminal, shy, traveling, active, moving; } PhantomTransfer;
 typedef struct { PhantomPair pair; bool keep, transfer; } PhantomTransferPair;
 bool phantom_transfer(PhantomTransfer *row, size_t count, PhantomTransferPair *splits, size_t npairs, bool parked);
@@ -198,8 +205,32 @@ PhantomGlyphs phantom_glyphs(const uint8_t *prefix, size_t pending, const uint8_
 void phantom_ascii_cells(uint64_t *row, size_t width, size_t x, const uint8_t *, size_t n, uint64_t style);
 size_t phantom_put_cells(uint64_t *row, size_t width, size_t x, size_t available,
                          const uint64_t *glyphs, size_t n);
-// Returns -1 if the final glyph needs a lookup in the Swift grapheme arena.
-intptr_t phantom_text_end(const uint64_t *, size_t width);
+// Live arenas own identifier indexes. Snapshots share immutable scalar
+// data and can only extend their prefix from the original live arena.
+typedef struct PhantomArena PhantomArena;
+typedef struct { const uint32_t *values; size_t count; } PhantomScalars;
+PhantomArena *phantom_arena_new(size_t styles, size_t clusters);
+PhantomArena *phantom_arena_snapshot(const PhantomArena *);
+void phantom_arena_free(PhantomArena *);
+bool phantom_arena_sync(PhantomArena *, const PhantomArena *source);
+bool phantom_arena_covers(const PhantomArena *, const PhantomArena *source);
+intptr_t phantom_arena_style(PhantomArena *, uint64_t first, uint64_t second);
+uint32_t phantom_arena_intern(PhantomArena *, const uint32_t *, size_t count);
+size_t phantom_arena_count(const PhantomArena *);
+// Borrow until the arena is released.
+PhantomScalars phantom_arena_cluster(const PhantomArena *, uint32_t id);
+
+// Each page owns a fixed-size allocation. Only pass the unmodified pair
+// to free, exactly once. Copy permits overlapping ranges in the same page.
+typedef struct { uint64_t *base; size_t count; } PhantomCells;
+PhantomCells phantom_cells_new(PhantomCells source, size_t width, uint64_t fill);
+void phantom_cells_free(PhantomCells);
+bool phantom_cells_fill(PhantomCells, size_t start, size_t n, uint64_t fill);
+bool phantom_cells_copy(PhantomCells dst, size_t to, PhantomCells src, size_t from, size_t n);
+bool phantom_cells_any(PhantomCells, const PhantomArena *);
+bool phantom_cells_seam(PhantomCells, size_t column);
+intptr_t phantom_cells_shift(PhantomCells, size_t pos, size_t n, size_t margin, uint64_t fill, bool insert);
+size_t phantom_text_end(const uint64_t *, size_t width, const PhantomArena *);
 typedef struct { const void *cells; size_t count; } PhantomGridRow;
 size_t phantom_reflow(const PhantomGridRow *, size_t count, size_t columns, size_t *lengths, size_t capacity);
 

@@ -400,7 +400,10 @@ struct SideBar: View {
                     }
                         // Where what slides starts while the pins stand
                         // still (SpacePager.hold).
-                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { [browser] in browser.nameTop = $0 }
+                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { [browser] in
+                            browser.nameTop = $0
+                            SpacePager.shared.headerMoved(browser, top: $0)
+                        }
                         .onDisappear { [browser] in if !browser.namesSpaces || browser.inMail { browser.nameTop = nil } }
                         .padding(.bottom, SideBar.gap)
                         .modifier(SpaceTurn(id: browser.spaceID, step: browser.spaceStep))
@@ -2874,6 +2877,7 @@ struct PagedSpace: View, Equatable {
             let loose = all.filter { $0.pin == nil }
             // Plated as this space will be, not as the one on screen is.
             let plated = browser.sidePlated(row)
+            let terminal = space.map { browser.inTerminal($0.id) } == true
             VStack(alignment: .leading, spacing: 0) {
                 if plate && plated {
                     Color.clear.frame(height: Metrics.strip)
@@ -2889,9 +2893,9 @@ struct PagedSpace: View, Equatable {
                 // out of it.
                 if !pins.isEmpty {
                     grid(pins, active: row.active)
-                        .padding(.bottom, SideBar.margin + SideBar.unnamedGap(pins: true, named: browser.namesSpaces))
+                        .padding(.bottom, SideBar.margin + SideBar.unnamedGap(pins: true, named: browser.namesSpaces || terminal))
                 }
-                if let space, browser.inTerminal(space.id) {
+                if let space, terminal {
                     VStack(alignment: .leading, spacing: SideBar.gap) {
                         TerminalWord(browser: browser)
                         if space.isTerminal {

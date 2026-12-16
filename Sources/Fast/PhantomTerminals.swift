@@ -86,12 +86,30 @@ enum PhantomTerminals {
         }
     }
 
-    @MainActor static func order(_ spaces: [Space], current: UUID, enabled: Bool, terminal: Bool, mail: Bool,
-                                 mailAt: Int, pages: Bool, skip: Bool) -> [Space] {
-        let row = spaces.map { space in
+    @MainActor private static func navigationRow(_ spaces: [Space], current: UUID) -> [PhantomSpace] {
+        spaces.map { space in
             PhantomSpace(first: space.id == Space.firstID, terminal: space.isTerminal,
                          workspace: space.workspace == true, current: space.id == current)
         }
+    }
+
+    @MainActor static func neighbor(_ spaces: [Space], closing index: Int) -> UUID? {
+        guard spaces.indices.contains(index) else { return nil }
+        let row = navigationRow(spaces, current: spaces[index].id)
+        let slot = phantom_space_neighbor(row, row.count, index)
+        return spaces.indices.contains(slot) ? spaces[slot].id : nil
+    }
+
+    @MainActor static func workspaceDrop(_ spaces: [Space], moving id: UUID, to index: Int) -> Int? {
+        guard index >= 0 else { return nil }
+        let row = navigationRow(spaces, current: id)
+        let slot = phantom_workspace_drop(row, row.count, index)
+        return spaces.indices.contains(slot) ? slot : nil
+    }
+
+    @MainActor static func order(_ spaces: [Space], current: UUID, enabled: Bool, terminal: Bool, mail: Bool,
+                                 mailAt: Int, pages: Bool, skip: Bool) -> [Space] {
+        let row = navigationRow(spaces, current: current)
         let nav = PhantomNavigation(enabled: enabled, terminal: terminal, mail: mail, pages: pages,
                                     skip: skip, mail_at: max(0, mailAt))
         var slots = [Int](repeating: 0, count: row.count + 1)

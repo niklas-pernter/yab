@@ -24,7 +24,9 @@ still use the pinned SwiftTerm sources as shipped.
 4. [Rust](../Rust/PhantomTabs/src/rendition.rs) interprets SGR parameters
    for styles, palette colors, RGB and underline variants. It distinguishes
    a colon chain with an optional color space from independent commands
-   separated by semicolons. SwiftTerm interns the resulting attribute.
+   separated by semicolons. The [Rust arena](../Rust/PhantomTabs/src/arena.rs)
+   assigns an ID to each distinct attribute. Swift keeps its native colors
+   in ID order for drawing.
 5. [Cursor motion](../Rust/PhantomTabs/src/motion.rs) uses the current
    screen dimensions, margins, scroll region and origin mode. Reverse
    wrapping queries the host for a wrapped row only when needed. Extended
@@ -57,11 +59,12 @@ the debug parser diagnostics differ. It exercises 521 command splits,
 nested OSC callbacks, interrupted resume commands, scroll margins,
 reverse wrap, tab stops, 2,048 lines of scrollback, resize and both screens.
 
-For signed build 202612160813 the replay output matched the ordinary build
+For signed build 202612160900 the replay output matched the ordinary build
 byte for byte, including 16 status reports, 274 status checkpoints, 554
-grid checks and eight resizes. This replay uses synthetic terminal input.
+grid checks, eight resizes and 28 screen edit frames. This replay uses synthetic terminal input.
 It does not measure the performance of a running coding agent.
 
 SwiftTerm still invokes commands, processes keyboard and mouse input,
-performs line feeds and screen edits, stores cells, handles combined
-graphemes and images, and draws the terminal.
+performs line feeds, tracks prompt marks, segments combined characters,
+handles images and draws the terminal. [Row storage and edits](phantom-grid.md)
+use the same packed layout as the ordinary SwiftTerm build.

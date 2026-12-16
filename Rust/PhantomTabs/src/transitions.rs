@@ -5,6 +5,41 @@ use std::collections::{HashMap, HashSet};
 type Id = [u8; 16];
 
 #[repr(C)]
+#[derive(Default)]
+pub struct PageRoute {
+    first: usize,
+    last: usize,
+    hold_word: bool,
+    move_doors: bool,
+}
+
+/// Terminal and its workspaces form the suffix of the displayed page order.
+/// A repeated key can redirect a spring before it lands. Include both ends
+/// and the original page, clamping a pull past either end to the edge.
+#[no_mangle]
+pub extern "C" fn phantom_page_route(
+    count: usize,
+    home: usize,
+    from: isize,
+    toward: isize,
+    terminal: usize,
+    mail: usize,
+) -> PageRoute {
+    if home >= count {
+        return PageRoute::default();
+    }
+    let edge = |place: isize| (place.max(0) as usize).min(count - 1);
+    let first = home.min(edge(from)).min(edge(toward));
+    let last = home.max(edge(from)).max(edge(toward));
+    PageRoute {
+        first,
+        last,
+        hold_word: first >= terminal,
+        move_doors: (first..=last).contains(&mail),
+    }
+}
+
+#[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Departure {
     id: Id,
@@ -236,6 +271,24 @@ pub unsafe extern "C" fn phantom_sources(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_headers_follow_the_entire_traversed_range() {
+        // Ordinary, Mail, Terminal, Workspace 1, Workspace 2.
+        let route = |home, from, toward| phantom_page_route(5, home, from, toward, 2, 1);
+        let click = route(4, 4, 2);
+        assert_eq!((click.first, click.last), (2, 4));
+        assert!(click.hold_word && !click.move_doors);
+        assert!(route(3, 3, 4).hold_word);
+        assert!(route(4, 4, 5).hold_word);
+        let reverse = route(2, 2, 1);
+        assert!(!reverse.hold_word && reverse.move_doors);
+        let redirected = route(3, 0, 4);
+        assert!(!redirected.hold_word && redirected.move_doors);
+        assert!(!phantom_page_route(5, 4, 4, 5, 5, 5).hold_word);
+        assert_eq!(route(0, 0, -1).first, 0);
+        assert!(!phantom_page_route(0, 0, 0, 0, 0, 0).hold_word);
+    }
 
     #[test]
     fn a_partial_pair_cannot_carry_a_restricted_tab() {

@@ -136,6 +136,61 @@ UTILITIES = "a383ae01930de353982c13cdb2d8e00fa59c0ee507d650a0e62bd582e6451197"
 WIDTHS = "e1a38cc88cf5547ee25b5be3d018cf954bda8b9296763cc2013dd3579523a6d3"
 
 
+def storage(source, replace):
+    # Preserve SwiftTerm's native cell conversions and diagnostics. Neither
+    # allocation nor identifier lookup survives in the host implementation.
+    text = source["CellStorage"]
+    bridge = (Path(__file__).parent / "phantom/Cells.swift").read_text()
+
+    def part(start, end):
+        i = text.index(start)
+        return text[i:text.index(end, i + len(start))].rstrip()
+
+    conversions = part("    /// Creates a scalar cell from an attribute identifier",
+                       "    /// The largest number of attributes")
+    decode = part("    @inline(__always)\n    func logicalCode(for cell:", "\n}")
+    decode = decode.replace("grapheme(for: cell.content)?.first", "withCluster(cell.content) { $0[0] }")
+    decode = decode.replace("grapheme(for: cell.content)?.last", "withCluster(cell.content) { $0[$0.count - 1] }")
+    for body in ['return clusterText(cell.content).first ?? " "', 'return clusterText(cell.content)']:
+        i = decode.index("            guard let values = grapheme(for: cell.content)")
+        j = decode.index("\n        case .backgroundPalette", i)
+        decode = decode[:i] + "            " + body + decode[j:]
+    bridge = bridge.replace("    // Insert pinned cell conversions here.", conversions + "\n\n" + decode)
+    accessors = part("    @inline(__always)\n    func rawCell(at index:", "    /// Writes one validated ASCII run")
+    bridge = bridge.replace("    // Insert pinned single-cell accessors here.", accessors)
+    diagnostics = part("    // Compatibility diagnostics", "\n}").replace("cells.", "entries.")
+    bridge = bridge.replace("    // Insert pinned diagnostics here.",
+                            "    private var entries: [PackedCell] { (0..<count).map { cells[$0] } }\n" + diagnostics)
+    # PackedCellView remains between the arena and the page in the upstream file.
+    views = text[text.index("\n}", text.index("    func logicalCode(for cell:")) + 2:
+                 text.index("/// Owns the contiguous 8-byte cells")]
+    source["CellStorage"] = text[:text.index("final class CellArena {")] + views + bridge
+
+    def line(signature, body):
+        marker = "    func " + signature
+        i = source["BufferLine"].index(marker)
+        opening = source["BufferLine"].index("{", i)
+        replace("BufferLine", source["BufferLine"][i:opening + 1], "\n    }",
+                source["BufferLine"][i:opening + 1] + "\n        " + body)
+
+    # The generation changes for each seam and once for the complete edit.
+    for op, insert, delta in [("insert", "true", "n"), ("delete", "false", "-n")]:
+        line(op + "PackedCells(", f"""defer {{ invalidateUsedLength() }}
+        guard rightMargin >= 0, rightMargin < storage.count, pos >= 0, n >= 0 else {{ return }}
+        let pos = pos % (rightMargin + 1)
+        let repairs = storage.shift(at: pos, by: n, margin: rightMargin, fill: fill, insert: {insert})
+        precondition(repairs >= 0)
+        for _ in 0..<repairs {{ bump() }}
+        marksShift(from: pos, by: {delta}, rightMargin: rightMargin)
+        bump()""")
+    line("repairWideSeam(at x:", """if storage.repairWideSeam(at: x) { bump() }""")
+    line("getTrimmedLength (limit: Int)", "storage.phantomTextEnd(limit)")
+    replace("BufferLine", "    public func getTrimmedLength () -> Int", "\n    }",
+            "    public func getTrimmedLength () -> Int {\n        storage.phantomTextEnd(storage.count)")
+    replace("BufferLine", "    public func hasAnyContent () -> Bool", "\n    }",
+            "    public func hasAnyContent () -> Bool {\n        storage.hasAnyContent()")
+
+
 def grid(root):
     checked(root / "Utilities.swift", UTILITIES)
     checked(root / "UnicodeWidthData.swift", WIDTHS)
@@ -187,19 +242,7 @@ def grid(root):
         i = text.index("        if destinationStart > 0,", start)
         j = text.index("        let template =", i)
         source["BufferLine"] = text[:i] + text[j:]
-    for signature, limit in [("()", "storage.count"), ("(limit: Int)", "limit")]:
-        header = "func getTrimmedLength " + signature + " -> Int\n    {\n"
-        text = source["BufferLine"]
-        i = text.index(header) + len(header)
-        source["BufferLine"] = text[:i] + f"""        let end = storage.phantomTextEnd({limit})
-        if end >= 0 {{ return end }}
-""" + text[i:]
-    replace("CellStorage", "        source.withUnsafeBufferPointer { sourceBuffer in",
-            "\n    }\n\n    func packed(_ value:", """        source.withUnsafeBufferPointer { input in
-            cells.baseAddress!.withMemoryRebound(to: UInt64.self, capacity: count) {
-                phantom_ascii_cells($0, count, destinationStart, input.baseAddress, input.count, template)
-            }
-        }""")
+    storage(source, replace)
     bridge = (Path(__file__).parent / "phantom/Grid.swift").read_text()
     sections = dict(part.split("\n", 1) for part in bridge.split("// MARK: ")[1:])
     if sections.keys() != source.keys():

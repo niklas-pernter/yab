@@ -118,7 +118,7 @@ extension Browser {
         guard TerminalSpace.on, windowPurpose == .normal, !blank else { return nil }
         var made = Space(id: UUID(), name: TerminalSpace.name(among: workspaces.map(\.name)), icon: TerminalSpace.icon, ownSignIns: false)
         made.workspace = true
-        let at = (spaces.lastIndex { inTerminal($0.id) } ?? spaces.count - 1) + 1
+        let at = (spaces.lastIndex { $0.isTerminal || $0.workspace == true } ?? spaces.count - 1) + 1
         spaces.insert(made, at: at)
         Spaces.sharing.insert(made.id)
         Spaces.write(spaces)
@@ -134,19 +134,35 @@ extension Browser {
     /// A workspace to another place among the workspaces: the marks, the
     /// rows on Terminal's page and the pages a swipe goes through follow.
     func moveWorkspace(_ id: UUID, to index: Int) {
+        #if PHANTOM_RUST
+        guard TerminalSpace.on, let place = PhantomTerminals.workspaceDrop(spaces, moving: id, to: index) else { return }
+        #else
         let order = workspaces
         guard order.contains(where: { $0.id == id }), order.indices.contains(index), let place = spaces.firstIndex(where: { $0.id == order[index].id }) else { return }
+        #endif
         moveSpace(id, to: place)
     }
 
     /// A workspace closed: asked first while it has anything in it, since
     /// its terminals end with it.
     func closeWorkspace(_ space: Space) {
-        guard space.workspace == true else { return }
-        if pages(in: space.id).isEmpty && (parked[space.id]?.tabs ?? (space.id == spaceID ? tabs : [])).allSatisfy(\.isBlank) {
-            deleteSpace(space.id, undoable: true)
-        } else {
+        guard let space = spaces.first(where: { $0.id == space.id && $0.workspace == true }) else { return }
+        if needsSpaceDeleteConfirmation(space) {
             SpaceTray.confirmDelete(space, browser: self)
+        } else {
+            deleteSpace(space.id, undoable: true)
+        }
+    }
+
+    /// A deletion drops this row in every window. The saved page list
+    /// omits terminals, including shells parked in another window.
+    func needsSpaceDeleteConfirmation(_ space: Space) -> Bool {
+        let id = space.id
+        if space.ownSignIns || !pages(in: id).isEmpty { return true }
+        let windows = [self] + BrowserWindows.shared.normalBrowsers.filter { $0 !== self }
+        return windows.contains { browser in
+            let row = browser.spaceID == id ? browser.tabs : browser.parked[id]?.tabs ?? []
+            return row.contains { (space.workspace == true && !$0.isBlank) || $0.holdsTerminal }
         }
     }
 

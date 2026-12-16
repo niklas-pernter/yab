@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shlex
 import signal
+import socket
 import sys
 import tempfile
 import time
@@ -70,6 +71,7 @@ def exercise(folder, count):
 
     base = "http://127.0.0.1:" + str(workday.load["serve"]())
     time.sleep(2)
+    ask({"do": "space", "on": False})
     space = ask({"do": "space", "workspace": True})
     name = space["current"]
     if name in space["turn"] or space["pages"][-2:] != ["Terminal", name]:
@@ -86,6 +88,28 @@ def exercise(folder, count):
         if len(new) != 1:
             raise RuntimeError("Each terminal tab must own exactly one test job")
         jobs[tab] = new.pop()
+    # With ordinary Spaces off, closing the workspace on the right used
+    # to queue a trip Home that also closed every parked shell.
+    sibling = ask({"do": "space", "workspace": True})
+    if sibling["pages"][-2:] != [name, sibling["current"]]:
+        raise RuntimeError("Temporary workspace was not next to the running sessions")
+    try:
+        closed = ask({"do": "space", "delete": sibling["current"]}, patience=10)
+    except socket.timeout:
+        # Inspect the original jobs even when the old build fails to reply.
+        closed = None
+    before_close_check = ticks()
+    time.sleep(1)
+    still_running = ticks()
+    selected = ask({"do": "space"})["current"]
+    surviving = {tab["id"] for tab in tabs()}
+    active_jobs = {key for key in before_close_check if still_running.get(key, 0) > before_close_check[key]}
+    if (closed is None or closed["current"] != name or sibling["current"] in closed["pages"]
+            or selected != name or not set(ids) <= surviving
+            or active_jobs != set(jobs.values()) or set(still_running) != active_jobs):
+        raise RuntimeError(f"Expected {name} after closing its neighbor, got {selected}, "
+                           f"{len(set(ids) & surviving)} original tabs and {len(active_jobs)} live jobs, "
+                           f"close replied: {closed is not None}")
     web = ask({"do": "usage-open", "url": base + "/heavy/front"})["id"]
     if workday.load["settled"](15)["loading"]:
         raise RuntimeError("Web tab did not settle")
@@ -145,7 +169,7 @@ def exercise(folder, count):
     final = ticks()
     if set(later) != set(final) or {k for k in now if final[k] > now[k]} != expected:
         raise RuntimeError("Window transfer restarted or stopped a job")
-    return {"live_title_search": True, "workspace_round_trip": True, "split_preserved": True, "blocked_job_reported": True, "terminals": count, "web_tabs_closed": len(pages), "restarted": 0,
+    return {"workspace_close_preserved_jobs": True, "live_title_search": True, "workspace_round_trip": True, "split_preserved": True, "blocked_job_reported": True, "terminals": count, "web_tabs_closed": len(pages), "restarted": 0,
             "terminals_closed": 2, "original_jobs_still_updating": live}
 
 

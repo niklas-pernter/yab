@@ -821,7 +821,7 @@ final class SpaceTray: NSView {
     /// since the question stands under it.
     func askDelete(_ space: Space) {
         guard !busy, browser.canDeleteSpace(space.id), draft.step == .spaces else { return }
-        if !space.ownSignIns, browser.pageCount(in: space.id) == 0 {
+        if !browser.needsSpaceDeleteConfirmation(space) {
             fold(space.id)
             return
         }

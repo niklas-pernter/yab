@@ -363,3 +363,37 @@ for cols in [37, 99, 2, 11, 180, 34, 79, 120] {
     print("reflow", cols, cursor.x, cursor.y, longGrid.getBufferAsData(encoding: .utf8).base64EncodedString())
 }
 print("resizes", 8)
+
+// A shell can redraw a styled prompt in place while the UI holds its
+// previous frame. Exercise both halves of wide cells at partial margins,
+// edits larger than the margin, and clusters on the last occupied column.
+let editing = Terminal(delegate: sink, options: TerminalOptions(cols: 16, rows: 3, scrollback: 16))
+var frames: [TerminalRenderSnapshot] = []
+for op in ["@", "P"] {
+    for column in [2, 3, 6, 9] {
+        for amount in [1, 2, 17] {
+            editing.feed(text: "\u{1b}[?69l\u{1b}[2J\u{1b}[H\u{1b}[1;38;2;1;2;3m漢字中文語界\u{1b}[0me\u{301}")
+            editing.feed(text: "\u{1b}[?69h\u{1b}[2;9s\u{1b}[1;\(column)H\u{1b}[45m\u{1b}[\(amount)\(op)\u{1b}[0m")
+            frames.append(editing.makeRenderSnapshot(scope: .full))
+        }
+    }
+}
+editing.feed(text: "\u{1b}[?69l\u{1b}[2J\u{1b}[H")
+for i in 0..<513 {
+    let scalar = Unicode.Scalar(0x4e00 + i)!
+    editing.feed(text: "\u{1b}[38;2;10;\(i / 256);\(i % 256)m\(scalar)\u{301}\u{1b}[0m\r\n")
+}
+for cols in [9, 24, 7, 16] {
+    editing.resize(cols: cols, rows: 4)
+    frames.append(editing.makeRenderSnapshot(scope: .full))
+}
+for (i, frame) in frames.enumerated() {
+    for line in frame.lines {
+        print("edit", i, line.y, line.isWrapped, line.wrapsToNext)
+        for cell in line.cells {
+            print(cell.text.utf8.map(String.init).joined(separator: ","), cell.widthState,
+                  cell.attribute.sgrSequence, cell.isProtected, cell.semanticContent)
+        }
+    }
+}
+print("edits", frames.count)

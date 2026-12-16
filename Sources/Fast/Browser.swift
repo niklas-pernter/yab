@@ -3108,10 +3108,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
                         self.spaces = fresh
                         for old in profiles { self.reloadSpaceProfile(old.id, previouslyShared: !old.ownSignIns) }
                         if self.spaceID != Space.mailID, !fresh.contains(where: { $0.id == self.spaceID }) {
-                            let enabled = self.prefs.usesSpaces
-                            self.prefs.usesSpaces = true
-                            self.switchSpace(to: self.homeSpaceID)
-                            self.prefs.usesSpaces = enabled
+                            self.switchSpace(to: self.homeSpaceID, replacingSelection: true)
                         }
                         if let paint = self.space.paint, paint != previous { paint.wear(self.prefs) }
                     }
@@ -3605,19 +3602,20 @@ final class Browser: NSObject, ObservableObject, Relaying {
 
         // Spaces turned off: back to the first, the others kept for later.
         prefs.changes(\.usesSpaces)
+            .removeDuplicates()
             .dropFirst()
             .sink { [weak self] on in
-                guard let self, !on else { return }
-                DispatchQueue.main.async { self.leaveSpaces() }
+                guard !on else { return }
+                DispatchQueue.main.async { [weak self] in self?.leaveSpaces() }
             }
             .store(in: &bag)
         // Pins: In Every Space or In Each Space, with spaces on: the pins
         // shared, or given back to the spaces, in every window at once
         // (SharedPins.swift). Heard as the value is about to be set, so
-        // turned with the value given; not for leaveSpaces' one switch.
+        // turned with the value given.
         prefs.changes(\.usesSpaces)
             .dropFirst()
-            .sink { [weak self] on in if !Spaces.leaving { self?.settlePins(spaces: on) } }
+            .sink { [weak self] on in self?.settlePins(spaces: on) }
             .store(in: &bag)
         prefs.changes(\.pinsEverySpace)
             .dropFirst()
