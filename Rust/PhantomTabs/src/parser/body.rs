@@ -1,6 +1,6 @@
 //! Bounded string commands. The strict OSC prefixes have smaller limits
 //! and require an intact introducer and terminator even across PTY reads.
-use super::scan;
+use crate::stream::scan;
 
 const STATUS: &[u8] = b"7501;";
 const RESUME: &[u8] = b"7577;";
