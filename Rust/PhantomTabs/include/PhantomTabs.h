@@ -36,6 +36,22 @@ size_t phantom_process_limit(uint64_t memory);
 typedef struct { uint64_t page, worker; } PhantomProcessBudget;
 PhantomProcessBudget phantom_process_budget(uint64_t memory, double heavy_mb, double roomy_mb,
                                             double worker_mb, intptr_t pressure);
+// Probe events 0 begin, 1 answered, 2 timeout. Responses are ignored,
+// started, answered, retry, judge or canceled. Only a matching token settles.
+typedef struct { PhantomID token; size_t strikes; bool asking; } PhantomStuckProbe;
+uint8_t phantom_stuck_probe(PhantomStuckProbe *, const PhantomID *, uint8_t event, bool current,
+                            double elapsed, double patience, size_t limit);
+typedef struct { bool dev, visible, page, dialog, process, gpu, reuse; } PhantomStuckWindow;
+// 0 reuse baseline, 1..6 native skip reasons, 7 sample a new baseline.
+uint8_t phantom_stuck_window(PhantomStuckWindow);
+typedef struct { double page, gpu; uint8_t action; } PhantomStuckFront;
+// 0 invalid, 1 page spinning, 2 GPU busy, 3 cooling down, 4 check live media.
+PhantomStuckFront phantom_stuck_front(double span, double page_cpu, double gpu_cpu,
+                                      double waiting, double since_end, double rest);
+// 0 keep, 1 check ordinary siblings, 2 read reload history, 3 check workers,
+// 4 check workers with loading waived, 5 sleep, 6 reload, 7 stop.
+uint8_t phantom_stuck_memory(uint64_t bytes, uint64_t limit, bool worker, bool history,
+                             double since_reload, bool checked, bool safe);
 size_t phantom_process_order(const size_t *loads, size_t count, size_t limit, size_t *order);
 typedef struct { size_t slot; int32_t pid; bool worker; } PhantomProcessPage;
 typedef struct { size_t start, count; int32_t pid; bool worker; } PhantomProcessGroup;
@@ -553,6 +569,14 @@ bool phantom_cells_any(PhantomCells, const PhantomArena *);
 bool phantom_cells_seam(PhantomCells, size_t column);
 intptr_t phantom_cells_shift(PhantomCells, size_t pos, size_t n, size_t margin, uint64_t fill, bool insert);
 size_t phantom_text_end(const uint64_t *, size_t width, const PhantomArena *);
+// One entry per display column. A nonzero length starts a narrow text run.
+// Inputs and both output arrays are disjoint. True means the whole row is plain.
+bool phantom_paint_spans(PhantomCells, size_t cols, const size_t *edges, size_t edge_count,
+                         uint8_t *bytes, size_t *lengths);
+// End is exclusive. Returns the full UTF-8 length, including when capacity
+// was too small. The caller discards the partial result in that case.
+size_t phantom_row_utf8(PhantomCells, const PhantomArena *, size_t start, size_t end,
+                        bool trim, bool skip_wide, bool spaces, uint8_t *out, size_t capacity);
 typedef struct { const void *cells; size_t count; } PhantomGridRow;
 size_t phantom_reflow(const PhantomGridRow *, size_t count, size_t columns, size_t *lengths, size_t capacity);
 // Target capacity and height, live row count, and positions before a resize.
@@ -729,6 +753,25 @@ bool phantom_pin_place(PhantomCore *, size_t count, PhantomPinPlacement, size_t 
 bool phantom_pin_copies(size_t count, const PhantomPinSwap *, size_t swaps, size_t *order);
 size_t phantom_pin_members(const PhantomID *, size_t count, const PhantomPair *, size_t pairs, size_t *indices);
 
+// Stage presentation. The process-wide set holds only pending tab IDs
+// and monotonic timestamps. The views and every pixel stay in AppKit.
+typedef struct PhantomStageOpenings PhantomStageOpenings;
+typedef struct { PhantomID id; double time; } PhantomStageOpening;
+PhantomStageOpenings *phantom_stage_openings_new(void);
+void phantom_stage_openings_free(PhantomStageOpenings *);
+void phantom_stage_openings_mark(PhantomStageOpenings *, PhantomID, double now);
+bool phantom_stage_openings_check(PhantomStageOpenings *, const PhantomID *owner, double now, bool consume);
+size_t phantom_stage_openings_copy(const PhantomStageOpenings *, PhantomStageOpening *, size_t capacity);
+void phantom_stage_openings_restore(PhantomStageOpenings *, const PhantomStageOpening *, size_t count);
+bool phantom_stage_still(bool held, bool previewing, bool device, bool away, double width_delta, double height_delta);
+typedef struct { bool asleep, blank, gone, floating, device, failed, untrusted, covered; } PhantomStageTarget;
+bool phantom_stage_switch(PhantomStageTarget);
+typedef struct { bool opened, web, remote; } PhantomStagePlan;
+PhantomStagePlan phantom_stage_plan(bool opening, bool still, bool leaving, bool webkit, bool chromium);
+typedef struct { double settled, refreshed; bool pending; } PhantomStageClock;
+typedef struct { double wait; bool capture; } PhantomStageTick;
+PhantomStageTick phantom_stage_refresh(PhantomStageClock *, double now, double delay, bool tick, bool ready);
+
 // Field records own their bytes. The tab lends its record only for open_pages.
 typedef struct PhantomPageName PhantomPageName;
 PhantomPageName *phantom_page_name(const uint8_t *, size_t, const uint8_t *, size_t);
@@ -812,6 +855,31 @@ size_t phantom_agent_awake(PhantomAgentPage *, size_t count, size_t limit, doubl
 // Pick 0 ignores, 1 enters mail, 2 cancels the held switch, 3 tries
 // handoff before activation, 4 activates in this window.
 uint8_t phantom_page_pick(bool mail, bool current, bool pending, bool asleep);
+
+// Background media belongs to one window. Both returned buffers are
+// borrowed until the next mutation. Order refers to the input source row.
+typedef struct PhantomPlayerState PhantomPlayerState;
+typedef struct { double delay, cover_wait, patience, handoff; } PhantomPlayerRules;
+typedef struct { PhantomID id; double started, stopped; bool paused; } PhantomPlayerSource;
+typedef struct {
+    double duration;
+    bool present, named, playing, live, loops, cover, visible, elsewhere;
+} PhantomPlayerMedia;
+typedef struct { PhantomID face; double now; bool showing, immediate; } PhantomPlayerStage;
+typedef struct {
+    const size_t *order;
+    size_t count;
+    double deadline; // Absolute media time, infinity when idle.
+    bool clear;
+} PhantomPlayerPlan;
+PhantomPlayerRules phantom_player_rules(void);
+PhantomPlayerState *phantom_player_new(void);
+void phantom_player_free(PhantomPlayerState *);
+void phantom_player_heard(PhantomPlayerState *, PhantomID, double now, bool playing, bool restart);
+void phantom_player_promote(PhantomPlayerState *, PhantomID, bool playing);
+const PhantomPlayerSource *phantom_player_sources(const PhantomPlayerState *, size_t *count);
+PhantomPlayerPlan phantom_player_plan(PhantomPlayerState *, const PhantomPlayerMedia *, size_t count,
+                                      PhantomPlayerStage);
 
 // One crash history per window. Each settlement is a single native batch.
 typedef struct PhantomPageEnds PhantomPageEnds;

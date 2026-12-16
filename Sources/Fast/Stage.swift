@@ -936,15 +936,22 @@ final class StageView: NSView {
         return PageStills.shared.still(for: owner, matching: key)
     }
 
-    private func stillKey(_ view: NSView) -> PageStills.Key? {
+    private func stillKey(_ view: NSView, capture: Bool = false) -> PageStills.Key? {
+        guard PageStills.on, window != nil, !capture || view.superview === self else { return nil }
+        #if PHANTOM_RUST
+        let delta = capture ? CGSize(width: view.frame.width - bounds.width, height: view.frame.height - bounds.height) : .zero
+        guard PhantomStage.allowsStill(held: held != nil, previewing: previewing != nil,
+                                       device: device != nil, away: away, delta: delta) else { return nil }
+        #else
+        guard held == nil, previewing == nil, device == nil, !away,
+              !capture || (abs(view.frame.width - bounds.width) < 0.5 && abs(view.frame.height - bounds.height) < 0.5)
+        else { return nil }
+        #endif
         if let page = view as? ChromiumPage {
-            guard PageStills.on, window != nil, held == nil, previewing == nil,
-                  device == nil, !away, !page.media.fullscreen, !inspecting else { return nil }
+            guard !page.media.fullscreen, !inspecting else { return nil }
             return PageStills.key(page, on: self)
         }
-        guard let web = view as? WKWebView else { return nil }
-        guard PageStills.on, web is PageView, window != nil, held == nil, previewing == nil,
-              device == nil, !away, web.fullscreenState == .notInFullscreen, !inspecting else { return nil }
+        guard let web = view as? PageView, web.fullscreenState == .notInFullscreen, !inspecting else { return nil }
         return PageStills.key(web, on: self)
     }
 
@@ -994,11 +1001,7 @@ final class StageView: NSView {
     /// The page on show, pictured as it is now for coming back to it, when
     /// it is shown at this stage's size and nothing stands in for it.
     private func picture(_ web: WKWebView, of owner: Tab.ID) {
-        guard PageStills.on, let page = web as? PageView, page.superview === self, window != nil, held == nil,
-              previewing == nil, device == nil, !away, page.fullscreenState == .notInFullscreen,
-              abs(page.frame.width - bounds.width) < 0.5, abs(page.frame.height - bounds.height) < 0.5,
-              !inspecting else { return }
-        let key = PageStills.key(page, on: self)
+        guard let page = web as? PageView, let key = stillKey(page, capture: true) else { return }
         // Asked of the page's own process after this pass: nothing of it
         // is waited for here.
         let shy = !page.configuration.websiteDataStore.isPersistent
@@ -1008,8 +1011,7 @@ final class StageView: NSView {
     }
 
     private func picture(_ page: ChromiumPage, of owner: Tab.ID) {
-        guard let key = stillKey(page), page.superview === self,
-              abs(page.frame.width - bounds.width) < 0.5, abs(page.frame.height - bounds.height) < 0.5 else { return }
+        guard let key = stillKey(page, capture: true) else { return }
         let shy = page.privateMode
         // Asked here, not on the next turn: the page leaving this stage queues
         // its hide when it goes (ChromiumPage.syncGeometry), and Chromium
@@ -1027,25 +1029,37 @@ final class StageView: NSView {
         // A page stepping off under the one just picked, its scroll still
         // gliding, is not the page on show (#455).
         if let page, page !== wanted { return }
-        settledAt = max(settledAt, CACurrentMediaTime() + delay)
         refreshFor = owner
+        #if PHANTOM_RUST
+        if let wait = refreshClock.moved(now: CACurrentMediaTime(), delay: delay) { refresh(in: wait) }
+        #else
+        settledAt = max(settledAt, CACurrentMediaTime() + delay)
         guard !refreshing else { return }
         refreshing = true
-        refresh(in: delay)
+        refresh(in: max(0.05, delay))
+        #endif
     }
 
     private func refresh(in wait: TimeInterval) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.05, wait)) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
             guard let self else { return }
             let now = CACurrentMediaTime()
+            #if PHANTOM_RUST
+            let ready = self.owner != nil && self.owner == self.refreshFor && self.wanted != nil
+                && self.awaitingPaint == nil && self.leaving == nil && self.still == nil
+            let next = self.refreshClock.fire(now: now, ready: ready)
+            if next.wait > 0 { return self.refresh(in: next.wait) }
+            guard next.capture, let owner = self.owner, let view = self.wanted else { return }
+            #else
             let due = max(self.settledAt, self.refreshed + 2)
-            if now < due - 0.01 { return self.refresh(in: due - now) }
+            if now < due - 0.01 { return self.refresh(in: max(0.05, due - now)) }
             self.refreshing = false
             // For the page that moved: a tab picked meanwhile is not
             // pictured on its timer just after it came (#455).
             guard let owner = self.owner, owner == self.refreshFor, let view = self.wanted,
                   self.awaitingPaint == nil, self.leaving == nil, self.still == nil else { return }
             self.refreshed = now
+            #endif
             if let page = view as? ChromiumPage {
                 if !page.media.report.playing && !page.media.report.audible { self.picture(page, of: owner) }
                 return
@@ -1065,10 +1079,23 @@ final class StageView: NSView {
             }
         }
     }
-    private var refreshing = false
     private var refreshFor: Tab.ID?
+    #if PHANTOM_RUST
+    private var refreshClock = PhantomStage.Clock()
+    #else
+    private var refreshing = false
     private var settledAt: CFTimeInterval = 0
     private var refreshed: CFTimeInterval = 0
+    #endif
+
+    private static func readyToSwitch(_ tab: Tab) -> Bool {
+        #if PHANTOM_RUST
+        PhantomStage.ready(tab)
+        #else
+        !tab.asleep && !tab.isBlank && !tab.gone && !tab.floating && tab.device == nil
+            && tab.failure == nil && tab.untrusted == nil && tab.cover == nil
+        #endif
+    }
 
     /// The tab now in front shown on this stage at once, from its page's
     /// last frame, before SwiftUI's pass for the switch hands the page over
@@ -1088,8 +1115,7 @@ final class StageView: NSView {
         guard let leftPage = left.builtPage, let stage = leftPage.superview as? StageView,
               stage.shows == left.id, stage.wanted === leftPage else { return no("stage") }
         guard let web = coming.builtPage, web.superview == nil else { return no("page elsewhere") }
-        guard !coming.asleep, !coming.isBlank, !coming.gone, !coming.floating, coming.device == nil,
-              coming.failure == nil, coming.untrusted == nil, coming.cover == nil else { return no("tab") }
+        guard readyToSwitch(coming) else { return no("tab") }
         guard let key = stage.stillKey(web), PageStills.shared.has(coming.id, matching: key) else { return no("no still") }
         stage.flushing = true
         stage.show(web, of: coming.id, tab: coming)
@@ -1108,8 +1134,7 @@ final class StageView: NSView {
               stage.shows == left.id, stage.wanted === old, !stage.changing,
               stage.awaitingPaint == nil, stage.heldFor == nil, stage.stillKey(old) != nil,
               let web = coming.builtPage as? PageView, web.superview == nil,
-              !coming.asleep, !coming.isBlank, !coming.gone, !coming.floating, coming.device == nil,
-              coming.failure == nil, coming.untrusted == nil, coming.cover == nil,
+              readyToSwitch(coming),
               !web.isLoading, web.backForwardList.currentItem != nil,
               let scheme = web.url?.scheme, scheme == "https" || scheme == "http",
               stage.stillKey(web) != nil else { return }
@@ -1122,8 +1147,7 @@ final class StageView: NSView {
         guard single, let left, left.id != coming.id, let leftPage = left.builtPage,
               let stage = leftPage.superview as? StageView, stage.shows == left.id, stage.wanted === leftPage,
               let page = coming.builtPage as? ChromiumPage, page.superview == nil,
-              !coming.asleep, !coming.isBlank, !coming.gone, !coming.floating, coming.device == nil,
-              coming.failure == nil, coming.untrusted == nil, coming.cover == nil else { return nil }
+              readyToSwitch(coming) else { return nil }
         stage.flushing = true
         stage.show(page, of: coming.id, tab: coming)
         stage.flushing = false
@@ -1138,6 +1162,19 @@ final class StageView: NSView {
     // Windows can open different tabs before either stage takes its page.
     // One process-wide slot let the second window erase the first one's
     // instruction and left its previous page visible instead (#1312).
+    #if PHANTOM_RUST
+    private static let opening = PhantomStage.Openings()
+    static func willOpen(_ id: Tab.ID) {
+        opening.mark(id, now: CACurrentMediaTime())
+    }
+    static func opensAtOnce(_ id: Tab.ID) -> Bool {
+        opening.check(id, now: CACurrentMediaTime(), consume: false)
+    }
+    static var benchOpenings: [Tab.ID: CFTimeInterval] {
+        get { Store.testing ? opening.snapshot : [:] }
+        set { if Store.testing { opening.snapshot = newValue } }
+    }
+    #else
     private static var opening: [Tab.ID: CFTimeInterval] = [:]
     private static func pruneOpenings(now: CFTimeInterval) {
         opening = opening.filter { now - $0.value < 1 }
@@ -1158,11 +1195,16 @@ final class StageView: NSView {
         get { Store.testing ? opening : [:] }
         set { if Store.testing { opening = newValue } }
     }
+    #endif
     /// Whether `page`, shown now for `owner`, is the tab just opened, with
     /// no document of its own yet.
     private static func takeOpening(_ owner: Tab.ID?, _ page: NSView?) -> Bool {
+        #if PHANTOM_RUST
+        guard opening.check(owner, now: CACurrentMediaTime(), consume: true), let web = page as? WKWebView else { return false }
+        #else
         pruneOpenings(now: CACurrentMediaTime())
         guard let owner, opening.removeValue(forKey: owner) != nil, let web = page as? WKWebView else { return false }
+        #endif
         return web.backForwardList.currentItem == nil
     }
 
@@ -1406,8 +1448,8 @@ final class StageView: NSView {
         // Arc opens one (feedback #206). Nothing of WebKit's white shows
         // meanwhile (`groundless`).
         // A woken page with its last frame kept has that frame instead.
-        let opened = Self.takeOpening(owner, page) && still == nil
-        note("show", ["owner": owner.map { String($0.uuidString.prefix(8)).lowercased() } ?? "", "still": still != nil, "leaving": leaving != nil, "opened": opened])
+        let opening = Self.takeOpening(owner, page)
+        note("show", ["owner": owner.map { String($0.uuidString.prefix(8)).lowercased() } ?? "", "still": still != nil, "leaving": leaving != nil, "opened": opening && still == nil])
         if let still {
             putStill(still)
             // The page left is covered: it goes at once. Nothing moves or
@@ -1418,11 +1460,23 @@ final class StageView: NSView {
             if flushing { CATransaction.flush() }
         }
         settle()
+        // Settling can detach the old surface. Use its current presence.
+        #if PHANTOM_RUST
+        let presentation = PhantomStage.plan(opening: opening, still: still != nil, leaving: leaving != nil,
+                                             webKit: page is WKWebView, chromium: page is ChromiumPage)
+        let opened = presentation.opened
+        let waitForWeb = presentation.web
+        let waitForRemote = presentation.remote
+        #else
+        let opened = opening && still == nil
+        let waitForWeb = !opened && (leaving != nil || still != nil)
+        let waitForRemote = still != nil
+        #endif
         if opened, let web = page as? WKWebView, web.superview === self { groundless(web) }
         // Keep the departing surface under a waking page too. Attaching
         // its empty backing before its first document caused a brief flat
         // frame on the first space switch after launch.
-        if let web = page as? WKWebView, !opened, leaving != nil || still != nil, web.superview === self {
+        if waitForWeb, let web = page as? WKWebView, web.superview === self {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             web.layer?.opacity = 0
@@ -1488,7 +1542,7 @@ final class StageView: NSView {
                 StageView.afterNextDrawing(web, requirePaint: true) { reveal(true) }
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.paintWait) { reveal(false) }
-        } else if let remote = page as? ChromiumPage, still != nil, remote.superview === self {
+        } else if waitForRemote, let remote = page as? ChromiumPage, remote.superview === self {
             let reveal = { [weak self, weak remote] (painted: Bool) in
                 guard let self, let remote, self.pageTurns == generation, self.wanted === remote else { return }
                 self.liftStill(to: nil, painted: painted)

@@ -922,6 +922,13 @@ final class Player {
     /// The band's view, told whenever the face changes.
     var onFace: ((Face?) -> Void)?
 
+    #if PHANTOM_RUST
+    private let playback = PhantomPlayer()
+    static let delay = PhantomPlayer.rules.delay
+    static let coverWait = PhantomPlayer.rules.cover_wait
+    static let patience = PhantomPlayer.rules.patience
+    static let yield = PhantomPlayer.rules.handoff
+    #else
     /// When each tab last started playing, the newest counting first.
     private var started: [Tab.ID: CFTimeInterval] = [:]
     /// When each paused tab stopped.
@@ -945,6 +952,7 @@ final class Player {
     static let patience: TimeInterval = 5 * 60
     /// A paused lead gives way to one playing after this.
     static let yield: TimeInterval = 3
+    #endif
 
     init(browser: Browser) {
         self.browser = browser
@@ -953,6 +961,9 @@ final class Player {
     /// A tab's tune changed.
     func heard(_ tab: Tab) {
         let now = CACurrentMediaTime()
+        #if PHANTOM_RUST
+        if browser?.tabAnywhere(id: tab.id) === tab { playback.heard(tab, now: now) }
+        #else
         if let tune = tab.tune, tune.named {
             if tune.playing {
                 if stopped[tab.id] != nil || started[tab.id] == nil { started[tab.id] = now }
@@ -964,6 +975,7 @@ final class Player {
             started[tab.id] = nil
             stopped[tab.id] = nil
         }
+        #endif
         restage()
     }
 
@@ -976,6 +988,7 @@ final class Player {
     /// the floating window, video or call, playing where you can see it.
     static func elsewhere(_ tab: Tab) -> Bool { tab.onCall || tab.floating }
 
+    #if !PHANTOM_RUST
     /// The tabs on screen: the one in front, and the other half of its pair.
     private var onScreen: Set<Tab.ID> {
         guard let browser, let active = browser.active else { return [] }
@@ -999,11 +1012,19 @@ final class Player {
             .sorted { (started[$0.id] ?? 0) > (started[$1.id] ?? 0) }
     }
 
+    #endif
+
     func restage(immediate: Bool = false) {
         let t0 = CACurrentMediaTime()
         defer { Player.cost += (CACurrentMediaTime() - t0) * 1000 }
         guard let browser else { return }
         let now = CACurrentMediaTime()
+        #if PHANTOM_RUST
+        let update = playback.plan(in: browser, current: face?.tab, now: now, immediate: immediate)
+        playback.schedule(update.deadline, for: self)
+        if update.clear { set(nil) }
+        if let next = update.face { set(next) }
+        #else
         let alive = Set(browser.everyTab.map(\.id))
         started = started.filter { alive.contains($0.key) }
         stopped = stopped.filter { alive.contains($0.key) }
@@ -1090,6 +1111,7 @@ final class Player {
             wanted = nil
             set(next)
         }
+        #endif
     }
 
     private func set(_ next: Face?) {
@@ -1173,8 +1195,12 @@ final class Player {
     /// A bud tapped: it becomes the island, and the island its bud.
     func promote(_ id: Tab.ID) {
         guard let other = face?.others.first(where: { $0.tab == id }) else { return }
+        #if PHANTOM_RUST
+        playback.promote(other)
+        #else
         lead = id
         chosenPaused = other.tune.playing ? nil : id
+        #endif
         restage(immediate: true)
     }
 
@@ -1204,8 +1230,12 @@ final class Player {
             tune.accent = b
             tune.cover = Player.madeCover(a, b)
             tab.tune = tune
+            #if PHANTOM_RUST
+            playback.heard(tab, now: CACurrentMediaTime() + Double(i) * 0.001, restart: true)
+            #else
             started[tab.id] = CACurrentMediaTime() + Double(i) * 0.001
             stopped[tab.id] = nil
+            #endif
         }
         restage(immediate: true)
     }

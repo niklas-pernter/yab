@@ -18,6 +18,7 @@ def compare(previous, candidate, mode="--grid"):
     cases = {"--screen": ("linefeed", "lines", "columns", "protected"),
              "--erase": ("progress", "panel", "rectangle"),
              "--scroll": ("stream", "footer"),
+             "--paint": ("code", "styled", "mixed", "plain", "export"),
              "--resize": ("resize",),
              "--grid": ("ascii", "color", "mixed", "wide", "clusters", "resize")}[mode]
     children = []

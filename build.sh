@@ -308,6 +308,13 @@ if [ "$PHANTOM" = 1 ]; then
     _phantom_window_move _phantom_handoff_match _phantom_handoff_landing _phantom_window_arrival _phantom_window_focus \
     _phantom_restore_rows _phantom_restore_path \
     _phantom_skip_parts _phantom_skip_steps _phantom_skip_index _phantom_skip_free _phantom_skip_candidates _phantom_skip_transform \
+    _phantom_paint_spans _phantom_row_utf8 \
+    _phantom_player_new _phantom_player_free _phantom_player_rules _phantom_player_heard \
+    _phantom_player_promote _phantom_player_sources _phantom_player_plan \
+    _phantom_stuck_probe _phantom_stuck_front _phantom_stuck_memory _phantom_stuck_window \
+    _phantom_stage_openings_new _phantom_stage_openings_free _phantom_stage_openings_mark \
+    _phantom_stage_openings_check _phantom_stage_openings_copy _phantom_stage_openings_restore \
+    _phantom_stage_still _phantom_stage_switch _phantom_stage_plan _phantom_stage_refresh \
     _phantom_core_page _phantom_core_parked \
     _phantom_page_ends_new _phantom_page_ends_free _phantom_page_ends_settle \
     _phantom_page_termination _phantom_page_revival _phantom_page_load \

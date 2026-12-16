@@ -7,6 +7,21 @@ specific surface. Swift retains the native image, URL and tab references.
 No URL, page contents or surface pointer crosses this interface. The
 cache is in memory only, including private pages.
 
+## First frame and refresh timing
+
+The [stage planner](../Rust/PhantomTabs/src/stage.rs) tracks each opening
+by tab ID. A second window can open a tab without consuming the first
+window’s marker. When waking a tab, a matching saved frame takes
+precedence. An ordinary switch can hold the previous surface until
+WebKit paints the destination. The native view checks the current owner
+before it can take a picture.
+
+Scroll updates move a single refresh deadline. Rust waits for the page
+to settle and spaces captures at least two seconds apart. A different
+tab, an unfinished reveal or a preview still on screen prevents that
+timer from capturing another page. Swift checks playback, inspection
+and the page’s data store before asking WebKit for pixels.
+
 ## Ownership and asynchronous work
 
 - Rust admits one pending capture per owner. An unanswered request can

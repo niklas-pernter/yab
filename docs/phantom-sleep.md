@@ -76,6 +76,16 @@ disables share estimates. The watcher reads system pressure once per
 pass and checks recent tabs only when a process exceeds the limit.
 Swift checks live page protections before any release.
 
+The [responsiveness monitor](../Rust/PhantomTabs/src/stuck.rs) uses a
+single native sample of CPU time and memory for each process in a sweep.
+Rust tracks rolling CPU use, pending requests, missed responses and
+the cooldown for a busy GPU. A late reply cannot answer a newer request.
+A delayed main thread or a changed navigation cancels a timeout decision.
+Before stopping an unresponsive renderer, Swift checks ownership again
+across windows and popups. A shared process stays alive while another
+view needs it. A worker over its emergency budget can waive the loading
+check only after the other protections have passed.
+
 At the process limit Rust orders WebKit candidates by page count.
 Swift excludes media sites, checks the site of every page in a candidate
 and requires the chosen view to use the requested data store.

@@ -452,8 +452,84 @@ def commands(root, files, reference_screen, reference_scroll):
         files[name + ".swift"] += "\n" + code
 
 
+def paint(root, files):
+    # The row encoder replaces two uses of the pinned default getText
+    # callback. Any custom provider still receives the original CharData.
+    checked(root / "TerminalRowText.swift", "ccb4cdd06fb5520efa02b86c465f6ef6e5695a01c08656204395f4f0e2ea00f6")
+    checked(root / "EmbeddedSupport.swift", "678517460af318b7356a747c054d399a51e9ddd1ad01db13e368cf2565b98f92")
+    checked(root / "Apple/TerminalSnapshot.swift", "f93b044a114b056629263d48d54fd18a7cc3f206cabbaa7aedeac20992641331")
+    checked(root / "Apple/AppleTerminalView.swift", "13dddfcb801d4d27943113156d0c120bda47380bb35be4e14a9372f463f6f7b1")
+    checked(root / "Apple/Metal/PlainTextFont.swift", "8c085a50d97cf10143cd2b01ed778bd99dcadc31339d380220e17b1facf42939")
+    search = checked(root / "SearchLineCache.swift", "24eaa00f041336e30fee8fcd9c40981ed3164136ea040374ee3856354c2e2c5e")
+    builder = checked(root / "Apple/SnapshotTextBuilder.swift", "f1ca772d414eed3a4ebb4a184475d614186bc09c7973921a275bf1354ef2e05a")
+    i = search.index("            var string = buffer.translateBufferLineToString(")
+    j = search.index("            if lineWrapsToNext,", i)
+    files["SearchLineCache.swift"] = search[:i] + """            var string = line.displayText(trim: !lineWrapsToNext && trimRight)
+
+""" + search[j:]
+    terminal = files["Terminal.swift"]
+    i = terminal.index("        terminalReplacingNulls(buffer.translateBufferLineToString(")
+    j = terminal.index("\n", i)
+    files["Terminal.swift"] = terminal[:i] + "        buffer.lines[line].displayText(trim: true, from: start, to: end)" + terminal[j:]
+    line = files["BufferLine.swift"]
+    i = line.index("        if !skipNullCellsFollowingWide {", line.index("    public func translateToString ("))
+    files["BufferLine.swift"] = line[:i] + """        if textProvider == nil && characterProvider == nil {
+            return storage.rowText(from: startCol, to: endCol, trim: trimRight,
+                                   skipWide: skipNullCellsFollowingWide, spaces: false)
+        }
+""" + line[i:]
+
+    # Run the pinned style and font logic once for a whole ASCII run.
+    # The original per-cell path remains for native glyphs and bidi.
+    i = builder.index("        var searchMatches =", builder.index("    func buildAttributedString ("))
+    j = builder.index("        var col = 0", i)
+    builder = builder[:i] + """        let matches = context.searchMatchColumns(forRow: absoluteRow)
+        var searchMatches = SearchMatchCursor(matches)
+        let spans = snapshotRow.bidiLayout == nil && context.glyphFallbackProvider == nil
+            ? PhantomPaintRow(line, absoluteRow, context, selectionColumns, matches) : nil
+""" + builder[j:]
+    i = builder.index("            // Render Powerline separators independently")
+    builder = builder[:i] + """            if let spans {
+                let n = spans.append(col, hidden: textHidden, to: &pendingText, lengths: &pendingCellLengths)
+                if n > 0 {
+                    col += n
+                    visualCol += n
+                    previousPlaceholder = nil
+                    previousPlaceholderAttribute = nil
+                    continue
+                }
+            }
+
+""" + builder[i:]
+    i = builder.index("        var searchMatches =", builder.index("    func plainRow ("))
+    j = builder.index("        var runs: [PlainRun]", i)
+    builder = builder[:i] + """        let matches = context.searchMatchColumns(forRow: absoluteRow)
+        var searchMatches = SearchMatchCursor(matches)
+        guard let spans = PhantomPaintRow(line, absoluteRow, context, selectionColumns, matches),
+              spans.plain else { return nil }
+        var codes = spans.bytes
+""" + builder[j:]
+    i = builder.index("        for col in 0..<cols {", builder.index("    func plainRow ("))
+    j = builder.index("            let styleKey = cell.attributeKey", i)
+    k = builder.index("        return PlainRow(", j)
+    body = builder[j:k].replace("codes.append(textHidden || code == 0 ? 0x20 : UInt8(code))",
+                                "if textHidden { for i in col..<end { codes[i] = 0x20 } }")
+    body = body.replace("col + 1", "end")
+    builder = builder[:i] + """        var col = 0
+        while col < cols {
+            let end = col + spans.lengths[col]
+            defer { col = end }
+            let cell = line.packedView(at: col)
+""" + body + builder[k:]
+    files["Apple/SnapshotTextBuilder.swift"] = builder
+    bridge = (Path(__file__).parent / "phantom/Paint.swift").read_text()
+    for section in bridge.split("// MARK: ")[1:]:
+        name, code = section.split("\n", 1)
+        files[name + ".swift"] += "\n" + code
+
+
 def prepare(scratch, reference_store=False, reference_grid=False, reference_screen=False,
-            reference_resize=False, reference_scroll=False):
+            reference_resize=False, reference_scroll=False, reference_paint=False):
     root = scratch.resolve() / "checkouts/SwiftTerm/Sources/SwiftTerm"
     files = {"CircularList.swift": ring(checked(root / "CircularList.swift", LIST)),
              "ByteRunScanner.swift": scanner(checked(root / "ByteRunScanner.swift", SCANNER)),
@@ -463,12 +539,15 @@ def prepare(scratch, reference_store=False, reference_grid=False, reference_scre
     if not reference_grid:
         files.update(grid(root, reference_resize))
     commands(root, files, reference_screen, reference_scroll)
+    if not reference_grid and not reference_paint:
+        paint(root, files)
     digest = hashlib.sha256("".join(files.values()).encode()).hexdigest()[:20]
     folder = scratch.resolve() / "phantom-terminal" / digest
     folder.mkdir(exist_ok=True, parents=True)
     roots = []
     for name, content in files.items():
         target = folder / name
+        target.parent.mkdir(exist_ok=True, parents=True)
         if not target.exists() or target.read_text() != content:
             target.write_text(content)
         roots.append({"type": "file", "name": str(root / name), "external-contents": str(target)})
@@ -484,4 +563,5 @@ if __name__ == "__main__":
                   reference_grid="--reference-grid" in sys.argv[2:],
                   reference_screen="--reference-screen" in sys.argv[2:],
                   reference_resize="--reference-resize" in sys.argv[2:],
-                  reference_scroll="--reference-scroll" in sys.argv[2:]))
+                  reference_scroll="--reference-scroll" in sys.argv[2:],
+                  reference_paint="--reference-paint" in sys.argv[2:]))

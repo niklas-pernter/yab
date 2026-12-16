@@ -1,13 +1,21 @@
 #!/bin/bash
 # Keep the same pinned SwiftTerm, Rust parsers and compiler settings on
 # both sides. Compare status storage by default, printing with --grid,
-# screen edits with --screen, row scrolling with --scroll or resize with --resize.
+# screen edits with --screen, row scrolling with --scroll, resize with --resize
+# or text rendering and extraction with --paint.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 out=build/phantom-scheduling/terminal-compare
 reference=--reference-store
 measure=--measure
-if [ "${1:-}" = --scroll ]; then
+testing=()
+if [ "${1:-}" = --paint ]; then
+    shift
+    out="$out-paint"
+    reference=--reference-paint
+    measure=--paint
+    testing=(-enable-testing)
+elif [ "${1:-}" = --scroll ]; then
     shift
     out="$out-scroll"
     reference=--reference-scroll
@@ -48,6 +56,7 @@ if [ "${1:-}" != --skip-build ]; then
         config="$overlay"
         if [ "$mode" = before ]; then config="$baseline"; fi
         xcrun swiftc -swift-version 6 -O -whole-module-optimization -target "$target" \
+            ${testing[@]+"${testing[@]}"} \
             -module-name SwiftTerm -parse-as-library -I Rust/PhantomTabs/include \
             -vfsoverlay "$config" -emit-module -emit-module-path "$dir/SwiftTerm.swiftmodule" \
             -emit-object @"$list" -o "$dir/SwiftTerm.o"
@@ -67,6 +76,9 @@ if [ "${1:-}" != --skip-build ]; then
             expected="$expected _phantom_arena_style _phantom_arena_intern _phantom_arena_count _phantom_arena_cluster"
             expected="$expected _phantom_cells_new _phantom_cells_free _phantom_cells_fill _phantom_cells_copy _phantom_cells_any _phantom_cells_seam _phantom_cells_shift"
         fi
+        if [ "$mode" = after ] || { [ "$reference" != --reference-grid ] && [ "$reference" != --reference-paint ]; }; then
+            expected="$expected _phantom_paint_spans _phantom_row_utf8"
+        fi
         if [ "$mode" = after ] || { [ "$reference" != --reference-grid ] && [ "$reference" != --reference-resize ]; }; then
             expected="$expected _phantom_resize_rows _phantom_reflow_compact _phantom_reflow_insert _phantom_reflow_layout _phantom_reflow_seams"
         fi
@@ -84,10 +96,22 @@ if [ "${1:-}" != --skip-build ]; then
         xcrun swiftc -O -target "$target" -I "$dir" -I Rust/PhantomTabs/include \
             "$dir/SwiftTerm.o" "$archive" evals/phantom/terminal-buffer.swift -o "$dir/test"
         "$dir/test" > "$dir/replay.txt"
+        if [ "$measure" = --paint ]; then
+            xcrun swiftc -parse-as-library -O -target "$target" -I "$dir" -I Rust/PhantomTabs/include \
+                "$dir/SwiftTerm.o" "$archive" evals/phantom/terminal-paint.swift -o "$dir/paint"
+            "$dir/paint" > "$dir/frames.txt"
+        fi
     done
     cmp "$out/before/replay.txt" "$out/after/replay.txt"
+    if [ "$measure" = --paint ]; then
+        cmp "$out/before/frames.txt" "$out/after/frames.txt"
+        echo "Matched $(wc -l < "$out/after/frames.txt" | xargs) frame and text records"
+    fi
 fi
 if [ "${1:-}" = --build-only ]; then exit 0; fi
+if [ "$measure" = --paint ]; then
+    exec python3 -B evals/phantom/terminal-pairs.py "$out/before/paint" "$out/after/paint" "$measure"
+fi
 if [ "$measure" != --measure ]; then
     exec python3 -B evals/phantom/terminal-pairs.py "$out/before/test" "$out/after/test" "$measure"
 fi

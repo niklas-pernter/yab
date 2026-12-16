@@ -129,6 +129,24 @@ an overlap-safe move in the same arena. A selective rectangular erase
 keeps style, link and prompt fields. A row with a background color
 that needs a native style ID goes through SwiftTerm's conversion.
 
+## Preparing text for display and copy
+
+The [row reader](../Rust/PhantomTabs/src/cell_text.rs) borrows the packed
+storage of one frame at a time. It groups adjacent single-column ASCII
+and blank cells by style and link state. Selection, search and link hover
+ranges can split a group even when the text style stays the same.
+SwiftTerm applies its native attributes to each run and maps UTF-16
+positions back to the terminal columns. The Metal path can use the same
+bytes and boundaries for plain rows. The native renderer still handles
+wide cells, combining marks, graphics, bidirectional layout and custom
+font fallback.
+
+Copy and search use a separate UTF-8 encoder over the live row. It can
+keep nulls for raw output or replace them with spaces for display. The
+encoder trims the right edge and skips wide continuations only when
+requested. A long grapheme can require a second pass at the exact byte
+count. Custom character and text providers still receive each cell.
+
 ## Verification
 
 Use the [Phantom build setup](phantom-core.md#reproduce). Build the
@@ -144,6 +162,7 @@ bash evals/phantom/terminal-compare.sh --screen
 bash evals/phantom/terminal-compare.sh --erase
 bash evals/phantom/terminal-compare.sh --scroll
 bash evals/phantom/terminal-compare.sh --resize
+bash evals/phantom/terminal-compare.sh --paint
 python3 -B evals/phantom/terminals.py "build/Yab Phantom.app"
 python3 -B evals/phantom/agent-status.py "build/Yab Phantom.app" --grid mixed --ticks 32 --branches 1
 ```
@@ -173,6 +192,30 @@ prompt marks and an alternate character set.
 The Rust tests cover every valid scalar and a truncated prefix, malformed
 sequences, split input, packed fields, wide seams, partial writes and
 reflow over empty and short rows.
+
+## Preparing terminal rows on December 16, 2026
+
+The [paint replay](../evals/phantom/terminal-paint.swift) compares the
+same SwiftTerm revision with and without the Rust row reader. Both builds
+use whole-module optimization and expose the internal drawing functions
+to the fixture. The 739 records matched byte for byte. They include
+UTF-16 offsets, font and color runs, search, selection, concealed text,
+links, copied text and rows with emoji and combining marks.
+
+Each sample prepares one 120-column row 500 times. The table gives
+median thread CPU milliseconds after two warmups and 24 alternating
+pairs. The last column uses the median of the paired ratios.
+
+| Operation | Previous | Rust row reader | CPU reduction |
+| --- | ---: | ---: | ---: |
+| Attributed code | 8.946 | 1.947 | 77.6% |
+| Attributed color and style | 13.543 | 7.270 | 45.8% |
+| Attributed mixed writing and shapes | 18.419 | 13.362 | 28.7% |
+| Plain Metal row with styles | 1.144 | 0.967 | 14.7% |
+| Trimmed code text | 1.172 | 0.122 | 89.4% |
+
+These figures cover preparing text from an existing snapshot. They exclude
+the PTY, drawing pixels, GPU work, WebKit and end-to-end interaction time.
 
 ## Terminal redraws on December 16, 2026
 

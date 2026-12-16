@@ -55,12 +55,17 @@ import AppKit
 /// What the browser knows about each page process it is watching.
 @MainActor
 final class StuckWatch {
+    #if PHANTOM_RUST
+    var seen: [Int32: PhantomStuck.CPU] = [:]
+    var unanswered: [Int32: PhantomStuck.Probe] = [:]
+    #else
     /// Readings of a process's CPU time, oldest first, a window's worth.
     var seen: [Int32: [(at: Date, cpu: Double)]] = [:]
     /// How many times running a process failed to answer.
     var unanswered: [Int32: Int] = [:]
     /// Asks in flight, so an answer that comes late counts for nothing.
     var asking: Set<Int32> = []
+    #endif
     var timer: Timer?
     /// The quicker look at the agents' pages (`lookAtAgentPages`).
     var agentTimer: Timer?
@@ -93,12 +98,25 @@ final class StuckWatch {
     /// The page in front, asked whether it answers (`askFront`): asked now,
     /// failed answers in a row, and the processes as they were at the first
     /// of those asks.
+    #if PHANTOM_RUST
+    var probe = PhantomStuck.Probe()
+    var frontAsking: Bool { probe.asking }
+    var frontStrikes: Int { probe.strikes }
+    weak var frontPage: (any PageHandle)?
+    var frontRevision = 0
+    #else
     var frontAsking = false
     var frontStrikes = 0
+    #endif
     var frontLook: FrontLook?
     var frontTimer: Timer?
 
     func stop() {
+        #if PHANTOM_RUST
+        probe = PhantomStuck.Probe()
+        unanswered.removeAll()
+        seen.removeAll()
+        #endif
         for clock in [timer, agentTimer, frontTimer] { clock?.invalidate() }
         timer = nil; agentTimer = nil; frontTimer = nil
     }
@@ -230,6 +248,47 @@ extension Browser {
     func askFront() {
         guard !stuck.frontAsking else { return }
         let window = BrowserWindows.shared.window(for: self), tab = active, web = tab?.builtPage
+        #if PHANTOM_RUST
+        let visible = window?.occlusionState.contains(.visible) == true
+        let available = tab != nil && tab?.asleep != true && tab?.isBlank != true && web != nil
+        let dialog = tab?.asks.contains(where: { [.alert, .confirm, .prompt].contains($0.kind) }) == true
+        // Avoid asking the adapter for either PID while the page is hidden.
+        let inspect = !devOpen && visible && available && !dialog
+        let pid = inspect ? web?.contentProcess : nil
+        let gpu = pid != nil ? web?.gpuProcess : nil
+        let reuse = stuck.frontStrikes > 0 && stuck.frontLook?.page == pid && stuck.frontLook?.gpu == gpu
+            && stuck.frontPage === web && stuck.frontRevision == tab?.engineNavigationRevision
+        let plan = PhantomStuck.window(dev: devOpen, visible: visible, page: available, dialog: dialog,
+                                       process: pid != nil, gpu: gpu != nil, reuse: reuse)
+        stuck.frontSkip = plan.skip
+        guard plan.skip == nil, let tab, let web, let pid, let gpu else {
+            stuck.probe = PhantomStuck.Probe()
+            return
+        }
+        if plan.sample {
+            stuck.probe = PhantomStuck.Probe()
+            guard let cpu = Self.cpuTime(pid), let gpuCPU = Self.cpuTime(gpu), let born = PageProcessLife.started(gpu) else { return }
+            stuck.frontPage = web
+            stuck.frontRevision = tab.engineNavigationRevision
+            stuck.frontLook = StuckWatch.FrontLook(at: Date(), page: pid, pageCPU: cpu, gpu: gpu, gpuCPU: gpuCPU, gpuBorn: born)
+        }
+        guard let request = stuck.probe.begin() else { return }
+        let asked = Date(), patience = StuckWatch.patience
+        web.run("1", gesture: false) { [weak self] _ in
+            MainActor.assumeIsolated { _ = self?.stuck.probe.answer(request, current: true) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + patience) { [weak self, weak tab, weak web, weak window] in
+            guard let self, self.stuck.frontAsking else { return }
+            let current = tab != nil && tab === self.active && web != nil && tab?.builtPage === web
+                && tab?.engineNavigationRevision == self.stuck.frontRevision && web?.contentProcess == pid
+                && web?.gpuProcess == gpu && !self.devOpen && window?.occlusionState.contains(.visible) == true
+                && tab?.asks.contains(where: { [.alert, .confirm, .prompt].contains($0.kind) }) != true
+            let action = self.stuck.probe.timeout(request, current: current, elapsed: Date().timeIntervalSince(asked),
+                                                   patience: patience, limit: StuckWatch.strikes)
+            if action == .retry { self.askFront() }
+            if action == .judge, let tab, let look = self.stuck.frontLook { self.judgeFront(look, tab) }
+        }
+        #else
         let pid = web?.contentProcess, gpu = web?.gpuProcess
         // Why nothing is asked now, for the bench (`stuck`).
         stuck.frontSkip = devOpen ? "Developer Tools"
@@ -277,6 +336,7 @@ extension Browser {
                 }
             }
         }
+        #endif
     }
 
     /// The page in front answered nothing twice running. Spending next to
@@ -287,18 +347,30 @@ extension Browser {
     private func judgeFront(_ look: StuckWatch.FrontLook, _ tab: Tab) {
         let span = Date().timeIntervalSince(look.at)
         guard span > 0, let cpu = Self.cpuTime(look.page), let gpuCPU = Self.cpuTime(look.gpu) else { return }
+        #if PHANTOM_RUST
+        let result = PhantomStuck.front(span: span, pageCPU: cpu - look.pageCPU, gpuCPU: gpuCPU - look.gpuCPU,
+                                        waiting: StuckWatch.waiting, sinceEnd: StuckWatch.gpuEnded.map { Date().timeIntervalSince($0) },
+                                        rest: StuckWatch.gpuRest)
+        guard result.action != .invalid else { return }
+        let page = result.page, gpu = result.gpu
+        let spinning = result.action == .spinning, working = result.action == .working
+        let cooling = result.action == .cooldown
+        #else
         let page = (cpu - look.pageCPU) / span, gpu = (gpuCPU - look.gpuCPU) / span
+        let spinning = page >= StuckWatch.waiting, working = gpu >= StuckWatch.waiting
+        let cooling = StuckWatch.gpuEnded.map { Date().timeIntervalSince($0) < StuckWatch.gpuRest } ?? false
+        #endif
         let words = String(format: "page in front unanswered %.0f s, its process %d at %.0f%% of a core, the GPU process %d at %.0f%%",
                            span, look.page, page * 100, look.gpu, gpu * 100)
-        guard page < StuckWatch.waiting, gpu < StuckWatch.waiting else {
+        if spinning || working {
             // Spinning and deaf this long is a page in its own loop: left to
             // spin, since nobody has reached for it, but known deaf, so
             // whatever you do to it next ends it first (Deaf.swift).
-            Watchdog.note(words + (page >= StuckWatch.waiting ? ": spinning, known deaf" : ": working, left"))
-            if page >= StuckWatch.waiting, tab.deaf == nil { tab.deaf = Date() }
+            Watchdog.note(words + (spinning ? ": spinning, known deaf" : ": working, left"))
+            if spinning, tab.deaf == nil { tab.deaf = Date() }
             return
         }
-        if let last = StuckWatch.gpuEnded, Date().timeIntervalSince(last) < StuckWatch.gpuRest {
+        if cooling {
             Watchdog.note(words + ": GPU process ended under five minutes ago, left")
             return
         }
@@ -321,7 +393,7 @@ extension Browser {
         for browser in browsers ?? BrowserWindows.shared.browsers {
             for tab in browser.everyTab + browser.outside where !tab.asleep {
                 if tab.onCall { return "a call is on" }
-                if let media = tab.builtPage?.captureStatus, media.camera != .none || media.microphone != .none {
+                if let media = tab.builtPage?.captureStatus, media.camera != .none || media.microphone != .none || media.screen != .none {
                     return "a call is on"
                 }
                 if tab.noisy { return "a page plays sound" }
@@ -345,7 +417,7 @@ extension Browser {
         }
         #endif
         for (pid, group) in pages where group.contains(where: { $0.worker != nil }) {
-            if lighten(pid, group, budget: budget) {
+            if let size = Self.footprint(pid), lighten(pid, group, size: size, budget: budget) {
                 stuck.seen[pid] = nil
                 stuck.unanswered[pid] = nil
             }
@@ -364,6 +436,7 @@ extension Browser {
         // Read kernel pressure once per pass. Each process still gets a
         // fresh footprint and each tab its own live safety checks.
         let budget = pages.isEmpty ? nil : PhantomPageProcesses.budget(at: Pressure.level)
+        let window = StuckWatch.window
         #else
         let budget: (page: UInt64, worker: UInt64)? = nil
         var pages: [Int32: [Tab]] = [:]
@@ -378,7 +451,19 @@ extension Browser {
             stuck.unanswered[pid] = nil
         }
         for (pid, group) in pages {
-            if lighten(pid, group, budget: budget) {
+            #if PHANTOM_RUST
+            // One proc_pid_rusage call supplies both counters for this tick.
+            guard let usage = Self.processUsage(pid),
+                  !lighten(pid, group, size: usage.bytes, budget: budget),
+                  group.allSatisfy({ mayPutDown($0) }) else {
+                stuck.seen[pid] = nil
+                stuck.unanswered[pid] = nil
+                continue
+            }
+            let overloaded = stuck.seen[pid, default: PhantomStuck.CPU()].overloaded(
+                now: now.timeIntervalSinceReferenceDate, cpu: usage.cpu, window: window, share: StuckWatch.share)
+            #else
+            if let size = Self.footprint(pid), lighten(pid, group, size: size, budget: budget) {
                 stuck.seen[pid] = nil
                 stuck.unanswered[pid] = nil
                 continue
@@ -391,10 +476,6 @@ extension Browser {
             var seen = stuck.seen[pid] ?? []
             seen.append((now, cpu))
             // A window's worth and the one reading before it.
-            #if PHANTOM_RUST
-            let overloaded = PhantomServices.overloaded(&seen, window: StuckWatch.window, share: StuckWatch.share)
-            stuck.seen[pid] = seen
-            #else
             while seen.count > 2, now.timeIntervalSince(seen[1].at) >= StuckWatch.window { seen.removeFirst() }
             stuck.seen[pid] = seen
             guard let first = seen.first else { continue }
@@ -414,9 +495,39 @@ extension Browser {
     /// nothing is when a tab sleeps after four hours. One an agent works
     /// in is loaded again where it is, and the agent told with its next
     /// look, since a page gone from under it would leave it lost.
-    private func lighten(_ pid: Int32, _ group: [Tab], budget: (page: UInt64, worker: UInt64)?) -> Bool {
-        guard let size = Self.footprint(pid) else { return false }
-        if group.contains(where: { $0.worker != nil }) {
+    private func lighten(_ pid: Int32, _ group: [Tab], size: UInt64, budget: (page: UInt64, worker: UInt64)?) -> Bool {
+        let worker = group.contains(where: { $0.worker != nil })
+        #if PHANTOM_RUST
+        guard let budget else { return false }
+        let limit = worker ? budget.worker : budget.page
+        let action = PhantomStuck.memory(bytes: size, limit: limit, worker: worker, reloaded: {
+            let now = Date()
+            return group.compactMap { stuck.reloaded[$0.id] }.max().map { now.timeIntervalSince($0) }
+        }, allows: { step in
+            if step == .checkPages {
+                let used = recentlyUsed()
+                return group.allSatisfy { !used.contains($0.id) && mayLighten($0) }
+            }
+            // Even a runaway renderer can be sharing a process with a
+            // download, call, terminal or the page a person is using.
+            guard ownsProcess(pid, group) else { return false }
+            return group.allSatisfy { tab in
+                guard !tab.gone, !tab.holdsTerminal, !tab.draft, !tab.typing, !tab.onCall,
+                      tab.handoff == nil, tab.permit == nil, tab.answer == nil else { return false }
+                if step == .checkLoading, tab.worker != nil {
+                    let reason = awake(because: tab, forAgentReload: true, waiving: ["still loading"])
+                    return reason == nil || Self.chosen.contains(reason ?? "")
+                }
+                return mayReloadForMemory(tab)
+            }
+        })
+        guard action != .keep else { return false }
+        #endif
+        if worker {
+            #if PHANTOM_RUST
+            guard action == .reload || action == .stop else { return false }
+            let again = action == .stop
+            #else
             let workerLimit = budget?.worker ?? StuckWatch.agentHeavy
             guard size > workerLimit else { return false }
             // Grown past the limit again within ten minutes of being loaded
@@ -427,6 +538,7 @@ extension Browser {
             // still loading, a download) keeps this one too; past it,
             // nothing does: a page that never finishes loading grew on.
             if !again, size / 2 < workerLimit, !group.allSatisfy({ mayReloadForMemory($0) }) { return false }
+            #endif
             let gb = String(format: "%.1f", Double(size) / Double(1 << 30))
             for tab in group {
                 if again {
@@ -447,10 +559,14 @@ extension Browser {
         // back and forth between or chose to keep. Memory running out
         // still can, last (Sleep.swift).
         // Nor, while memory is plentiful, for a size the Mac has room for.
+        #if PHANTOM_RUST
+        guard action == .sleep else { return false }
+        #else
         let limit = budget?.page ?? StuckWatch.heavy(at: Pressure.level)
         guard size > limit else { return false }
         let used = recentlyUsed()
         guard group.allSatisfy({ mayLighten($0) && !used.contains($0.id) }) else { return false }
+        #endif
         Watchdog.note(String(format: "page %d out of sight at %.1f GB, past %.1f GB: %d tab%@ put to sleep",
                              pid, Double(size) / Double(1 << 30), Double(limit) / Double(1 << 30),
                              group.count, group.count == 1 ? "" : "s"))
@@ -461,11 +577,16 @@ extension Browser {
 
     /// What a process holds in memory, as Activity Monitor's Memory says it.
     static func footprint(_ pid: Int32) -> UInt64? {
+        processUsage(pid)?.bytes
+    }
+
+    private static func processUsage(_ pid: Int32) -> (bytes: UInt64, cpu: Double)? {
         var info = rusage_info_v2()
         let ok = withUnsafeMutablePointer(to: &info) { raw in
             raw.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V2, $0) }
         }
-        return ok == 0 ? info.ri_phys_footprint : nil
+        guard ok == 0 else { return nil }
+        return (info.ri_phys_footprint, (Double(info.ri_user_time) + Double(info.ri_system_time)) * StuckWatch.tick)
     }
 
     /// Whether a tab may be put down for being stuck: everything that keeps
@@ -473,9 +594,16 @@ extension Browser {
     /// Nor while an agent works in it.
     func mayPutDown(_ tab: Tab) -> Bool {
         if tab.worker != nil { return false }
+        #if PHANTOM_RUST
+        guard !tab.gone, !tab.holdsTerminal, !tab.onCall, !tab.typing,
+              tab.handoff == nil, tab.permit == nil, tab.answer == nil else { return false }
+        // A stuck load can be waived only after checking every other veto.
+        let reason = awake(because: tab, waiving: tab.deaf == nil ? [] : ["still loading"])
+        #else
         let reason = awake(because: tab)
         // A page that went deaf while loading would never finish loading.
         if reason == "still loading", tab.deaf != nil { return true }
+        #endif
         return reason == nil || Self.chosen.contains(reason ?? "")
     }
 
@@ -484,20 +612,66 @@ extension Browser {
     /// Switching through a few more tabs must not reload a document just
     /// left, even after it falls out of the last five used (#446).
     func mayLighten(_ tab: Tab) -> Bool {
-        tab.worker == nil && tab.idle(at: AwakeClock.now) >= Self.seenGrace && awake(because: tab) == nil
+        #if PHANTOM_RUST
+        guard !tab.holdsTerminal, !tab.onCall, !tab.draft, !tab.typing else { return false }
+        #endif
+        return tab.worker == nil && tab.idle(at: AwakeClock.now) >= Self.seenGrace && awake(because: tab) == nil
     }
 
     /// An agent can reread a page after a memory reload, but cannot restore
     /// an ongoing call, a download or something typed and not sent.
     func mayReloadForMemory(_ tab: Tab) -> Bool {
         guard !tab.draft else { return false }
+        #if PHANTOM_RUST
+        guard !tab.holdsTerminal, !tab.onCall, !tab.typing else { return false }
+        #endif
         let reason = awake(because: tab, forAgentReload: true)
         return reason == nil || Self.chosen.contains(reason ?? "")
     }
 
+    #if PHANTOM_RUST
+    /// A whole renderer can be stopped only if every live page in it
+    /// still belongs to this group. Popups and other windows can share
+    /// WebKit processes and can change while a response is pending.
+    private func ownsProcess(_ pid: Int32, _ group: [Tab]) -> Bool {
+        guard !group.isEmpty, group.allSatisfy({ !$0.gone && $0.builtPage?.contentProcess == pid }) else { return false }
+        var expected = Set(group.map { ObjectIdentifier($0) })
+        for tab in everyTab where tab.builtPage?.contentProcess == pid {
+            guard expected.remove(ObjectIdentifier(tab)) != nil else { return false }
+        }
+        guard expected.isEmpty, !outside.contains(where: { $0.builtPage?.contentProcess == pid }) else { return false }
+        for browser in BrowserWindows.shared.browsers where browser !== self {
+            if (browser.everyTab + browser.outside).contains(where: { $0.builtPage?.contentProcess == pid }) { return false }
+        }
+        return true
+    }
+    #endif
+
     /// Something that takes a page no time at all, unless its main thread is
     /// held. No answer in time is a strike; two running and the page is stuck.
     private func ask(_ pid: Int32, _ group: [Tab]) {
+        #if PHANTOM_RUST
+        guard let first = group.first, let web = first.builtPage,
+              let request = stuck.unanswered[pid, default: PhantomStuck.Probe()].begin() else { return }
+        let asked = Date(), patience = StuckWatch.patience
+        let revisions = group.map(\.engineNavigationRevision)
+        let current = { [weak web] in
+            web != nil && first.builtPage === web && web?.contentProcess == pid &&
+                group.indices.allSatisfy { !group[$0].gone && group[$0].engineNavigationRevision == revisions[$0] }
+        }
+        web.run("1", gesture: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard self?.stuck.unanswered[pid]?.answer(request, current: current()) == .answered else { return }
+                for tab in group where tab.stuckDraft { tab.stuckDraft = false }
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + patience) { [weak self] in
+            guard let self, self.stuck.unanswered[pid]?.asking == true else { return }
+            let reply = self.stuck.unanswered[pid]?.timeout(request, current: current(), elapsed: Date().timeIntervalSince(asked),
+                                                           patience: patience, limit: StuckWatch.strikes)
+            if reply == .judge { self.putDownStuck(pid, group) }
+        }
+        #else
         guard !stuck.asking.contains(pid), let web = group.first?.builtPage else { return }
         stuck.asking.insert(pid)
         var answered = false
@@ -520,12 +694,17 @@ extension Browser {
                 self.putDownStuck(pid, group)
             }
         }
+        #endif
     }
 
     /// Asleep with no picture, or, holding a draft, left for you to decide.
     private func putDownStuck(_ pid: Int32, _ group: [Tab]) {
         // Looked again: you may have come back to it while it was asked.
+        #if PHANTOM_RUST
+        guard ownsProcess(pid, group), group.allSatisfy({ mayPutDown($0) }) else { return }
+        #else
         guard group.allSatisfy({ mayPutDown($0) && $0.builtPage?.contentProcess == pid }) else { return }
+        #endif
         if group.contains(where: \.draft) {
             for tab in group { tab.stuckDraft = true }
             return
@@ -617,12 +796,7 @@ extension Browser {
 
     /// The CPU a process has taken since it began, in seconds.
     static func cpuTime(_ pid: Int32) -> Double? {
-        var info = rusage_info_v2()
-        let ok = withUnsafeMutablePointer(to: &info) { raw in
-            raw.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V2, $0) }
-        }
-        guard ok == 0 else { return nil }
-        return Double(info.ri_user_time + info.ri_system_time) * StuckWatch.tick
+        processUsage(pid)?.cpu
     }
 }
 
