@@ -119,7 +119,7 @@ struct PageScriptsTests {
         <iframe id=card srcdoc="<input autocomplete=cc-number name=cardnumber>"></iframe>
         <iframe id=ad srcdoc="<p>Spring sale</p>"></iframe>
         <iframe id=late srcdoc="<p>Loading</p><script>setTimeout(() => document.body.innerHTML = '<input name=cvc>', 300)</script>"></iframe>
-        <iframe id=todo srcdoc="<input class=new-todo placeholder='What needs to be done?'><ul><li><input class=toggle type=checkbox><input class=edit></ul>"></iframe>
+        <iframe id=todo srcdoc="<input class=new-todo placeholder='What needs to be done?'><form><input class=toggle name=discard type=checkbox><input class=edit></form>"></iframe>
         <iframe id=form srcdoc="<form><input id=q></form>"></iframe>
         """
         tab.page.navigate(html: html, base: URL(string: "https://shop.test/checkout")!)
@@ -136,7 +136,7 @@ struct PageScriptsTests {
         try await Task.sleep(for: .milliseconds(400))
         tab.walletLook()
         let focus = "(d, s) => d.querySelector(s).dispatchEvent(new FocusEvent('focusin', { bubbles: true, composed: true }))"
-        _ = try? await tab.page.fixtureExpression("(\(focus))(frames[3].document, '.new-todo'), (\(focus))(frames[4].document, '#q'), 1", world: .yab)
+        _ = try await tab.page.fixtureExpression("(\(focus))(frames[3].document, '.new-todo'), (\(focus))(frames[3].document, '.toggle'), (\(focus))(frames[4].document, '#q'), 1", world: .yab)
         // The caret in the Todo box sends nothing; in the form's box, it sends.
         let after = "object/boolean undefined/boolean object/boolean undefined/boolean object/boolean"
         for _ in 0..<60 {

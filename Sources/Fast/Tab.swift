@@ -5360,16 +5360,24 @@ final class ScrollRelay: NSObject, PageScriptReceiving {
     /// scrolls smoothly without us keeps scrolling smoothly with us.
     static let script = """
     (function () {
-      var waiting = false;
+      var waiting = false, force = false, lastY, lastMax;
       function tell() {
+        // A queued frame can outlive the tab's time in front.
+        if (document.hidden) return;
         var root = document.documentElement;
         var y = window.scrollY || root.scrollTop || 0;
         var ceiling = Math.max(1, (root.scrollHeight || 0) - window.innerHeight);
+        // A resize need not change either reading. Each message also
+        // schedules native color sampling and a preview refresh.
+        if (!force && y === lastY && ceiling === lastMax) return;
+        force = false;
+        lastY = y;
+        lastMax = ceiling;
         window.webkit.messageHandlers.\(name).postMessage({ y: y, max: ceiling });
       }
       var told = 0;
       function soon() {
-        if (waiting) return;
+        if (waiting || document.hidden) return;
         waiting = true;
         // At most ten times a second, and the last place always told: on
         // every frame of a scroll it was a message to Yab and a pass of
@@ -5384,20 +5392,17 @@ final class ScrollRelay: NSObject, PageScriptReceiving {
       // from the back-forward cache, an address changed without a load, a
       // window resized or a page that grows as it loads all move it without
       // a single scroll, and the gray kept saying where the last page was.
-      window.addEventListener('pageshow', soon);
-      window.addEventListener('popstate', soon);
+      // The native reading can be reset even when the page didn't move.
+      // Preserve that request if an automatic report is already queued.
+      function refresh() { force = true; soon(); }
+      window.addEventListener('pageshow', function (e) { if (e.persisted) refresh(); else soon(); });
+      window.addEventListener('popstate', refresh);
       window.addEventListener('resize', soon);
       if (window.ResizeObserver) new ResizeObserver(soon).observe(document.documentElement);
-      window.__yabReading = soon;
-      // Reading the height lays the page out, which a tab in the back is
-      // otherwise spared until it is shown: its layout stays unbuilt, 25 MB
-      // a tab in Chromium, and nobody is reading it yet.
-      if (!document.hidden) { tell(); return; }
-      document.addEventListener('visibilitychange', function shown() {
-        if (document.hidden) return;
-        document.removeEventListener('visibilitychange', shown);
-        tell();
-      });
+      window.__yabReading = refresh;
+      // Catch up on any changes made while layout was deferred.
+      document.addEventListener('visibilitychange', soon);
+      tell();
     })();
     """
 

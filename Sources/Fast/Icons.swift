@@ -1415,79 +1415,69 @@ final class IconRelay: NSObject, PageScriptReceiving {
       var h = window.webkit && webkit.messageHandlers && webkit.messageHandlers.\(name);
       if (!h || window.__yabIcons || !document.head) return;
       window.__yabIcons = true;
-      function icons() {
-        var out = [], links = document.querySelectorAll('link[rel]');
+      var selector = 'link[rel*="icon" i]';
+      function icons(born) {
+        var out = [], links = document.querySelectorAll(selector);
         for (var i = 0; i < links.length; i++) {
-          var rel = (links[i].getAttribute('rel') || '').toLowerCase();
-          if (rel.indexOf('icon') >= 0) out.push(rel + ' ' + links[i].href + ' ' + (links[i].getAttribute('media') || ''));
+          var link = links[i], href = link.href;
+          if (born) born[href] = true;
+          out.push(link.getAttribute('rel').toLowerCase() + ' ' + href + ' ' + (link.getAttribute('media') || ''));
         }
         return out.join('\\n');
       }
-      function linked(nodes) {
-        for (var i = 0; i < nodes.length; i++) if (nodes[i].nodeName === 'LINK') return true;
-        return false;
-      }
-      var born = Object.create(null), first = document.querySelectorAll('link[rel]');
-      for (var b = 0; b < first.length; b++) {
-        if ((first[b].getAttribute('rel') || '').toLowerCase().indexOf('icon') >= 0) born[first[b].href] = true;
-      }
+      // One initial read supplies the original URLs, the proof and the
+      // baseline for delayed downloads.
+      var born = Object.create(null), seen = icons(born), timer = 0;
       window.__yabIconBorn = born;
-      // Observe title and icon together in the same mutation delivery, not
-      // the engine's independently scheduled title event and icon download.
-      // No settling delay: revoke permission before a new icon can be worn.
-      var revision = 0, proof = '';
+      var revision = 0, title = document.title, current = seen;
       function prove() {
-        var icon = revision + ':' + icons();
-        var now = JSON.stringify([document.title, icon]);
-        if (now === proof) return;
-        proof = now;
-        h.postMessage({ title: document.title, icon: icon });
+        h.postMessage({ title: title, icon: revision + ':' + current });
       }
-      function iconLink(node) {
-        return node.nodeName === 'LINK' && /icon/i.test(node.getAttribute('rel') || '');
-      }
-      function iconNodes(nodes) {
-        for (var i = 0; i < nodes.length; i++) {
-          if (iconLink(nodes[i]) || (nodes[i].querySelectorAll &&
-              Array.prototype.some.call(nodes[i].querySelectorAll('link[rel]'), iconLink))) return true;
-        }
-        return false;
-      }
-      new MutationObserver(function (records) {
-        for (var i = 0; i < records.length; i++) {
-          var r = records[i];
-          if (r.type === 'attributes' ? iconLink(r.target) ||
-              (r.target.nodeName === 'LINK' && r.attributeName === 'rel' && /icon/i.test(r.oldValue || '')) :
-              r.type === 'childList' && (iconNodes(r.addedNodes) || iconNodes(r.removedNodes))) {
-            // Even rewriting the same href may replace a server-side icon's
-            // bytes. That is not evidence that its image stayed unchanged.
-            revision++;
-            break;
-          }
-        }
-        prove();
-      }).observe(document.head, { childList: true, subtree: true, characterData: true,
-        attributes: true, attributeOldValue: true, attributeFilter: ['href', 'rel', 'media', 'sizes', 'type'] });
       prove();
-      var seen = icons(), timer = 0;
       h.postMessage(0);
       function tell() {
         timer = 0;
-        var now = icons();
-        if (now === seen) return;
-        seen = now;
+        if (current === seen) return;
+        seen = current;
         h.postMessage(1);
       }
+      function iconNodes(nodes) {
+        for (var i = 0; i < nodes.length; i++) {
+          var n = nodes[i];
+          if (n.nodeName === 'LINK' && /icon/i.test(n.getAttribute('rel') || '')) return true;
+          if (n.childElementCount && n.querySelector(selector)) return true;
+        }
+        return false;
+      }
+      // CSS-in-JS can edit the head on every interaction. Check the title
+      // and base URL without walking the body for each unrelated edit.
+      var base = document.baseURI;
       new MutationObserver(function (records) {
-        if (timer) return;
+        var changed = false;
         for (var i = 0; i < records.length; i++) {
           var r = records[i];
-          if (r.type === 'attributes' ? r.target.nodeName === 'LINK' : linked(r.addedNodes) || linked(r.removedNodes)) {
-            timer = setTimeout(tell, \(settle));
-            return;
+          if (r.type === 'attributes' ? r.target.nodeName === 'LINK' &&
+              (/icon/i.test(r.target.getAttribute('rel') || '') ||
+               (r.attributeName === 'rel' && /icon/i.test(r.oldValue || ''))) :
+              r.type === 'childList' && (iconNodes(r.addedNodes) || iconNodes(r.removedNodes))) {
+            changed = true;
+            break;
           }
         }
-      }).observe(document.head, { childList: true, subtree: true, attributes: true, attributeFilter: ['href', 'rel', 'media'] });
+        var nextTitle = document.title, nextBase = document.baseURI;
+        if (!changed && nextTitle === title && nextBase === base) return;
+        base = nextBase;
+        var next = icons();
+        if (!changed && nextTitle === title && next === current) return;
+        // Rewriting even the same href can change the bytes. Revoke the
+        // old proof in this delivery, before waiting for links to settle.
+        if (changed) revision++;
+        title = nextTitle;
+        current = next;
+        prove();
+        if (!timer && current !== seen) timer = setTimeout(tell, \(settle));
+      }).observe(document.head, { childList: true, subtree: true, characterData: true,
+        attributes: true, attributeOldValue: true, attributeFilter: ['href', 'rel', 'media', 'sizes', 'type'] });
     })();
     """
 }

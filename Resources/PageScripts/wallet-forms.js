@@ -169,9 +169,11 @@
   function parent(el) { return el && (el.parentElement || (el.getRootNode && el.getRootNode().host)); }
   function target(e) { return e.composedPath ? e.composedPath()[0] : e.target; }
   function learn(el) {
-    for (var node = el; node; node = parent(node)) {
-      var root = node.getRootNode && node.getRootNode();
-      if (!root || !root.host) continue;
+    // Every ancestor up to the host has the same root.
+    while (el && el.getRootNode) {
+      var root = el.getRootNode();
+      if (root.nodeType !== 11 || !root.host) break;
+      el = root.host;
       fieldHosts.add(root.host.localName);
       if (listenedRoots.has(root)) continue;
       listenedRoots.add(root);
@@ -188,6 +190,9 @@
     }
   }
   function fields(scope, selector) {
+    scope = scope || document;
+    // With no shadow hosts the native result already matches the selector.
+    if (!fieldHosts.size && !scope.getRootNode().host) return scope.querySelectorAll(selector);
     var out = [], hosts = Array.from(fieldHosts);
     function visit(root) {
       var nodes = root.querySelectorAll(selector + (hosts.length ? ',' + hosts.join(',') : ''));
@@ -197,7 +202,7 @@
         if (el.shadowRoot && fieldHosts.has(el.localName)) visit(el.shadowRoot);
       }
     }
-    visit(scope || document);
+    visit(scope);
     return out;
   }
   // The boxes of a form, or of the page, each with its kind.
@@ -224,8 +229,7 @@
   }
 
   // Which list a box calls for: a card's, an address's, or none.
-  function group(el) {
-    var k = kind(el);
+  function group(el, k) {
     if (!k) return null;
     if (CARD[k]) {
       if (k === 'csc') return null;
@@ -246,8 +250,7 @@
   // A phone box: the numbers kept for you hang from it, in a form too,
   // where an address's list showed streets under it. Not a sign-in's
   // name box, which the accounts hang from.
-  function alonePhone(el) {
-    var k = kind(el);
+  function alonePhone(el, k) {
     if (k !== 'tel' && k !== 'telNational') return false;
     if (/username/i.test(el.getAttribute('autocomplete') || '')) return false;
     return shown(el);
@@ -268,7 +271,13 @@
     learn(el);
     // A drawn menu opens its own list where Yab's would hang: it is filled
     // from the form's other boxes.
-    var g = !el || !el.tagName || picker(el) ? null : alonePhone(el) ? 'phone' : group(el) || (formy(el) ? 'form' : null);
+    // Classification may read rendered labels. Share it only within this
+    // call so changes to the form are visible on the next event.
+    var k, g = null;
+    if (el && el.tagName && !picker(el)) {
+      k = kind(el);
+      g = alonePhone(el, k) ? 'phone' : group(el, k) || (formy(el) ? 'form' : null);
+    }
     if (!g) {
       if (said) { said = ''; post({ kind: 'focus' }); }
       return;
@@ -276,7 +285,7 @@
     var r = el.getBoundingClientRect();
     if (el !== grounded) { grounded = el; dark = yabGround(el); }
     var m = {
-      kind: 'focus', group: g, field: kind(el), empty: !value(el).value,
+      kind: 'focus', group: g, field: k, empty: !value(el).value,
       rect: { x: r.left, y: r.top, w: r.width, h: r.height }, dark: dark,
       secure: !!window.isSecureContext, href: location.href,
       vw: document.documentElement.clientWidth, vh: document.documentElement.clientHeight
@@ -312,7 +321,7 @@
     var el = active();
     if (el) kinds.delete(el);
     learn(el);
-    if (!top && el && fillable(el)) {
+    if (!top && el && fillable(el) && el.type !== 'checkbox' && el.type !== 'radio') {
       fields(formOf(el), 'input, select, textarea').forEach(function (b) { frameFields.add(b); });
       tell();
     }
@@ -406,7 +415,9 @@
   // click a page's script makes is not someone paying.
   document.addEventListener('submit', function (e) { if (e.isTrusted) send(e.target); }, true);
   document.addEventListener('keydown', function (e) {
-    if (e.isTrusted && e.key === 'Enter' && group(active())) send();
+    if (!e.isTrusted || e.key !== 'Enter') return;
+    var el = active();
+    if (group(el, kind(el))) send();
   }, true);
   document.addEventListener('click', function (e) {
     if (!e.isTrusted) return;
@@ -505,7 +516,7 @@
       frameWatched = true;
       watchFrame();
     };
-    if (document.querySelector('input, select, textarea')) addFields(document.documentElement);
+    addFields(document.documentElement);
     tell();
   }
   function watchFrame() {
@@ -1008,17 +1019,32 @@
     }
     return false;
   }
+  // Count the same entries as describe(), without reading values, cloning
+  // labels, collecting menu options or replacing the last fill's field list.
+  function enoughFields(scope) {
+    var all = fields(scope, 'input, select, textarea'), radios = new Set(), count = 0;
+    for (var i = 0; i < all.length; i++) {
+      var el = all[i];
+      if (!fillable(el) || el.type === 'checkbox') continue;
+      var radio = el.type === 'radio', key = radio && (el.name || ('#' + i));
+      if (radio && radios.has(key)) continue;
+      if (!seeable(el) || codeBox(el)) continue;
+      if (radio) radios.add(key);
+      if (++count === 3) return true;
+    }
+    return false;
+  }
   // Asked on every move of the caret and every scroll: worked out once
   // a second for the same box at most.
   var formyWas = { el: null, at: 0, yes: false };
   function formy(el) {
-    if (!fillable(el) || !seeable(el)) return false;
+    if (!fillable(el)) return false;
     var t = (el.getAttribute('type') || '').toLowerCase();
     if (t === 'radio' || t === 'checkbox') return false;
-    if (codeBox(el)) return false;
+    if (!seeable(el) || codeBox(el)) return false;
     var now = Date.now();
     if (formyWas.el === el && now - formyWas.at < 1000) return formyWas.yes;
-    var yes = describe(formOf(el)).filter(function (d) { return d.type !== 'checkbox'; }).length >= 3;
+    var yes = enoughFields(formOf(el));
     formyWas = { el: el, at: now, yes: yes };
     return yes;
   }

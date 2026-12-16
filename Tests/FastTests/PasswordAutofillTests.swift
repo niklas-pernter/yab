@@ -331,6 +331,8 @@ extension PasswordAutofillTests {
         w.document.body.innerHTML = '<form id=todos><input id=todo><main id=items></main></form>';
         w.todos.addEventListener('submit', e => e.preventDefault());
         w.items.innerHTML = '<input type=checkbox><input>'.repeat(100);
+        w.items.firstChild.name = 'account-toggle';
+        w.items.firstChild.focus();
         w.todo.focus();
         for (let i=0;i<30;i++) w.todo.dispatchEvent(new w.KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
         true

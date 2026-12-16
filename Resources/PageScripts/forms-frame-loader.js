@@ -18,7 +18,12 @@
     // An unlabelled username in a native form still belongs to its password.
     return !!(box.form && box.form.querySelector('input[type="password"]'));
   }
-  function focused(event) { if (login(target(event))) ask(); }
+  function focused(event) {
+    var box = target(event);
+    // Only focus can skip these. Enter or a click may still submit a login.
+    if (box && box.tagName === 'INPUT' && /^(checkbox|radio|button|submit|reset|image|file|hidden)$/.test(box.type)) return;
+    if (login(box)) ask();
+  }
   function scopeOf(node) {
     if (!node) return null;
     if (node.matches && node.matches('form, [role="form"]')) return node;
@@ -71,7 +76,9 @@
   }
   function submitted(event) { sent(event.target); }
   function entered(event) {
-    if (event.key === 'Enter' && login(target(event))) sent(target(event));
+    if (event.key !== 'Enter') return;
+    var box = target(event);
+    if (login(box)) sent(box);
   }
   function clicked(event) {
     var path = event.composedPath ? event.composedPath() : [event.target];

@@ -48,9 +48,10 @@
   function learn(box) {
     // Only enter roots on the focused field's composed ancestry. Once a
     // host type is known to contain fields, its siblings can be queried too.
-    for (var node = box; node; node = parent(node)) {
-      var root = node.getRootNode && node.getRootNode();
-      if (!root || !root.host) continue;
+    while (box && box.getRootNode) {
+      var root = box.getRootNode();
+      if (root.nodeType !== 11 || !root.host) break;
+      box = root.host;
       fieldHosts.add(root.host.localName);
       if (listenedRoots.has(root)) continue;
       listenedRoots.add(root);
@@ -68,6 +69,7 @@
     else caret();
   }
   function boxesIn(scope, selector) {
+    if (!fieldHosts.size && !scope.getRootNode().host) return Array.from(scope.querySelectorAll(selector));
     var found = [], hosts = Array.from(fieldHosts);
     function visit(root) {
       var nodes = root.querySelectorAll(selector + (hosts.length ? ',' + hosts.join(',') : ''));
@@ -153,16 +155,20 @@
   // sign-up or a checkout, and is left alone.
   function lone(el) {
     if (!el || (el.tagName || '').toLowerCase() !== 'input') return null;
-    if (pair()) return null;
+    return pair() ? null : nameStep(el);
+  }
+  function nameStep(el) {
+    if (!el || (el.tagName || '').toLowerCase() !== 'input') return null;
     var kind = (el.type || 'text').toLowerCase();
     if (kind !== 'text' && kind !== 'email' && kind !== 'tel') return null;
-    var r = el.getBoundingClientRect();
-    if (r.width <= 0 || r.height <= 0) return null;
     var auto = (el.getAttribute('autocomplete') || '').toLowerCase();
-    if (auto.indexOf('username') >= 0 || webauthn(el)) return el;
+    var explicit = auto.indexOf('username') >= 0 || webauthn(el);
     var named = kind === 'email' || auto.indexOf('email') >= 0 ||
       /user|login|email|e-mail|identifier|account/i.test((el.name || '') + ' ' + (el.id || ''));
-    if (!named) return null;
+    if (!explicit && !named) return null;
+    var r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return null;
+    if (explicit) return el;
     var scope = formOf(el) || component(el);
     var all = boxesIn(scope, 'input');
     var boxes = 0;
@@ -170,9 +176,9 @@
       var t = (all[i].type || 'text').toLowerCase();
       if (['text', 'email', 'tel', 'number', 'url'].indexOf(t) < 0) continue;
       var b = all[i].getBoundingClientRect();
-      if (b.width > 0 && b.height > 0) boxes++;
+      if (b.width > 0 && b.height > 0 && ++boxes > 2) return null;
     }
-    return boxes <= 2 ? el : null;
+    return el;
   }
 
   // The name box of that first step, the last time the caret was in it:
@@ -697,15 +703,15 @@
   }, true);
 
   var told = false;
-  function tell(anchor) {
-    if (framed || told || !pair(anchor)) return;
+  function tell(both) {
+    if (framed || told || !both) return;
     told = true;
     window.webkit.messageHandlers.yabForms.postMessage({ kind: 'form' });
   }
   // One native load query. Dynamic forms announce themselves on focus;
   // a feed changing elsewhere never triggers form discovery.
-  var initialPassword = document.querySelector('input[type="password"]');
-  if (initialPassword) tell(initialPassword);
+  var initialPassword = !framed && document.querySelector('input[type="password"]');
+  if (initialPassword) tell(pair(initialPassword));
 
   var submitted = null, lastSubmitted = null;
   function submittedScope(state) {
@@ -987,12 +993,14 @@
   function caret(scrolled) {
     var el = inside(document.activeElement);
     learn(el);
+    // Share this lookup only for the current event. An actual fill still
+    // resolves the pair again, including after an authentication prompt.
     var both = el && el.matches && el.matches('input') ? pair(el) : null;
-    if (both) tell(el);
+    tell(both);
     var rect = null;
     var typed = '';
     var secret = false, empty = true;
-    var box = both && el && (el === both.user || el === both.pass) ? el : lone(el);
+    var box = both ? (el === both.user || el === both.pass ? el : null) : nameStep(el);
     // A frame speaks of its sign-in boxes alone, and of the caret
     // leaving one.
     if (framed && !box && !saidBox) return;

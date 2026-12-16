@@ -56,13 +56,13 @@ final class WalletRelay: NSObject, PageScriptReceiving {
     (function () {
       if (window === window.top || window.__yabWallet || window.__yabWalletSoon) return;
       window.__yabWalletSoon = true;
-      var BOX = 'input:not([type=hidden]), select, textarea';
-      var PAY = ['[autocomplete*=cc- i]', '[autocomplete*=billing i]', '[autocomplete*=shipping i]',
+      var BOX = 'input:not([type=checkbox],[type=radio],[type=submit],[type=button],[type=reset],[type=image]),select';
+      var PAY = ':is(' + BOX + '):is(' + ['[autocomplete*=cc- i]', '[autocomplete*=billing i]', '[autocomplete*=shipping i]',
         '[autocomplete*=street-address i]', '[autocomplete*=address-line i]', '[autocomplete*=postal-code i]',
         '[data-elements-stable-field-name]', '[data-fieldtype]', '[name*=card i]', '[id*=card i]',
         '[name*=cvc i]', '[name*=cvv i]', '[name*=csc i]', '[name*=expir i]', '[id*=expir i]',
         '[placeholder*=card i]', '[placeholder*=CVC i]', '[placeholder*="MM"]', '[aria-label*=card i]'
-      ].map(function (a) { return 'input' + a + ', select' + a; }).join(', ');
+      ].join(',') + ')';
       var asked = false;
       function ask() {
         if (asked) return;
@@ -73,9 +73,10 @@ final class WalletRelay: NSObject, PageScriptReceiving {
       var WORDS = /card|cvc|cvv|expir|address|street|city|postal|zip|country|phone|email|name|karte|tarjeta|carte|cart[aã]o|carta|kaart|karty/i;
       function focused(e) {
         var el = e.composedPath ? e.composedPath()[0] : e.target;
-        if (!el || !el.matches || !el.matches(BOX)) return;
+        if (!el || !el.matches || el.type === 'hidden' || !el.matches(BOX + ',textarea')) return;
+        if (el.form || el.closest('form, [role=form]') || el.matches(PAY)) return ask();
         var says = [el.name, el.id, el.getAttribute('placeholder'), el.getAttribute('aria-label'), el.getAttribute('autocomplete')];
-        if (el.form || el.closest('form, [role=form]') || el.matches(PAY) || WORDS.test(says.join(' '))) ask();
+        if (WORDS.test(says.join(' '))) ask();
       }
       document.addEventListener('focusin', focused, true);
       // A file box: Files places itself by the whole script (FormFiles), so
@@ -86,9 +87,10 @@ final class WalletRelay: NSObject, PageScriptReceiving {
         window.__yabWalletFile = { el: t, t: Date.now() };
         ask();
       }, true);
-      window.__yabWalletLook = function () { if (!asked && document.querySelector(PAY + ', input[type=file]')) ask(); };
-      window.addEventListener('load', window.__yabWalletLook, { once: true });
+      var probe = PAY + ', input[type=file]';
+      window.__yabWalletLook = function () { if (!asked && document.querySelector(probe)) ask(); };
       window.__yabWalletLook();
+      if (!asked && document.readyState !== 'complete') window.addEventListener('load', window.__yabWalletLook, { once: true });
     })();
     """#
 }
