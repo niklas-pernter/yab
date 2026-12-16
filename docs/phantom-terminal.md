@@ -50,12 +50,17 @@ to the terminal. No new service, timer or disk log is involved.
 ## Compatibility
 
 After building the ordinary Swift test products and Phantom, run
-`evals/phantom/terminal-buffer.sh`. The fixture compares screen contents,
+`bash evals/phantom/terminal-buffer.sh`. The fixture compares screen contents,
 cursor positions, attributes, device replies and agent records. It uses
 release logging for the deliberately malformed CSI examples because
 the debug parser diagnostics differ. It exercises 521 command splits,
 nested OSC callbacks, interrupted resume commands, scroll margins,
 reverse wrap, tab stops, 2,048 lines of scrollback, resize and both screens.
+
+For signed build 202612160813 the replay output matched the ordinary build
+byte for byte, including 16 status reports, 274 status checkpoints, 554
+grid checks and eight resizes. This replay uses synthetic terminal input.
+It does not measure the performance of a running coding agent.
 
 SwiftTerm still invokes commands, processes keyboard and mouse input,
 performs line feeds and screen edits, stores cells, handles combined
