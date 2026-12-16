@@ -98,6 +98,51 @@ struct SplitTests {
         #expect(page.frame == stage.bounds)
     }
 
+    #if PHANTOM_RUST
+    @MainActor @Test func splitOrdersKeepCopiesAndRestoreWidthsWhenSwapped() throws {
+        let browser = Browser(windowID: UUID())
+        defer { browser.letGo(); browser.stopWatching() }
+        let row = (0..<6).map { _ in Tab() }
+        row[0].pin = "P"
+        row[1].kept = true
+        browser.lay(row)
+        let anchor = Tab(), copy = Tab()
+        let carried = try #require(PhantomSplits.arrange(in: browser, anchor: anchor, moving: copy, leading: true))
+        #expect(carried.row.map(\.id) == [row[0], row[1], copy, anchor, row[2], row[3], row[4], row[5]].map(\.id))
+        let replacing = try #require(PhantomSplits.arrange(in: browser, anchor: row[3], moving: row[1],
+                                                          leading: false, displacing: row[4]))
+        #expect(replacing.inheritMoving)
+        #expect(replacing.row.map(\.id) == [0, 2, 3, 1, 4, 5].map { row[$0].id })
+        let pair = Pair(first: row[2].id, second: row[3].id, share: 0.375)
+        browser.pairs = [pair]
+        let swapped = try #require(PhantomSplits.arrange(in: browser, anchor: row[2], moving: row[3],
+                                                       leading: true, swapping: true))
+        browser.lay(swapped.row)
+        #expect(browser.pairs == [Pair(first: row[3].id, second: row[2].id, share: 0.625)])
+    }
+
+    @MainActor @Test func splitNeighborRejectsIneligiblePagesAndRespectsRowOrder() {
+        let browser = Browser(windowID: UUID())
+        defer { browser.letGo(); browser.stopWatching() }
+        browser.splitBook.place = CGRect(x: 0, y: 0, width: 1200, height: 800)
+        let row = (0..<7).map { i in
+            let tab = Tab()
+            if i != 6 { tab.restore(url: URL(string: "https://split.test/\(i)")!, title: "Page \(i)") }
+            tab.touch(at: Date(timeIntervalSince1970: Double(max(2, i))))
+            return tab
+        }
+        row[0].pin = "P"
+        browser.lay(row)
+        browser.pairs = [Pair(first: row[4].id, second: row[5].id)]
+        browser.activeID = row[6].id
+        #expect(browser.splitNeighbor === row[3])
+        row[3].pin = "Q"
+        #expect(browser.splitNeighbor === row[1])
+        browser.splitBook.place.size.width = 100
+        #expect(browser.splitNeighbor == nil)
+    }
+    #endif
+
     @MainActor @Test func movingCarriesTheOtherHalf() {
         let row = (0..<5).map { _ in Tab() }
         func names(_ tabs: [Tab]) -> [Int] { tabs.map { tab in row.firstIndex { $0 === tab }! } }

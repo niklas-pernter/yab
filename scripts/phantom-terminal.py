@@ -287,7 +287,7 @@ def screen(files, method):
     body = text[j:end].rstrip().removesuffix("            }")
     body = body[:body.index("                    // Full-width scrolling")] + """                    guard buffer.lines.rotateRegion(top: topRow, bottom: bottomRow, delta: 1) else { return }
 """ + body[body.index("                    buffer.lines[topRow] = buffer.getBlankLine"):]
-    files["Terminal.swift"] = text[:i] + """        let next = phantom_advance_line(screen(buffer), true)
+    files["Terminal.swift"] = text[:i] + """        let next = phantom_advance_line(screen(buffer), true, false)
         if next.scroll {
 """ + "\n".join(line[4:] for line in body.rstrip().splitlines()) + """
         } else if buffer.y != next.y {
@@ -306,6 +306,21 @@ def screen(files, method):
     for section in bridge.split("// MARK: ")[1:]:
         name, code = section.split("\n", 1)
         files[name + ".swift"] += "\n" + code
+
+
+def output(files, use_screen):
+    terminal = files["Terminal.swift"]
+    # Direct callers still scan their text. The stream parser already found
+    # the ASCII prefix while locating the end of the same printable run.
+    i = terminal.index("    private func handlePrintBorrowed(_ data: Span<UInt8>, buffer: borrowing Buffer)")
+    j = terminal.index("    /// The part of a print run", i)
+    method = terminal[i:j].replace("buffer: borrowing Buffer)", "buffer: borrowing Buffer, ascii: Int? = nil)")
+    method = method.replace("let end = ByteRunScanner.firstNonASCIIByte", "let end = ascii ?? ByteRunScanner.firstNonASCIIByte")
+    bridge = (Path(__file__).parent / "phantom/Output.swift").read_text()
+    if not use_screen:
+        bridge = bridge.replace("advanceScreen(activeBuffer, feed: true, returning: run.ending == 2)",
+                                "if run.ending == 2 { cmdCarriageReturn() }\n                cmdLineFeedBasic(activeBuffer: &activeBuffer)")
+    files["Terminal.swift"] = terminal[:i] + method + terminal[j:] + "\n" + bridge
 
 
 def commands(root, files, reference_screen):
@@ -362,8 +377,10 @@ def commands(root, files, reference_screen):
         buffer.x = buffer.previousTabStop(count: pars.isEmpty ? 1 : pars[0])""")
     for name in ("nextTabStop", "previousTabStop"):
         method(name, target="Buffer.swift")
-    if "BufferLine.swift" in files and not reference_screen:
+    use_screen = "BufferLine.swift" in files and not reference_screen
+    if use_screen:
         screen(files, method)
+    output(files, use_screen)
     bridge = (Path(__file__).parent / "phantom/Commands.swift").read_text()
     for section in bridge.split("// MARK: ")[1:]:
         name, code = section.split("\n", 1)

@@ -45,6 +45,8 @@ def check_bundle(app):
                            "cells_new", "cells_free", "cells_fill", "cells_copy", "cells_any", "cells_seam", "cells_shift",
                            "advance_line", "line_shift", "rotate_lines", "shift_columns", "erase_protected",
                            "core_picks", "core_range", "core_bulk", "tidy_answer", "tidy_plan",
+                           "split_edit", "split_neighbor", "cleanup_probe", "cleanup_finish", "cleanup_dust",
+                           "space_slots", "session_files", "session_name", "profile_owners",
                            "follow_kept", "keep_own_today", "kept_marks",
                            "space_neighbor", "workspace_drop", "page_route",
                            "ext_new", "ext_free", "ext_release", "ext_place", "ext_close", "ext_home", "ext_tabs",

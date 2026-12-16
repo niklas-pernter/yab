@@ -30,6 +30,21 @@ candidates. The first available occurrence keeps its ID. A conflict, a
 missing ID or an entry shared with another window gets a new local ID.
 WebKit still creates and wakes pages in the appropriate profile.
 
+## Discovering session files
+
+[Recovery](../Rust/PhantomTabs/src/recovery.rs) uses the same filename
+rules for the first space, other spaces and additional windows. Rust
+matches the basenames and sorts the candidates by name. Swift reads
+them in that order and reserves an ID only once a usable row has been
+decoded. A valid space list, even an empty one, takes precedence over
+orphaned files. Deletion matches a window ID and the exact target space.
+A backup with extra text in its name stays in place.
+
+For imported profiles, Swift gives equivalent Unicode names the same
+integer key. Rust respects existing sign-in links and chooses the first
+owner for each remaining group. Access to the actual stores stays on
+the Mac.
+
 ## Shared windows and recovery
 
 The [row planner](../Rust/PhantomTabs/src/reconcile.rs) receives integer
@@ -71,7 +86,7 @@ Run these commands on macOS from the checkout. The signed app probes
 use fresh test profiles, generated JSON and local pages.
 
 ```sh
-YAB_TAB_BENCH=1 scripts/phantom-rust test --scratch-path .build/dev-optimized -Xswiftc -O --no-parallel --filter 'PhantomSessionTests|PhantomKeptTests|TodayEveryWindowTests|SpaceRecoveryTests|SessionWriteQueueTests|KeptEverywhereTests|SharedPinsTests|SyncStaleReturnTests'
+YAB_TAB_BENCH=1 scripts/phantom-rust test --scratch-path .build/dev-optimized -Xswiftc -O --no-parallel --filter 'PhantomSessionTests|PhantomKeptTests|TodayEveryWindowTests|PhantomRecoveryTests|SpaceRecoveryTests|SpaceLinkTests|SpacesKeptOnTests|WindowSessionsTests|SessionWriteQueueTests|KeptEverywhereTests|SharedPinsTests|SyncStaleReturnTests'
 ./build.sh phantom
 python3 -B evals/phantom/verify.py "build/Yab Phantom.app"
 python3 -B evals/phantom/sessions.py "build/Yab Phantom.app"

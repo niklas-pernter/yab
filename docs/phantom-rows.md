@@ -12,10 +12,12 @@ A tab keeps its shell and its native view when it changes position.
 | Folder membership | Swift records each distinct parent chain once. Rust counts memberships and fills contiguous runs in first-appearance order. Visiting tabs stay out of the local folder list. |
 | Row order | Rust builds the kept and current-day trees, attaching each child at its first appearance. Shared pins lead local pins. Task members follow the regular tabs. An ordered row needs no assignment. |
 | Nested folders | Rust chooses the deepest owner, determines which headers are visible and computes the display order per root. A carried folder suppresses its entire subtree. An asking tab can appear under a closed folder. |
-| Split views | Rust computes positions once, drops missing pairs, and moves each later half behind its earlier one. A reversal also reverses the divider share. An ambiguous row uses the existing sequential repair. The pair index expires whenever the pairs change. |
+| [Split edits](../Rust/PhantomTabs/src/splits.rs) | Rust orders a new pair, inserts copies of filed pages, replaces a half and swaps sides. It finds the most recently used eligible neighbor in row order. Swift attaches views and applies the result together with pair membership. |
+| Split repair | Rust computes positions once, drops missing pairs, and moves each later half behind its earlier one. A reversal also reverses the divider share. An ambiguous row uses the existing sequential repair. The pair index expires whenever the pairs change. |
 | [Multiple selections](../Rust/PhantomTabs/src/browser/bulk.rs) | Rust looks up picks by ID, drops removed tabs and returns the chosen slots in row order. Shift-click uses the inclusive range in either direction. Side-close commands protect pins, kept tabs and the active and selected splits. Swift checks live calls and agent seals. |
 | [Tidy tabs](../Rust/PhantomTabs/src/grouping.rs) | Rust validates tab numbers and resolves duplicates. A single surviving member cannot reserve a tab. When a reply arrives, Swift checks object identity and eligibility. Rust plans folders in current row order. Swift retains model access and undo. |
 | Drag and bulk close | Rust moves split partners together and rejects incomplete or repeated IDs when reordering loose tabs. For a bulk close it finds a landing first. A new snapshot after selection preserves original undo positions. Pins and kept tabs rest. Sealed tabs remain untouched. |
+| [Automatic cleanup and Clear](../Rust/PhantomTabs/src/tidy.rs) | Rust checks last use across windows, excludes protected tabs and keeps recent search folders together during automatic cleanup. Manual Clear can remove individual members. Swift rechecks the original tab objects and workspace after the animation. |
 | Terminal activity | The shared one-second monitor keeps weak references. Rust decides when to refresh foreground process and working directory data. A blocked request has priority over a failure, then working, done and idle. Repeated status updates leave acknowledged alerts cleared. |
 | Workspace navigation | Rust orders regular spaces, Mail, Terminal and workspace pages. It uses the same workspace order for dragging marks and selecting the left neighbor on close. Closing the first workspace returns to Terminal. Closing a background workspace leaves the selection alone. A header swipe can skip other workspaces. Private windows retain their single-page rule. |
 | Moving terminals | Rust selects local terminal tabs and keeps a pair together when both halves move to the same parked workspace. Private tabs, visiting tabs and web pages stay in place. Swift moves the existing sessions between windows. |
@@ -48,7 +50,7 @@ fresh profile and a generated local job. It makes no paid agent calls.
 
 ```sh
 ./build.sh phantom
-YAB_TAB_BENCH=1 scripts/phantom-rust test --scratch-path .build/dev-optimized -Xswiftc -O --no-parallel --filter 'PhantomRowTests|PhantomCoreTests|PhantomWorkspaceTests|TidyTabsTests|TidyAnswerRangeTests|PhantomTests|KeptOnlySpaceTests|FieldCommandLeadTests|TerminalRetentionTests|TerminalWorkspaceCloseTests|PagerStageTests'
+YAB_TAB_BENCH=1 scripts/phantom-rust test --scratch-path .build/dev-optimized -Xswiftc -O --no-parallel --filter 'PhantomRowTests|PhantomCoreTests|PhantomWorkspaceTests|TidyTabsTests|TidyAnswerRangeTests|ClearTests|EmptyFolderDragTests|SplitTests|SplitPinTests|PhantomTests|KeptOnlySpaceTests|FieldCommandLeadTests|TerminalRetentionTests|TerminalWorkspaceCloseTests|PagerStageTests'
 python3 -B evals/phantom/verify.py "build/Yab Phantom.app"
 python3 -B evals/phantom/terminals.py "build/Yab Phantom.app"
 python3 -B evals/phantom/terminals.py "build/Yab Phantom.app" --mirroring
@@ -79,6 +81,11 @@ In the new build, closing 96 background web tabs kept the four shells
 running. Explicitly closing two terminals stopped only their jobs. The
 remaining split pair kept its tab IDs and running processes through a
 window transfer and return.
+
+Build 202612161015 repeated this check with two additional cleanup
+passes. The probe aged background tabs by 48 hours and then used Clear
+on fresh tabs. Each pass removed its two sleeping web pages. All four
+original jobs kept writing and the foreground web page stayed open.
 
 The pictured pager test uses color markers for the title and workspace
 rows. Halfway through a swipe, the moving pictures contained 800 title

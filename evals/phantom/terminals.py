@@ -175,6 +175,20 @@ def exercise(folder, count):
         ask({"do": "select", "id": tab})
         time.sleep(.1)
     ask({"do": "select", "id": web})
+    # Exercise both age-based cleanup and the user's Clear command. Each
+    # has its own sleeping web pages so a skipped cleanup cannot pass.
+    expected_tabs = set(ids) | {web}
+    for phase, request in (("aged", {"do": "tidy", "hours": 48}),
+                           ("clear", {"do": "kept", "action": "tidy"})):
+        urls = [base + "/heavy/" + phase + str(i) for i in range(2)]
+        ask({"do": "flood", "urls": urls, "asleep": True})
+        controls = {tab["id"] for tab in tabs() if tab["url"] in urls and tab["asleep"]}
+        if len(controls) != len(urls):
+            raise RuntimeError(f"Missing {phase} cleanup fixtures")
+        ask(request)
+        wait_for(lambda: controls.isdisjoint(tab["id"] for tab in tabs()), f"{phase} cleanup did not run")
+        if not expected_tabs.issubset(tab["id"] for tab in tabs()):
+            raise RuntimeError(f"{phase} cleanup removed a shell or the active page")
     time.sleep(3)
     after = ticks()
     if before.keys() != after.keys() or any(after[key] <= value for key, value in before.items()):
@@ -215,6 +229,7 @@ def exercise(folder, count):
     if set(later) != set(final) or {k for k in now if final[k] > now[k]} != expected:
         raise RuntimeError("Window transfer restarted or stopped a job")
     return {"workspace_close_preserved_jobs": True, "live_title_search": True, "workspace_round_trip": True, "split_preserved": True, "blocked_job_reported": True, "terminals": count, "web_tabs_closed": len(pages), "restarted": 0,
+            "cleanup_preserved_jobs": True, "cleanup_web_tabs_closed": 4,
             "terminals_closed": 2, "original_jobs_still_updating": live}
 
 

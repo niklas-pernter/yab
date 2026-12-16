@@ -31,18 +31,29 @@ enum SpaceRecovery {
                    let space = try? JSONDecoder().decode(Space.self, from: bytes) { recovered.append(space) }
             }
         }
-        var known = Set<UUID>()
-        recovered = recovered.filter { !excluding.contains($0.id) && known.insert($0.id).inserted }
         let folder = file.deletingLastPathComponent()
         let files = (try? manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        for row in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+        #if PHANTOM_RUST
+        recovered = PhantomRecovery.slots(recovered, excluding: excluding).map { recovered[$0] }
+        var known = Set(recovered.map(\.id))
+        let rows = PhantomRecovery.files(files.map(\.lastPathComponent), for: .recovery).map { (files[$0.slot], $0.id) }
+        #else
+        var known = Set<UUID>()
+        recovered = recovered.filter { !excluding.contains($0.id) && known.insert($0.id).inserted }
+        let rows = files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }).compactMap { row -> (URL, UUID)? in
             let name = row.lastPathComponent
             let id: UUID?
             if name == "session.json" { id = Space.firstID }
             else if name.hasPrefix("session-"), name.hasSuffix(".json") {
                 id = UUID(uuidString: String(name.dropFirst(8).dropLast(5)))
             } else { id = nil }
-            guard let id, !excluding.contains(id), !known.contains(id),
+            return id.map { (row, $0) }
+        }
+        #endif
+        // Reserve the identifier only after successfully decoding a usable
+        // row. A broken alias must not mask a healthy file with the same ID.
+        for (row, id) in rows {
+            guard !excluding.contains(id), !known.contains(id),
                   let bytes = try? Data(contentsOf: row),
                   let shape = try? Session.decoded(bytes),
                   shape.tabs.contains(where: { entry in
@@ -75,8 +86,12 @@ enum SpaceRecovery {
     }
 
     private static func decode(_ data: Data) -> [Space]? {
-        guard let spaces = try? JSONDecoder().decode([Space].self, from: data),
-              Set(spaces.map(\.id)).count == spaces.count else { return nil }
+        guard let spaces = try? JSONDecoder().decode([Space].self, from: data) else { return nil }
+        #if PHANTOM_RUST
+        guard PhantomRecovery.slots(spaces).count == spaces.count else { return nil }
+        #else
+        guard Set(spaces.map(\.id)).count == spaces.count else { return nil }
+        #endif
         return spaces
     }
 }

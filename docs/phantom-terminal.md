@@ -9,8 +9,8 @@ still use the pinned SwiftTerm sources as shipped.
 
 1. Each terminal owns a [Rust parser](../Rust/PhantomTabs/src/parser.rs).
    The [bridge](../scripts/phantom/Parser.swift) lends it a read from the
-   shell. Rust consumes bytes up to the next action. Print and device
-   control string (DCS) runs identify a range in the current input.
+   shell. Rust identifies up to 32 consecutive text rows or one command.
+   Print and device control string (DCS) runs refer to the current input.
 2. Completed CSI commands use the existing decoder. If a command spans
    reads, the state machine keeps its parameters, separators and prefix.
    A command can have 24 parameters, each capped at 65,535. An overlong
@@ -37,6 +37,22 @@ still use the pinned SwiftTerm sources as shipped.
    for line feeds and index commands. Rust computes the scrolling region,
    moves full or partial rows and erases unprotected cells.
 
+## Batching terminal output
+
+While the parser is in its ground state, Rust finds the length of each
+printable span, the length of its ASCII prefix and any trailing LF or
+CR/LF. It scans plain text once. A lone carriage return still executes
+immediately, including at the end of a read. A command stops the batch
+before any observer or mode change can affect later text.
+
+The [output bridge](../scripts/phantom/Output.swift) borrows these
+descriptors from the parser. It checks which screen is active, passes
+the ASCII prefix to the printer and applies each line advance in order.
+An incomplete UTF-8 sequence and an active alternate character set still
+use the existing decoding paths. Rust accounts for a carriage return
+before checking whether the cursor is inside the scrolling margins.
+SwiftTerm continues to update the scrollback and shell prompt marks.
+
 ## Partial strings
 
 The [string parser](../Rust/PhantomTabs/src/parser/body.rs) keeps partial
@@ -62,10 +78,11 @@ the debug parser diagnostics differ. It exercises 521 command splits,
 nested OSC callbacks, interrupted resume commands, scroll margins,
 reverse wrap, tab stops, 2,048 lines of scrollback, resize and both screens.
 
-For signed build 202612160936 the replay output matched the ordinary build
+For signed build 202612161015 the replay output matched the ordinary build
 byte for byte, including 16 status reports, 274 status checkpoints, 554
 grid checks, eight resizes, 28 character edit frames and 96 screen
-snapshots. This replay uses synthetic terminal input. The [CPU comparison](phantom-grid.md#screen-edits-on-december-16-2026)
+snapshots plus 48 output cases. This replay uses synthetic terminal input.
+The [CPU comparison](phantom-grid.md#output-batching-on-december-16-2026)
 measures the terminal as it consumes those kinds of commands.
 
 SwiftTerm still invokes commands, processes keyboard and mouse input,

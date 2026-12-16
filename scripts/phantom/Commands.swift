@@ -27,7 +27,8 @@ extension Terminal {
             underlineColor: color(edit.line, curAttr.underlineColor, defaults.underlineColor)))
     }
 
-    private func screen(_ b: Buffer) -> PhantomScreen {
+    @inline(__always)
+    private func screen(_ b: borrowing Buffer) -> PhantomScreen {
         PhantomScreen(x: b.x, y: b.y, cols: cols, rows: rows,
                       left: b.marginLeft, right: b.marginRight, top: b.scrollTop, bottom: b.scrollBottom,
                       margins: marginMode, origin: originMode)

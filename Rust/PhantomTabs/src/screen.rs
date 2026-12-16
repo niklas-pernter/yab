@@ -10,16 +10,25 @@ use std::{ffi::c_void, ptr};
 pub struct Advance {
     y: isize,
     carriage: isize,
+    return_x: isize,
     scroll: bool,
 }
 
 // LF and IND have the same vertical bounds. A horizontal margin prevents
 // scrolling at the edge, but doesn't prevent motion on other rows.
 #[no_mangle]
-pub extern "C" fn phantom_advance_line(screen: Screen, reverse: bool) -> Advance {
+pub extern "C" fn phantom_advance_line(screen: Screen, reverse: bool, returning: bool) -> Advance {
     let s = screen.bounds();
+    // A CR before LF can move a cursor outside the right margin back
+    // inside, allowing the LF to scroll. It ignores origin mode.
+    let return_x = if s.margins && s.x >= s.left {
+        s.left
+    } else {
+        0
+    };
+    let x = if returning { return_x } else { s.x };
     let edge = s.y == if reverse { s.top } else { s.bottom };
-    let scroll = edge && (!s.margins || (s.left..=s.right).contains(&s.x));
+    let scroll = edge && (!s.margins || (s.left..=s.right).contains(&x));
     let y = if edge {
         s.y
     } else if reverse {
@@ -29,6 +38,7 @@ pub extern "C" fn phantom_advance_line(screen: Screen, reverse: bool) -> Advance
     };
     Advance {
         y,
+        return_x,
         carriage: if s.origin && s.margins { s.left } else { 0 },
         scroll,
     }
@@ -261,22 +271,31 @@ mod tests {
     #[test]
     fn edge_motion_preserves_margins_and_distinct_line_modes() {
         let mut s = screen();
-        let next = phantom_advance_line(s, false);
+        let next = phantom_advance_line(s, false, false);
         assert_eq!((next.y, next.scroll, next.carriage), (5, false, 0));
         s.y = 5;
         s.origin = true;
-        let next = phantom_advance_line(s, false);
+        let next = phantom_advance_line(s, false, false);
         assert_eq!((next.y, next.scroll, next.carriage), (5, true, 2));
         s.x = 10;
-        assert!(!phantom_advance_line(s, false).scroll);
+        assert!(!phantom_advance_line(s, false, false).scroll);
+        let newline = phantom_advance_line(s, false, true);
+        assert!(newline.scroll);
+        assert_eq!(newline.return_x, 2);
+        s.x = 1;
+        let outside = phantom_advance_line(s, false, true);
+        assert_eq!(
+            (outside.scroll, outside.return_x, outside.carriage),
+            (false, 0, 2)
+        );
         s.y = 6;
-        assert_eq!(phantom_advance_line(s, false).y, 7);
+        assert_eq!(phantom_advance_line(s, false, false).y, 7);
         s.y = 1;
-        assert!(!phantom_advance_line(s, true).scroll);
+        assert!(!phantom_advance_line(s, true, false).scroll);
         s.x = 2;
-        assert!(phantom_advance_line(s, true).scroll);
+        assert!(phantom_advance_line(s, true, false).scroll);
         s.y = 0;
-        assert_eq!(phantom_advance_line(s, true).y, 0);
+        assert_eq!(phantom_advance_line(s, true, false).y, 0);
     }
 
     #[test]

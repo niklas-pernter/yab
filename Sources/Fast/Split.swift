@@ -244,7 +244,7 @@ extension Browser {
         guard a.id != b.id, splitFits else { return false }
         return [a, b].allSatisfy { tab in
             tab.pin == nil && !tab.bench && pair(of: tab.id) == nil
-                && !folderBook.theirs(tab) && tabs.contains { $0.id == tab.id }
+                && !folderBook.theirs(tab) && self.tab(id: tab.id) != nil
         }
     }
 
@@ -257,6 +257,11 @@ extension Browser {
             moving.nest = anchor.nest
             moving.kept = anchor.kept
         }
+        #if PHANTOM_RUST
+        if let plan = PhantomSplits.arrange(in: self, anchor: anchor, moving: moving, leading: leading) {
+            return plan.row
+        }
+        #endif
         var row = tabs.filter { $0.id != moving.id }
         // A copy of the page in front: at the top of today's, just past
         // the pins and the kept, in the column and the strip alike.
@@ -276,7 +281,7 @@ extension Browser {
     /// agent's folder.
     func canPlace(_ tab: Tab) -> Bool {
         tab.pin == nil && !tab.bench && pair(of: tab.id) == nil
-            && !folderBook.theirs(tab) && tabs.contains { $0.id == tab.id }
+            && !folderBook.theirs(tab) && self.tab(id: tab.id) != nil
     }
 
     /// Whether `tab` can be carried beside `current` to make a pair (SplitDeck):
@@ -285,9 +290,9 @@ extension Browser {
     /// where it is, as Arc does with its pinned tabs (`carried`).
     func canCarry(_ tab: Tab, beside current: Tab) -> Bool {
         guard tab.id != current.id, splitFits, !tab.bench, !folderBook.theirs(tab), pair(of: tab.id) == nil,
-              tabs.contains(where: { $0.id == tab.id }), tab.address != nil else { return false }
+              self.tab(id: tab.id) != nil, tab.address != nil else { return false }
         return !current.bench && pair(of: current.id) == nil
-            && !folderBook.theirs(current) && tabs.contains { $0.id == current.id }
+            && !folderBook.theirs(current) && self.tab(id: current.id) != nil
     }
 
     /// A tab that keeps its place when carried into a pair: a copy goes.
@@ -344,9 +349,13 @@ extension Browser {
     /// The page ⌘T's "Split View" puts beside a new tab: the one left for it.
     var splitNeighbor: Tab? {
         guard let active else { return nil }
+        #if PHANTOM_RUST
+        return PhantomSplits.neighbor(in: self, active: active)
+        #else
         return tabs
             .filter { $0.id != active.id && !$0.isBlank && canPair($0, active) }
             .max { $0.touched < $1.touched }
+        #endif
     }
 
     // MARK: - keeping it right
@@ -789,9 +798,13 @@ extension Browser {
             var still = Transaction()
             still.disablesAnimations = true
             withTransaction(still) {
+                #if PHANTOM_RUST
+                guard let row = PhantomSplits.arrange(in: self, anchor: neighbor, moving: active, leading: false)?.row else { return }
+                #else
                 var row = tabs.filter { $0.id != active.id }
                 let at = (row.firstIndex { $0.id == neighbor.id } ?? row.count - 1) + 1
                 row.insert(active, at: at)
+                #endif
                 pairs.append(Pair(first: neighbor.id, second: active.id))
                 lay(row)
                 splitBook.frozen = false
@@ -818,7 +831,7 @@ extension Browser {
     /// whose copy goes in while it stays in the grid (`carried`).
     func canHost(_ page: Tab) -> Bool {
         canPlace(page) || (page.pin != nil && !page.bench && !folderBook.theirs(page)
-            && pair(of: page.id) == nil && page.address != nil && tabs.contains { $0.id == page.id })
+            && pair(of: page.id) == nil && page.address != nil && tab(id: page.id) != nil)
     }
 
     /// Whether Split View's field can put this open tab beside the page:
@@ -828,7 +841,7 @@ extension Browser {
     func splitTakes(_ tab: Tab) -> Bool {
         guard let page = active, !page.isBlank, canHost(page), splitFits, tab.id != page.id,
               !tab.isBlank, tab.address != nil, !Agents.shared.sealed(tab) else { return false }
-        if tabs.contains(where: { $0.id == tab.id }) { return canCarry(tab, beside: page) }
+        if self.tab(id: tab.id) != nil { return canCarry(tab, beside: page) }
         guard let owner = BrowserWindows.shared.owner(of: tab.id)?.browser, owner.spaceID == spaceID else { return false }
         return tab.pin == nil && !tab.bench && !tab.shy && !tab.onCall
             && owner.partner(of: tab) == nil && owner.folderBook.place(of: tab) == nil
@@ -838,7 +851,7 @@ extension Browser {
     /// page, brought over first from another window, quietly, the page
     /// staying in front until the pair comes in.
     func splitBeside(_ page: Tab, with tab: Tab) {
-        if !tabs.contains(where: { $0.id == tab.id }) {
+        if self.tab(id: tab.id) == nil {
             guard let owner = BrowserWindows.shared.owner(of: tab.id)?.browser,
                   BrowserWindows.shared.move(tab, from: owner, to: self, announce: false, selecting: false) else { return }
         }
@@ -971,6 +984,21 @@ extension Browser {
         SplitDeck.shared.land()
     }
 
+    /// Resolve against the current row, including for a swap deferred by
+    /// one frame. Pair repair flips the width share when the new row lands.
+    private func swappedRow(_ pair: Pair) -> [Tab]? {
+        #if PHANTOM_RUST
+        guard let first = tab(id: pair.first), let second = tab(id: pair.second) else { return nil }
+        return PhantomSplits.arrange(in: self, anchor: first, moving: second, leading: true, swapping: true)?.row
+        #else
+        guard let a = tabs.firstIndex(where: { $0.id == pair.first }),
+              let b = tabs.firstIndex(where: { $0.id == pair.second }) else { return nil }
+        var row = tabs
+        row.swapAt(a, b)
+        return row
+        #endif
+    }
+
     /// The two halves change places, each keeping its width: the divider
     /// comes to where the other's share puts it. Both pages are held first,
     /// in a pass of their own, then each is carried to its new place and its
@@ -981,15 +1009,10 @@ extension Browser {
         settleNow()
         // Carried by the deck, pictures of the two over pages laid out at
         // once: no hold, no pass to hold them and none to let go.
-        if SplitDeck.shared.canCarrySwap, let a = tabs.firstIndex(where: { $0.id == pair.first }),
-           let b = tabs.firstIndex(where: { $0.id == pair.second }) {
+        if SplitDeck.shared.canCarrySwap, let row = swappedRow(pair) {
             var still = Transaction()
             still.disablesAnimations = true
-            withTransaction(still) {
-                var row = tabs
-                row.swapAt(a, b)
-                lay(row)
-            }
+            withTransaction(still) { lay(row) }
             rememberSplit()
             return
         }
@@ -999,18 +1022,11 @@ extension Browser {
         still.disablesAnimations = true
         withTransaction(still) { splitting = true }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60) { [self] in
-            guard splitBook.turns == turn, let a = tabs.firstIndex(where: { $0.id == pair.first }),
-                  let b = tabs.firstIndex(where: { $0.id == pair.second }) else {
+            guard splitBook.turns == turn, let row = swappedRow(pair) else {
                 withTransaction(still) { splitting = false }
                 return
             }
-            withTransaction(still) {
-                // Taken past each other in the row: keepPairs turns the pair
-                // round to match, first for second and the share with them.
-                var row = tabs
-                row.swapAt(a, b)
-                lay(row)
-            }
+            withTransaction(still) { lay(row) }
             rememberSplit()
             settleSplit(turn)
         }
@@ -1020,9 +1036,8 @@ extension Browser {
     /// stays a tab, just after the pair in the row.
     func replace(_ id: Tab.ID, in pair: Pair, with tab: Tab) {
         // A copy of a pin or a kept page (`carried`) is not in the row yet.
-        let copy = tab.pin == nil && !tabs.contains { $0.id == tab.id }
-        guard canPlace(tab) || copy, let index = pairs.firstIndex(of: pair),
-              let old = tabs.first(where: { $0.id == id }) else { return }
+        let copy = tab.pin == nil && self.tab(id: tab.id) == nil
+        guard canPlace(tab) || copy, pair.contains(id), pairs.contains(pair), self.tab(id: id) != nil else { return }
         settleNow()
         cancelTabEdit()
         editing = false
@@ -1030,19 +1045,25 @@ extension Browser {
         let partner = pair.other(than: id)
         var still = Transaction()
         still.disablesAnimations = true
-        withTransaction(still) {
+        let replaced = withTransaction(still) {
             if floating == tab.id { land(home: true) }
-            // One place for the pair, the kept or filed one's (pairRow).
-            if let mate = tabs.first(where: { $0.id == partner }) {
-                let (anchor, moving) = (tab.kept || tab.nest != nil) && !(mate.kept || mate.nest != nil) ? (tab, mate) : (mate, tab)
-                moving.nest = anchor.nest
-                moving.kept = anchor.kept
-            }
-            var row = tabs.filter { $0.id != tab.id && $0.id != id }
-            guard let at = row.firstIndex(where: { $0.id == partner }) else { return }
+            guard let index = pairs.firstIndex(of: pair), let old = self.tab(id: id),
+                  let mate = self.tab(id: partner) else { return false }
             let first = pair.first == id
+            // One place for the pair, the kept or filed one's (pairRow).
+            #if PHANTOM_RUST
+            guard let plan = PhantomSplits.arrange(in: self, anchor: mate, moving: tab, leading: first, displacing: old) else { return false }
+            let row = plan.row
+            let (anchor, moving) = plan.inheritMoving ? (tab, mate) : (mate, tab)
+            #else
+            let (anchor, moving) = (tab.kept || tab.nest != nil) && !(mate.kept || mate.nest != nil) ? (tab, mate) : (mate, tab)
+            var row = tabs.filter { $0.id != tab.id && $0.id != id }
+            guard let at = row.firstIndex(where: { $0.id == partner }) else { return false }
             row.insert(tab, at: first ? at : at + 1)
             row.insert(old, at: at + 2)
+            #endif
+            moving.nest = anchor.nest
+            moving.kept = anchor.kept
             var next = pair
             if first { next.first = tab.id } else { next.second = tab.id }
             // The row and the pair set together: either alone, keepPairs
@@ -1056,7 +1077,9 @@ extension Browser {
             splitBook.staging = false
             // The new half takes the stage of the one it replaces.
             restage(from: id)
+            return true
         }
+        guard replaced else { return }
         if !tab.wake() { tab.revive() }
         tab.touch()
         rememberSplit()

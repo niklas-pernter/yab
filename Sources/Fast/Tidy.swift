@@ -1,6 +1,9 @@
 import AppKit
 import Combine
 import SwiftUI
+#if PHANTOM_RUST
+import PhantomTabs
+#endif
 
 // Tabs you haven't looked at in a while, put away, the way Arc archives them.
 //
@@ -67,6 +70,9 @@ extension Browser {
     /// window opens already tidy, and the notice follows once it is up.
     func tidy(atLaunch: Bool = false) {
         guard let wait = tidyAfter else { return }
+        #if PHANTOM_RUST
+        let old = cleanupPlan(wait: wait).going
+        #else
         let now = Date()
         // With today's in every window, a tab looked at in another window
         // is no older here: closed here, it would close there too.
@@ -79,6 +85,7 @@ extension Browser {
         let going = Set(old.map(\.id))
         let staying = Set(tabs.compactMap { tab in tab.nest.flatMap { $0.today && !going.contains(tab.id) ? ObjectIdentifier($0) : nil } })
         if !staying.isEmpty { old.removeAll { $0.nest.map { staying.contains(ObjectIdentifier($0)) } ?? false } }
+        #endif
         guard !old.isEmpty, let batch = putAway(old) else { return }
         WrappedLedger.shared.add(.tabsTidied, Double(old.count))
         tidied.append(batch)
@@ -96,15 +103,20 @@ extension Browser {
     /// whatever their age, but for what tidying up always leaves.
     func tidyNow() {
         guard dusting.isEmpty else { return }
+        #if PHANTOM_RUST
+        let (going, empty) = cleanupPlan()
+        #else
         let going = tabs.filter(sweepable)
         let empty = folderBook.empties.filter { nest in
             guard nest.ordinaryToday else { return false }
             let root = nest.chain.first ?? nest
             return tabs(in: root).allSatisfy { tab in going.contains { $0 === tab } }
         }
+        #endif
         guard !going.isEmpty || !empty.isEmpty else { return }
-        let land: ([Tab]) -> Void = { [weak self] left in
-            guard let self else { return }
+        let start = spaceID
+        let land: ([Tab], [Nest]) -> Void = { [weak self] left, empty in
+            guard let self, self.spaceID == start, !left.isEmpty || !empty.isEmpty else { return }
             let batch = putAway(left) ?? UUID()
             if !empty.isEmpty {
                 clearedEmptyFolders[batch] = (spaceID, empty)
@@ -113,7 +125,23 @@ extension Browser {
             tidied.append(batch)
             tidier.show(left.count, batch: batch)
         }
-        if !dust(going, then: land) { land(going) }
+        let animated = dust(going) { [weak self] left in
+            guard let self, self.spaceID == start else { return }
+            // A tab can become a shell, start playing, or come on screen
+            // during the animation. Never add a tab that arrived later.
+            #if PHANTOM_RUST
+            let checked = cleanupPlan(rechecking: left, originalEmpties: empty)
+            land(checked.going, checked.empty)
+            #else
+            let checked = left.filter(sweepable)
+            let remaining = empty.filter { nest in
+                self.folderBook.empties.contains { $0 === nest } && nest.ordinaryToday
+                    && self.tabs(in: nest.chain.first ?? nest).allSatisfy { tab in checked.contains { $0 === tab } }
+            }
+            land(checked, remaining)
+            #endif
+        }
+        if !animated { land(going, empty) }
     }
 
     /// Whether Clear would put anything away.
@@ -132,6 +160,16 @@ extension Browser {
         let clip = rowsClip ?? column.bounds
         let ids = Set(going.map(\.id))
         let folders = folderBook
+        #if PHANTOM_RUST
+        var drawing = going.map { tab in
+            let pair = pair(of: tab.id)
+            let shared = pair.map { drawnRows[DrawnRows.tab($0.second)] == nil } ?? false
+            let mate = pair?.other(than: tab.id) ?? tab.id
+            return PhantomDustTab(id: PhantomID(bytes: tab.id.uuid), mate: PhantomID(bytes: mate.uuid),
+                                  shared: shared, first: pair?.first == tab.id, action: 0)
+        }
+        phantom_cleanup_dust(&drawing, going.count)
+        #endif
         let seen: (CGRect) -> Bool = { rect in
             let shown = rect.intersection(clip)
             return rect.minY >= floor - 1 && !shown.isNull && shown.height >= 8
@@ -140,18 +178,25 @@ extension Browser {
         // (DrawnRows): a tab tucked in a shut folder or scrolled out of the
         // list has no row, and goes with the batch as it always did.
         var rows: [(rect: CGRect, tabs: [Tab.ID], key: String?)] = []
-        for tab in going {
+        for i in going.indices {
+            let tab = going[i]
             if let place = folders.place(of: tab), !place.shown { continue }
             guard let rect = drawnRows[DrawnRows.tab(tab.id)], seen(rect) else { continue }
             // A pair on one row, drawn on its first: one row, given up only
             // when both halves go. One half going alone leaves the row be,
             // and goes when the batch does.
+            #if PHANTOM_RUST
+            let draw = drawing[i]
+            guard draw.action != 0 else { continue }
+            rows.append((rect, draw.action == 2 ? [tab.id, UUID(uuid: draw.mate.bytes)] : [tab.id], nil))
+            #else
             if let pair = pair(of: tab.id), pair.first == tab.id, drawnRows[DrawnRows.tab(pair.second)] == nil {
                 guard ids.contains(pair.second) else { continue }
                 rows.append((rect, [tab.id, pair.second], nil))
             } else {
                 rows.append((rect, [tab.id], nil))
             }
+            #endif
         }
         // A folder whose tabs all go goes with them, its own row and the
         // "N more" under it in the wave too, rather than left standing
@@ -170,12 +215,16 @@ extension Browser {
         guard column.dust(wave) else { return false }
         // The half of a pair on one row going alone stays drawn: hiding it
         // would hide the row, the other half with it.
+        #if PHANTOM_RUST
+        dusting = Set(going.indices.compactMap { drawing[$0].action == 0 ? nil : going[$0].id })
+        #else
         let halves = Set(going.compactMap { tab in
             pair(of: tab.id).flatMap { pair in
                 drawnRows[DrawnRows.tab(pair.second)] == nil && !(ids.contains(pair.first) && ids.contains(pair.second)) ? tab.id : nil
             }
         })
         dusting = ids.subtracting(halves)
+        #endif
         dustingRows = Set(rows.compactMap(\.key))
         for (k, row) in rows.enumerated() {
             DispatchQueue.main.asyncAfter(deadline: .now() + wave[k].start + Dust.foldDelay) { [weak self] in
@@ -189,10 +238,14 @@ extension Browser {
                 }
             }
         }
+        // Keep the exact objects until the animation ends. A closed tab's
+        // ID can be reused, and a page can become a terminal mid-animation.
+        let originals = Dictionary(going.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let shells = Set(going.compactMap { $0.holdsTerminal ? $0.id : nil })
         let end = (wave.last?.start ?? 0) + Dust.foldDelay + Dust.foldTime
         DispatchQueue.main.asyncAfter(deadline: .now() + end) { [weak self] in
             guard let self else { return }
-            let left = tabs.filter { ids.contains($0.id) }
+            let left = tabs.filter { !$0.gone && originals[$0.id] === $0 && (shells.contains($0.id) || !$0.holdsTerminal) }
             dustLanding = true
             land(left)
             dusting = []
@@ -208,8 +261,12 @@ extension Browser {
     /// out, something typed, a task's. Awake is no reason here, it may just
     /// have been looked at.
     private func sweepable(_ tab: Tab) -> Bool {
+        #if PHANTOM_RUST
+        return !tab.gone && cleanupEligible(tab, now: 0, wait: nil, elsewhere: nil)
+        #else
         if onScreen(tab.id) || tab.pin != nil || tab.kept || tab.bench || tab.isBlank || tasksHold(tab) { return false }
         return tab.asleep || awake(because: tab) == nil
+        #endif
     }
 
     /// A task's and not done with: one at work in it or its subagents still
@@ -217,7 +274,9 @@ extension Browser {
     /// haven't come to see. Its folder puts those away itself, once you
     /// have (Agents.putAway, AgentFeed).
     private func tasksHold(_ tab: Tab) -> Bool {
+        #if !PHANTOM_RUST
         if tab.unread != nil || tab.holdsTerminal { return true }
+        #endif
         let agents = Agents.shared
         for id in [tab.worker, tab.agent, tab.answering, tab.began] {
             guard let id else { continue }
@@ -235,6 +294,60 @@ extension Browser {
         for tab in tabs where tab.id != activeID && !tab.bench { tab.touch(at: then) }
     }
 
+    #if PHANTOM_RUST
+    private func cleanupEligible(_ tab: Tab, now: Double, wait: Double?, elsewhere: Date?) -> Bool {
+        let probe = phantom_cleanup_probe(
+            PhantomCleanupTab(touched: tab.touched.timeIntervalSinceReferenceDate,
+                              elsewhere: elsewhere?.timeIntervalSinceReferenceDate ?? -.infinity,
+                              active: activeID == tab.id, split: stagePair?.contains(tab.id) == true,
+                              peek: peeking.map { $0.id == tab.id && isLive($0) } == true,
+                              retained: tab.pin != nil || tab.kept, bench: tab.bench, blank: tab.isBlank,
+                              unread: tab.unread != nil, terminal: tab.holdsTerminal, asleep: tab.asleep),
+            now, wait ?? 0, wait != nil, prefs.sleepsTabs)
+        guard probe != 0, !tasksHold(tab) else { return false }
+        return probe == 1 || awake(because: tab) == nil
+    }
+
+    /// Only a manual Clear considers empty folders. A delayed pass can
+    /// narrow the original selection but cannot claim new tabs or folders.
+    func cleanupPlan(wait: TimeInterval? = nil, rechecking allowed: [Tab]? = nil,
+                     originalEmpties: [Nest]? = nil) -> (going: [Tab], empty: [Nest]) {
+        let automatic = wait != nil
+        let now = Date().timeIntervalSinceReferenceDate
+        let elsewhere = automatic ? seenElsewhere() : [:]
+        let prior = allowed.map { Set($0.map(ObjectIdentifier.init)) }
+        let oldRoots = originalEmpties.map { Set($0.map(ObjectIdentifier.init)) }
+        let empties = automatic ? [] : folderBook.empties.filter {
+            $0.ordinaryToday && (oldRoots?.contains(ObjectIdentifier($0)) ?? true)
+        }
+        // Identity matters here. A visiting tab can carry a different
+        // instance of a folder with the same persisted UUID.
+        var folders: [ObjectIdentifier: Int] = [:]
+        func token(_ nest: Nest) -> Int {
+            let key = ObjectIdentifier(nest)
+            if let number = folders[key] { return number }
+            let number = folders.count + 1
+            folders[key] = number
+            return number
+        }
+        var roots = empties.map { token($0.chain.first ?? $0) }
+        let tabs = self.tabs
+        var row = tabs.map { tab in
+            var folder = 0
+            if let nest = tab.nest {
+                if automatic, nest.today { folder = token(nest) }
+                if !automatic, !roots.isEmpty { folder = token(nest.chain.first ?? nest) }
+            }
+            let other = elsewhere.isEmpty ? nil : elsewhere[KeptEverywhere.key(tab)]
+            let eligible = !tab.gone && (prior?.contains(ObjectIdentifier(tab)) ?? true)
+                && cleanupEligible(tab, now: now, wait: wait, elsewhere: other)
+            return PhantomCleanupCandidate(id: PhantomID(bytes: tab.id.uuid), folder: folder, eligible: eligible)
+        }
+        phantom_cleanup_finish(&row, tabs.count, automatic, &roots, empties.count)
+        return (tabs.indices.compactMap { row[$0].eligible ? tabs[$0] : nil },
+                empties.indices.compactMap { roots[$0] == 0 ? nil : empties[$0] })
+    }
+    #else
     private func tidyable(_ tab: Tab) -> Bool {
         if onScreen(tab.id) || tab.pin != nil || tab.kept || tab.bench || tab.isBlank || tasksHold(tab) { return false }
         if tab.asleep { return true }
@@ -243,6 +356,7 @@ extension Browser {
         if prefs.sleepsTabs { return false }
         return awake(because: tab) == nil
     }
+    #endif
 }
 
 /// Where each row of the column is drawn while the list has it: a tab's

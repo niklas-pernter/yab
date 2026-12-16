@@ -51,8 +51,9 @@ final class EscapeSequenceParser {
                 if event.reset_before { terminal.printStateReset() }
                 switch event.action {
                 case PhantomPrint:
-                    terminal.handlePrintBorrowed(data.extracting((position - event.length)..<position),
-                                                 activeBuffer: &activeBuffer)
+                    terminal.printOutput(data, from: position - event.length,
+                                         runs: UnsafeBufferPointer(start: event.runs, count: event.count),
+                                         activeBuffer: &activeBuffer)
                 case PhantomExecute:
                     if (10...12).contains(event.code) {
                         terminal.cmdLineFeedBasic(activeBuffer: &activeBuffer)

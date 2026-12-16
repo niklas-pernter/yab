@@ -105,12 +105,16 @@ enum Session {
     /// The first space's is the session there always was; another space's
     /// is a file of its own beside it (Spaces.swift).
     private static func file(_ space: UUID?, window: UUID? = nil) -> URL {
+        #if PHANTOM_RUST
+        return Store.file(PhantomRecovery.filename(space: space, window: window))
+        #else
         if let window {
             let suffix = space.flatMap { $0 == Space.firstID ? nil : "-\($0.uuidString)" } ?? ""
             return Store.file("session-window-\(window.uuidString)\(suffix).json")
         }
         guard let space, space != Space.firstID else { return Store.file("session.json") }
         return Store.file("session-\(space.uuidString).json")
+        #endif
     }
 
     /// The row as last written: a row written a moment ago reads back as
@@ -259,10 +263,16 @@ enum Session {
         writes.sync {
             try? FileManager.default.removeItem(at: row)
             if let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
+                #if PHANTOM_RUST
+                for row in PhantomRecovery.files(files.map(\.lastPathComponent), for: .windowRows, target: space) {
+                    try? FileManager.default.removeItem(at: files[row.slot])
+                }
+                #else
                 for file in files where file.lastPathComponent.hasPrefix("session-window-")
                     && file.lastPathComponent.hasSuffix("-\(space.uuidString).json") {
                     try? FileManager.default.removeItem(at: file)
                 }
+                #endif
             }
         }
     }

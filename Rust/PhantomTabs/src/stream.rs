@@ -8,6 +8,7 @@ pub(super) fn scan<const MODE: u8>(bytes: &[u8], value: u8) -> usize {
     let matches = |b: u8| match MODE {
         1 => b >= 128,
         2 => b < 32 || b == value,
+        3 => !(32..128).contains(&b),
         _ => b < 32,
     };
     let (chunks, tail) = bytes.as_chunks::<8>();
@@ -17,6 +18,8 @@ pub(super) fn scan<const MODE: u8>(bytes: &[u8], value: u8) -> usize {
         let possible = match MODE {
             1 => w & HIGH,
             2 => ((w.wrapping_sub(ONES * 32) & !w) | (x.wrapping_sub(ONES) & !x)) & HIGH,
+            // A high byte or an underflow below space ends plain ASCII.
+            3 => (w | w.wrapping_sub(ONES * 32)) & HIGH,
             _ => w.wrapping_sub(ONES * 32) & !w & HIGH,
         };
         if possible != 0 {
@@ -95,7 +98,7 @@ mod tests {
     #[test]
     fn matches_scalar_boundaries_in_unaligned_and_partial_runs() {
         let mut buf = [b'a'; 100];
-        for mode in 0..3 {
+        for mode in 0..4 {
             for pos in 0..buf.len() {
                 for byte in [0, 1, 27, 31, 32, 59, 127, 128, 255] {
                     buf[pos] = byte;
@@ -106,13 +109,16 @@ mod tests {
                             .position(|&b| match mode {
                                 0 => b < 32,
                                 1 => b >= 128,
-                                _ => b < 32 || b == 59,
+                                2 => b < 32 || b == 59,
+                                _ => !(32..128).contains(&b),
                             })
                             .unwrap_or(bytes.len());
-                        assert_eq!(
-                            unsafe { phantom_scan(bytes.as_ptr(), bytes.len(), mode, 59) },
-                            expected
-                        );
+                        let actual = if mode == 3 {
+                            scan::<3>(bytes, 0)
+                        } else {
+                            unsafe { phantom_scan(bytes.as_ptr(), bytes.len(), mode, 59) }
+                        };
+                        assert_eq!(actual, expected);
                     }
                     buf[pos] = b'a';
                 }

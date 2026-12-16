@@ -285,6 +285,8 @@ if [ "$PHANTOM" = 1 ]; then
     _phantom_cells_new _phantom_cells_free _phantom_cells_fill _phantom_cells_copy _phantom_cells_any _phantom_cells_seam _phantom_cells_shift \
     _phantom_advance_line _phantom_line_shift _phantom_rotate_lines _phantom_shift_columns _phantom_erase_protected \
     _phantom_core_picks _phantom_core_range _phantom_core_bulk _phantom_tidy_answer _phantom_tidy_plan \
+    _phantom_split_edit _phantom_split_neighbor _phantom_cleanup_probe _phantom_cleanup_finish _phantom_cleanup_dust \
+    _phantom_space_slots _phantom_session_files _phantom_session_name _phantom_profile_owners \
     _phantom_follow_kept _phantom_keep_own_today _phantom_kept_marks \
     _phantom_space_neighbor _phantom_workspace_drop _phantom_page_route \
     _phantom_frame_match _phantom_frames_new _phantom_frames_free _phantom_frames_begin _phantom_frames_reply \

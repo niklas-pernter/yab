@@ -97,9 +97,40 @@ A further 28 frames cover character insertion and deletion inside margins,
 wide glyphs and resizes after hundreds of different styles and clusters.
 Another 96 screen snapshots exercise wrapped scrollback, the alternate
 screen, large shifts, narrow margins, protected cells and shell marks.
+The 48 [output cases](phantom-terminal.md#batching-terminal-output)
+repeat eight streams at six chunk sizes. They include consecutive empty
+lines, a full batch followed by a mode change, margins, hyperlinks,
+prompt marks and an alternate character set.
 The Rust tests cover every valid scalar and a truncated prefix, malformed
 sequences, split input, packed fields, wide seams, partial writes and
 reflow over empty and short rows.
+
+## Output batching on December 16, 2026
+
+The [batched parser](phantom-terminal.md#batching-terminal-output)
+recognizes 32 complete ASCII lines with CR/LF in one call when the lines
+are in the same read. Previously the same input took 96 parser calls.
+Each line still reaches the printer and scrollback separately.
+
+The following comparison links the same fixture against the optimized
+SwiftTerm object and matching Rust archive for each build. The baseline
+is `d800a3f`. The candidate is build 202612161015. Both executables gave
+byte-identical replay output, including the 48 new batch cases. As in
+the screen edit comparison below, each sample feeds 2,048 records in
+4 KiB chunks. Two warmups precede 24 alternating pairs. The percentage
+is the median change in thread CPU time within a pair.
+
+| Workload | Previous (ms) | Batched (ms) | Paired change | Faster pairs |
+| --- | ---: | ---: | ---: | ---: |
+| Print code with ordinary line feeds | 0.4690 | 0.3859 | -17.4% | 24 of 24 |
+| Insert six lines and delete four | 3.4940 | 3.4120 | -0.8% | 14 of 24 |
+| Scroll six rows up and four down between column margins | 5.6776 | 5.2674 | -7.4% | 21 of 24 |
+| Erase a line while preserving protected text | 1.3521 | 1.3102 | -3.5% | 24 of 24 |
+
+Ordinary output improved in every pair. The multi-line editing result
+is close to even. The timings cover terminal input processing only.
+To compare two saved fixture executables, run
+`python3 -B evals/phantom/terminal-pairs.py BEFORE AFTER --screen`.
 
 ## Screen edits on December 16, 2026
 

@@ -447,3 +447,37 @@ for mode in 0..<4 {
     }
 }
 print("screens", screens)
+
+// Exercise batches that end exactly at capacity and immediately before
+// a mode change. Replaying every byte separately splits every CR/LF pair.
+let plain = String(repeating: "one line\r\n", count: 32)
+let mixedRows = [
+    plain + plain + "\n\r\nlast line",
+    "\(csi)?1049h\(plain)\(csi)?1049l\(plain)\rinside",
+    "\(csi)?69h\(csi)4;12s\(csi)2;5r\(csi)5;15H\r\n123\n\n\(csi)5;1H\r\nL",
+    "\(csi)?69h\(csi)4;12s\(csi)?6h\(csi)20hwide界\nline\r\n\(csi)20l42",
+    "\(csi)?7l\(csi)1\"q12345678901234567\r\nfixed\rA\n\(csi)0\"qunprotected",
+    "\u{1b}(0qq\r\naxx\n\u{1b}(B\(csi)4h中\r\nmixed ✓ 👨‍👩‍👧‍👦\n\(csi)4lA",
+    "\u{1b}]133;A\u{7}→ \u{1b}]133;B\u{7}cargo check\r\n\u{1b}]133;C\u{7}\(plain)finished\r\n",
+    "\u{1b}]8;;https://example.test/\u{7}links\r\n中文\n\n\u{1b}]8;;\u{7}plain\r\n",
+]
+var outputCases = 0
+for bytes in mixedRows.map({ [UInt8(0)] + $0.utf8 }) {
+    for width in [1, 2, 7, 31, 64, bytes.count] {
+        let test = Terminal(delegate: sink, options: TerminalOptions(cols: 17, rows: 5, scrollback: 8))
+        for start in stride(from: 1, to: bytes.count, by: width) {
+            test.feed(buffer: bytes[start..<min(start + width, bytes.count)])
+        }
+        let frame = test.makeRenderSnapshot(scope: .full)
+        print("output", outputCases, frame.cursor.x, frame.cursor.y, frame.isAlternateScreen,
+              test.getBufferAsData(encoding: .utf8).base64EncodedString())
+        for row in frame.lines {
+            print(row.isWrapped, row.wrapsToNext)
+            for cell in row.cells {
+                print(cell.widthState, cell.attribute.sgrSequence, cell.isProtected, cell.semanticContent)
+            }
+        }
+        outputCases += 1
+    }
+}
+print("batches", outputCases)

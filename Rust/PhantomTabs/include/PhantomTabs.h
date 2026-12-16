@@ -30,6 +30,21 @@ typedef struct {
 size_t phantom_idle(PhantomSleeper *tabs, size_t count, double wait);
 size_t phantom_relief(const PhantomSleeper *eligible, size_t count);
 
+// Cleanup is separate from sleep. No stage or page handles cross the boundary.
+typedef struct {
+    double touched, elsewhere;
+    bool active, split, peek, retained, bench, blank, unread, terminal, asleep;
+} PhantomCleanupTab;
+// 0 keep, 1 check tasks, 2 check tasks and live page activity.
+uint8_t phantom_cleanup_probe(PhantomCleanupTab tab, double now, double wait, bool automatic, bool sleeps);
+typedef struct { PhantomID id; size_t folder; bool eligible; } PhantomCleanupCandidate;
+// Folder 0 means no group. Empty roots are set to zero if any member stays.
+void phantom_cleanup_finish(PhantomCleanupCandidate *row, size_t count, bool automatic,
+                            size_t *roots, size_t nroots);
+typedef struct { PhantomID id, mate; bool shared, first; uint8_t action; } PhantomDustTab;
+// 0 leave the shared row, 1 fold one tab, 2 fold the whole split.
+void phantom_cleanup_dust(PhantomDustTab *row, size_t count);
+
 typedef struct {
     double used;
     size_t bytes, slot;
@@ -109,6 +124,18 @@ typedef struct { size_t kept; bool changed, valid; } PhantomRowResult;
 PhantomRowResult phantom_repair(const PhantomID *row, size_t count, const PhantomPair *pairs, size_t npairs,
                                 PhantomRepair *kept, size_t *order);
 bool phantom_move(const PhantomID *row, size_t count, PhantomPair drag, size_t target, size_t *order);
+// Operation 0 creates, 1 replaces, 2 swaps. A missing slot equals count.
+// Output has count + 2 slots. New anchor and moving copies use count, count + 1.
+typedef struct {
+    size_t anchor, moving, displaced, kept;
+    uint8_t operation;
+    bool leading, anchor_filed, moving_filed;
+} PhantomSplitEdit;
+typedef struct { size_t count; bool inherit_moving; } PhantomSplitPlan;
+PhantomSplitPlan phantom_split_edit(size_t count, PhantomSplitEdit edit, size_t *order);
+typedef struct { PhantomID id; double touched; bool pin, bench, agent, blank; } PhantomSplitCandidate;
+size_t phantom_split_neighbor(const PhantomSplitCandidate *row, size_t count, size_t active,
+                              const PhantomPair *pairs, size_t npairs);
 typedef struct { PhantomID id; bool pin; } PhantomRowTab;
 bool phantom_arrange(const PhantomRowTab *row, size_t count, const PhantomID *requested, size_t nrequested, size_t *order);
 typedef struct { PhantomID id; bool retained, sealed, agent, close, rest; } PhantomCloseTab;
@@ -329,6 +356,17 @@ typedef struct PhantomDecoded PhantomDecoded;
 PhantomDecoded *phantom_decode(const uint8_t *, size_t, PhantomSession *);
 void phantom_decoded_free(PhantomDecoded *);
 
+// Only the host reads, quarantines, writes or deletes files. A file slot
+// always indexes the original directory listing. Name ends are exclusive.
+typedef struct { size_t slot; PhantomID id; } PhantomSessionFile;
+typedef struct { PhantomID id, owner; size_t profile; bool own, linked, joined; } PhantomProfileOwner;
+void phantom_profile_owners(PhantomProfileOwner *, size_t count);
+size_t phantom_space_slots(const PhantomID *, size_t count, const PhantomID *excluded, size_t nexcluded, size_t *order);
+size_t phantom_session_name(PhantomID space, PhantomID first, PhantomID window, bool has_window, uint8_t *out, size_t capacity);
+// Modes: 0 recovery, 1 infer Spaces setting, 2 erase window rows of target.
+size_t phantom_session_files(const uint8_t *, size_t bytes, const size_t *ends, size_t count,
+                              uint8_t mode, PhantomID first, PhantomID target, PhantomSessionFile *);
+
 // The shared list precedes the window row. A missing identity uses key zero.
 // A choice can keep shared metadata but restore another tab's local page.
 typedef struct { size_t key, place; bool pinned, kept, shared; } PhantomSessionItem;
@@ -418,10 +456,13 @@ size_t phantom_sources(const PhantomSource *, size_t count, size_t *changed);
 size_t phantom_core_after_close(const PhantomCore *, PhantomID leaving, const PhantomID *source,
                                 bool consecutive, bool mail, size_t *slots, size_t capacity);
 
-// Each terminal owns its stream. Input is borrowed for one call. Bytes
-// and parameters in the event are Rust-owned until the next call. Print
-// and DCS runs refer to the last length bytes consumed from the input.
+// Each terminal owns its stream. Bytes, parameters and print descriptors
+// in the event are Rust-owned until the next call. Print and DCS events
+// refer to the last length bytes consumed from the borrowed input.
 typedef struct PhantomParser PhantomParser;
+// A printable byte range with its ASCII prefix, optionally followed by
+// one LF (ending = 1) or CR/LF (ending = 2). There is no input pointer.
+typedef struct { size_t length, ascii; uint8_t ending; } PhantomPrintRun;
 typedef enum {
     PhantomPending, PhantomPrint, PhantomExecute, PhantomEscape, PhantomControl,
     PhantomHook, PhantomData, PhantomUnhook, PhantomOsc, PhantomApc, PhantomInvalid
@@ -436,6 +477,7 @@ typedef struct {
     const intptr_t *parameters;
     size_t count;
     uint64_t colons;
+    const PhantomPrintRun *runs;
 } PhantomParserEvent;
 PhantomParser *phantom_parser_new(size_t max_osc);
 void phantom_parser_free(PhantomParser *);
@@ -463,8 +505,8 @@ typedef struct {
     intptr_t top, bottom, left, right, delta;
     bool columns, history, clear_pending;
 } PhantomLineShift;
-typedef struct { intptr_t y, carriage; bool scroll; } PhantomAdvance;
-PhantomAdvance phantom_advance_line(PhantomScreen, bool reverse);
+typedef struct { intptr_t y, carriage, return_x; bool scroll; } PhantomAdvance;
+PhantomAdvance phantom_advance_line(PhantomScreen, bool reverse, bool returning);
 PhantomLineShift phantom_line_shift(PhantomScreen, uint8_t command, intptr_t amount, bool history);
 // Slots carry opaque reference values. Each input appears once on return.
 bool phantom_rotate_lines(void **slots, size_t capacity, size_t head, size_t count,

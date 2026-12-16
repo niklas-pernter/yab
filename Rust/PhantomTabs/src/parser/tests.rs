@@ -16,10 +16,40 @@ fn feed(parser: &mut Parser, data: &[u8], out: &mut Vec<Record>) {
         let start = i;
         let e = unsafe { phantom_parser_next(parser, data.as_ptr(), data.len(), &mut i) };
         assert!(start < i && i <= data.len());
+        if e.action == Action::Print {
+            assert!((1..=32).contains(&e.count));
+            let mut offset = i - e.length;
+            for run in unsafe { read(e.runs, e.count) } {
+                let text = &data[offset..offset + run.length];
+                assert!(text.iter().all(|&b| b >= 32));
+                assert_eq!(run.ascii, text.iter().take_while(|b| b.is_ascii()).count());
+                if !text.is_empty() {
+                    if let Some(last) = out.last_mut().filter(|last| last.action == Action::Print) {
+                        last.bytes.extend_from_slice(text);
+                    } else {
+                        out.push(Record::plain(Action::Print, 0, text));
+                    }
+                }
+                offset += text.len();
+                let ending: &[u8] = match run.ending {
+                    0 => b"",
+                    1 => b"\n",
+                    2 => b"\r\n",
+                    _ => panic!("unexpected print terminator"),
+                };
+                assert_eq!(&data[offset..offset + ending.len()], ending);
+                for &b in ending {
+                    out.push(Record::plain(Action::Execute, b.into(), &[]));
+                }
+                offset += ending.len();
+            }
+            assert_eq!(offset, i);
+            continue;
+        }
         assert!(e.count <= 24);
         let bytes = match e.action {
             Action::Pending => continue,
-            Action::Print | Action::Data => {
+            Action::Data => {
                 let bytes = &data[i - e.length..i];
                 if let Some(last) = out.last_mut().filter(|last| last.action == e.action) {
                     last.bytes.extend_from_slice(bytes);
@@ -39,6 +69,47 @@ fn feed(parser: &mut Parser, data: &[u8], out: &mut Vec<Record>) {
         });
     }
     phantom_parser_finish(parser);
+}
+
+impl Record {
+    fn plain(action: Action, code: isize, bytes: &[u8]) -> Self {
+        Self {
+            action,
+            code,
+            bytes: bytes.to_vec(),
+            values: Vec::new(),
+            colons: 0,
+            terminator: 0,
+        }
+    }
+}
+
+#[test]
+fn mixed_line_endings_keep_every_boundary_and_stop_before_controls() {
+    let mut input = "abc ✓\r\n\none\rtwo\r\n\ttext\x1b[31m界\x1b[0m\r\n".repeat(6);
+    input.push_str("\x1b]2;title\npart\x07tail\r");
+    let bytes = input.as_bytes();
+    let expected = chunks(bytes, 1);
+    for width in 2..=bytes.len() {
+        assert_eq!(chunks(bytes, width), expected, "width {width}");
+    }
+}
+
+#[test]
+fn rows_are_bounded_and_a_split_cr_executes_immediately() {
+    let input = b"row\r\n".repeat(73);
+    let mut parser = Parser::new(64);
+    let mut offset = 0;
+    for count in [32, 32, 9] {
+        let event = parser.next(&input, &mut offset);
+        assert_eq!(
+            (event.action, event.count, event.length),
+            (Action::Print, count, 5 * count)
+        );
+    }
+    assert_eq!(offset, input.len());
+    let e = parser.next(b"\r", &mut 0);
+    assert_eq!((e.action, e.code), (Action::Execute, 13));
 }
 
 fn chunks(input: &[u8], step: usize) -> Vec<Record> {

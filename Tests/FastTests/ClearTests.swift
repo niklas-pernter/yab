@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import WebKit
 @testable import Fast
 
 /// Clear on the kept tabs' line (Tidy.swift): what it leaves, and what its
@@ -52,6 +53,42 @@ struct ClearTests {
         #expect(browser.tabs.map(\.id) == [tabs[0].id, tabs[1].id])
         #expect(!browser.canTidyNow)
     }
+
+    #if PHANTOM_RUST
+    @Test func automaticCleanupKeepsTodayFoldersWholeAndManualClearDoesNot() {
+        let (browser, tabs, done) = Self.world(5)
+        defer { done() }
+        let nest = Nest(name: "Travel", search: "Travel")
+        tabs[1].nest = nest
+        tabs[2].nest = nest
+        browser.ageForTidy(hours: 48)
+        tabs[2].touch(at: Date())
+        tabs[3].restore(url: TerminalPage.url, title: "Shell")
+
+        let old = browser.cleanupPlan(wait: 3600)
+        #expect(old.going.map(\.id) == [tabs[4].id])
+        let manual = browser.cleanupPlan()
+        #expect(manual.going.map(\.id) == [tabs[1].id, tabs[2].id, tabs[4].id])
+        #expect(tabs[3].terminalSession == nil && !tabs[3].gone)
+    }
+
+    @Test func delayedClearCannotTakeANewTerminalSplitOrReplacement() {
+        let (browser, tabs, done) = Self.world(6)
+        defer { done() }
+        let requested = browser.cleanupPlan().going
+        #expect(requested.map(\.id) == tabs.dropFirst().map(\.id))
+        tabs[1].restore(url: TerminalPage.url, title: "New shell")
+        let replacement = Tab(id: tabs[2].id, later: .nonPersistent(), factory: .webKitOnly)
+        replacement.restore(url: URL(string: "https://clear.test/replacement")!, title: "New page")
+        defer { tabs[2].close() }
+        browser.lay([tabs[0], tabs[1], replacement, tabs[3], tabs[4], tabs[5]])
+        browser.stagePair = Pair(first: tabs[0].id, second: tabs[3].id)
+        tabs[4].kept = true
+        let settled = browser.cleanupPlan(rechecking: requested, originalEmpties: [])
+        #expect(settled.going.map(\.id) == [tabs[5].id])
+        #expect(!tabs[1].gone && tabs[1].terminalSession == nil)
+    }
+    #endif
 
     @Test func aRowRedrawnKeepsItsPlaceWhenTheOldOneGoes() {
         let rows = DrawnRows()

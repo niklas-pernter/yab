@@ -44,8 +44,9 @@ extension BufferLine {
 
 // MARK: Terminal
 extension Terminal {
-    private func advanceScreen(_ b: borrowing Buffer, feed: Bool) {
-        let line = phantom_advance_line(screen(b), false)
+    private func advanceScreen(_ b: borrowing Buffer, feed: Bool, returning: Bool = false) {
+        let line = phantom_advance_line(screen(b), false, returning)
+        if returning { b.x = line.return_x }
         let previous = b.y
         if line.scroll {
             scroll(buffer: b, wrapCause: .none)

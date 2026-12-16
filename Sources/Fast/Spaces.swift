@@ -389,7 +389,11 @@ enum Spaces {
         // None readable: a row of a space other than the first was saved
         // with spaces on (SpaceRecovery brings those spaces back).
         let names = (try? FileManager.default.contentsOfDirectory(atPath: file.deletingLastPathComponent().path)) ?? []
+        #if PHANTOM_RUST
+        return !PhantomRecovery.files(names, for: .inferSpaces).isEmpty
+        #else
         return names.contains { $0.hasPrefix("session-") && $0.hasSuffix(".json") && UUID(uuidString: String($0.dropFirst(8).dropLast(5))) != nil }
+        #endif
     }
 
     /// Glass was one switch for every window (Settings › Experimental):
@@ -456,6 +460,9 @@ enum Spaces {
     /// the first in the list the others' (row 1752). Says who joined whom:
     /// each had a store of its own until now.
     nonisolated static func link(_ spaces: inout [Space]) -> [(from: UUID, to: UUID)] {
+        #if PHANTOM_RUST
+        return PhantomRecovery.link(&spaces)
+        #else
         var owners: [String: UUID] = [:]
         var joined: [(from: UUID, to: UUID)] = []
         for space in spaces where space.ownSignIns {
@@ -472,6 +479,7 @@ enum Spaces {
             joined.append((spaces[index].id, owner))
         }
         return joined
+        #endif
     }
 
     private static let linkedKey = "spaces.linked.cookies"

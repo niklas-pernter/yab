@@ -1,5 +1,5 @@
-//! VT input for Phantom's native terminals. Consume runs up to one host
-//! operation. No input pointer survives the call, and Swift can dispatch
+//! VT input for Phantom's native terminals. Consume a batch of text rows
+//! or one command. No input pointer survives the call, and Swift can dispatch
 //! synchronously without a Rust call on the stack during a nested feed.
 mod body;
 use super::{read, stream::scan, vt::csi};
@@ -43,6 +43,14 @@ enum Action {
     Invalid,
 }
 
+#[derive(Clone, Copy, Default, Debug)]
+#[repr(C)]
+struct PrintRun {
+    length: usize,
+    ascii: usize,
+    ending: u8,
+}
+
 #[repr(C)]
 #[derive(Default)]
 pub struct Event {
@@ -56,6 +64,7 @@ pub struct Event {
     parameters: *const isize,
     count: usize,
     colons: u64,
+    runs: *const PrintRun,
 }
 
 impl Event {
@@ -79,6 +88,7 @@ pub struct Parser {
     colons: u64,
     overflow: bool,
     delivered: bool,
+    runs: [PrintRun; 32],
 }
 
 impl Parser {
@@ -160,6 +170,42 @@ impl Parser {
         }
     }
 
+    // Ground has no state transitions for text, LF or CR LF. Find both
+    // text boundaries in one pass for plain output and stop at any other
+    // control. Never delay a trailing CR to look at a future PTY read.
+    fn print(&mut self, mut event: Event, input: &[u8], pos: &mut usize) -> Event {
+        let start = *pos;
+        for run in &mut self.runs {
+            let tail = &input[*pos..];
+            let ascii = scan::<3>(tail, 0);
+            let length = if matches!(tail.get(ascii), Some(128..)) {
+                ascii + 1 + scan::<0>(&tail[ascii + 1..], 0)
+            } else {
+                ascii
+            };
+            let ending = match &tail[length..] {
+                [b'\n', ..] => 1,
+                [b'\r', b'\n', ..] => 2,
+                _ if length == 0 => break,
+                _ => 0,
+            };
+            *run = PrintRun {
+                length,
+                ascii,
+                ending,
+            };
+            event.count += 1;
+            *pos += length + usize::from(ending);
+            if ending == 0 || *pos == input.len() {
+                break;
+            }
+        }
+        event.action = Action::Print;
+        event.runs = self.runs.as_ptr();
+        event.length = *pos - start;
+        event
+    }
+
     fn next(&mut self, input: &[u8], pos: &mut usize) -> Event {
         use State::*;
         self.finish();
@@ -180,11 +226,10 @@ impl Parser {
         }
         while let Some(&b) = input.get(*pos) {
             let start = *pos;
-            if self.state == Ground && b >= 32 {
-                event.action = Action::Print;
-                event.length = 1 + scan::<0>(&input[start + 1..], 0);
-                *pos += event.length;
-                return event;
+            if self.state == Ground
+                && (b >= 32 || b == b'\n' || (b == b'\r' && input.get(start + 1) == Some(&b'\n')))
+            {
+                return self.print(event, input, pos);
             }
             if self.state == StrictEnd {
                 self.state = Escape;
