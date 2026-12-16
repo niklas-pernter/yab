@@ -57,5 +57,22 @@ struct PhantomTerminalDisplayTests {
         #expect(event(.failed).pose == .stuck)
         #expect(checks == 3)
     }
+
+    @Test func repeatedEventsStillNoticeOwnershipAndVisits() {
+        var display = PhantomTerminalDisplay()
+        func event(_ state: PhantomTerminals.State, visible: Bool) {
+            _ = display.update(group: 10, command: "codex", agent: true, said: "Project",
+                               assigning: true, report: nil, status: state, inFront: visible)
+        }
+        event(.working, visible: false)
+        #expect(!display.needsRefresh(group: 10, command: false, titleChanged: false, assigning: true))
+        #expect(!display.needsRefresh(group: 10, command: false, titleChanged: false, status: .working))
+        #expect(display.needsRefresh(group: 20, command: false, titleChanged: false, assigning: true))
+        #expect(display.needsRefresh(group: 10, command: false, titleChanged: false, status: .done))
+        event(.done, visible: false)
+        #expect(display.needsRefresh(group: 10, command: false, titleChanged: false, status: .done))
+        event(.done, visible: true)
+        #expect(!display.needsRefresh(group: 10, command: false, titleChanged: false, status: .done))
+    }
 }
 #endif

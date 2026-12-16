@@ -70,13 +70,12 @@ private struct PhantomPaintRow {
         plain = line.paintSpans(cols, edges, bytes: &bytes, lengths: &lengths)
     }
 
-    func append(_ col: Int, hidden: Bool, to text: inout String, lengths units: inout [Int]) -> Int {
+    func append(_ col: Int, hidden: Bool, to text: inout String, lengths units: inout PhantomCellLengths) -> Int {
         let n = lengths[col]
         guard n > 1 else { return 0 }
         let run = hidden ? String(repeating: " ", count: n) : String(decoding: bytes[col..<(col + n)], as: UTF8.self)
         if text.isEmpty { text = run } else { text.append(contentsOf: run) }
-        if units.isEmpty { units = Array(repeating: 1, count: n) }
-        else { units.append(contentsOf: repeatElement(1, count: n)) }
+        units.appendASCII(n)
         return n
     }
 }

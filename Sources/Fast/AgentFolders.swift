@@ -1011,6 +1011,17 @@ final class Folders: ObservableObject {
     /// up among the kept whole (#440).
     func slots(_ order: [Tab], out: Tab.ID? = nil, joined: Bool = false, held: Tab.ID? = nil, as guise: Guise? = nil,
                moved: Set<Tab.ID> = [], kept keptAs: Set<Tab.ID> = [], today todayAs: Set<Tab.ID> = []) -> (tabs: [Tab.ID: Int], folders: [String: Int]) {
+        #if PHANTOM_RUST
+        if let result = PhantomFolderSlots.plan(order, folders: self, out: out, joined: joined,
+                                                held: held, guise: guise, moved: moved, keptAs: keptAs, todayAs: todayAs) {
+            return result
+        }
+        #endif
+        return swiftSlots(order, out: out, joined: joined, held: held, as: guise, moved: moved, kept: keptAs, today: todayAs)
+    }
+
+    func swiftSlots(_ order: [Tab], out: Tab.ID? = nil, joined: Bool = false, held: Tab.ID? = nil, as guise: Guise? = nil,
+                    moved: Set<Tab.ID> = [], kept keptAs: Set<Tab.ID> = [], today todayAs: Set<Tab.ID> = []) -> (tabs: [Tab.ID: Int], folders: [String: Int]) {
         var slot = 0
         var tabs: [Tab.ID: Int] = [:]
         var made: [String: Int] = [:]

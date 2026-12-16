@@ -26,8 +26,18 @@ and the page’s data store before asking WebKit for pixels.
 
 - Rust admits one pending capture per owner. An unanswered request can
   be replaced after four seconds. WebKit can reuse a matching capture
-  for two seconds. Both the WebKit reply and the background conversion
-  check the request token.
+  for two seconds. The stage reserves a capture before yielding to the
+  main queue. Before invoking WebKit, on reply and before storing pixels,
+  Swift rechecks the request token, URL, size, zoom, magnification and
+  available scroll position. A detached view keeps the stage's original
+  scale and appearance.
+- Switches and finished thumbnail reads in one main queue turn share a
+  budget pass. The latest window still alive supplies the nearby tabs.
+  Rust reads the last two departures from the window's recent list
+  directly and finds the nearest awake neighbors of each visible tab.
+  Detached surfaces share a timer. A quarter second after the first
+  eligible detach, one residency pass checks all idle surfaces. If that
+  surface reappears, the next pending deadline takes its place.
 - Swift compares URLs. Rust checks viewport dimensions, backing scale,
   zoom, magnification, appearance and scroll. A reopened page has no
   document position yet. Only the explicit reopen path can ignore the

@@ -81,12 +81,14 @@ final class Bookmarks: ObservableObject {
     let searchIndex = PhantomBookmarkIndex()
     private var fieldPages: PhantomSavedPages?
 
-    func pageMatches(_ needle: String) -> [Suggestion] {
-        if let fieldPages { return fieldPages.matches(needle) }
+    var indexedFieldPages: PhantomSavedPages {
+        if let fieldPages { return fieldPages }
         let pages = PhantomSavedPages(roots)
         fieldPages = pages
-        return pages.matches(needle)
+        return pages
     }
+
+    func pageMatches(_ needle: String) -> [Suggestion] { indexedFieldPages.matches(needle) }
     #endif
     private var spotlightRevision: UInt64 = 0
 

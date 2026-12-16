@@ -16,6 +16,11 @@ struct PhantomTerminalDisplay {
 
     private var state = PhantomDisplayState()
 
+    func needsRefresh(group: Int32, command: Bool, titleChanged: Bool,
+                      assigning: Bool = false, status: PhantomTerminals.State? = nil) -> Bool {
+        phantom_watch_refresh(state, group, status?.rawValue ?? state.state, command, assigning, titleChanged)
+    }
+
     static func cleaned(_ raw: String?, matching previous: String?) -> String? {
         guard var input = raw else { return nil }
         if var old = previous {

@@ -19,6 +19,18 @@ struct PhantomReportTests {
     }
 
     #if PHANTOM_RUST
+    @Test func aPromptOnlyDecodesChangedFolders() {
+        func sample(_ bytes: [UInt8], previous: String) -> String? {
+            bytes.withUnsafeBytes { PhantomTerminals.changedFolder($0, matching: previous) }
+        }
+        let directory = "/home/東京"
+        #expect(sample(Array((directory + "\0ignored").utf8), previous: directory) == nil)
+        #expect(sample(Array((directory + "/project\0").utf8), previous: directory) == directory + "/project")
+        #expect(sample(Array((directory + "\0").utf8), previous: directory + "/project") == directory)
+        #expect(sample([47, 255, 0, 12], previous: directory) == "/\u{FFFD}")
+        #expect(sample(Array("/café".utf8), previous: "/other") == "/café")
+    }
+
     @Test func processNamesCountEmptyArgumentsAndIgnoreTheEnvironment() {
         func sample(_ argc: Int32, _ words: String) -> (command: String, agent: String?) {
             var bytes = withUnsafeBytes(of: argc) { Array($0) }

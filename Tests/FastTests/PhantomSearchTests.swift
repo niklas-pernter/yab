@@ -169,6 +169,31 @@ struct PhantomSearchTests {
         #expect(PhantomSavedPages([]).matches("a").isEmpty)
     }
 
+    @Test func savedMatchesExcludeOpenTabsAndSuppressOnlyOverlappingPlaces() {
+        let roots = [
+            Bookmark(title: "Project one", url: "https://www.docs.test/"),
+            Bookmark(title: "Project two", url: "https://two.test/"),
+            Bookmark.folder("nested", [Bookmark(title: "Second alias", url: "https://docs.test/")])
+        ]
+        let index = PhantomSavedPages(roots)
+        let places = ["https://two.test/", "https://third.test/", "https://docs.test/"].map { raw in
+            let url = URL(string: raw)!
+            return Suggestion(key: History.key(for: url), title: raw, url: url, kind: .visited)
+        }
+        // The same bookmark revision is queried from windows with different
+        // open tabs. An excluded bookmark must not suppress a history row.
+        for blocked in [Set([places[2].key]), Set<String>(), Set([places[0].key]), Set<String>()] {
+            for text in ["p", "project two", "docs", "second", "!!", "test", "project absent", "p"] {
+                let saved = Browser.savedPageRows(in: roots, matching: text).filter { !blocked.contains($0.key) }
+                let keys = Set(saved.map(\.key))
+                let found = saved + places.filter { !keys.contains($0.key) }
+                let match = index.matches(text, excluding: blocked, among: places)
+                #expect(match.saved == saved, "\(text)")
+                #expect(match.found == found, "\(text)")
+            }
+        }
+    }
+
     @Test func editingBookmarksInvalidatesSearchImmediately() {
         let books = Bookmarks.shared
         let old = books.roots

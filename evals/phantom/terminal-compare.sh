@@ -77,7 +77,7 @@ if [ "${1:-}" != --skip-build ]; then
             expected="$expected _phantom_cells_new _phantom_cells_free _phantom_cells_fill _phantom_cells_copy _phantom_cells_any _phantom_cells_seam _phantom_cells_shift"
         fi
         if [ "$mode" = after ] || { [ "$reference" != --reference-grid ] && [ "$reference" != --reference-paint ]; }; then
-            expected="$expected _phantom_paint_spans _phantom_row_utf8"
+            expected="$expected _phantom_paint_spans _phantom_cell_ordinals _phantom_snapshot_scroll _phantom_row_utf8"
         fi
         if [ "$mode" = after ] || { [ "$reference" != --reference-grid ] && [ "$reference" != --reference-resize ]; }; then
             expected="$expected _phantom_resize_rows _phantom_reflow_compact _phantom_reflow_insert _phantom_reflow_layout _phantom_reflow_seams"
@@ -99,7 +99,7 @@ if [ "${1:-}" != --skip-build ]; then
         if [ "$measure" = --paint ]; then
             xcrun swiftc -parse-as-library -O -target "$target" -I "$dir" -I Rust/PhantomTabs/include \
                 "$dir/SwiftTerm.o" "$archive" evals/phantom/terminal-paint.swift -o "$dir/paint"
-            "$dir/paint" > "$dir/frames.txt"
+            "$dir/paint" "--$mode" > "$dir/frames.txt"
         fi
     done
     cmp "$out/before/replay.txt" "$out/after/replay.txt"

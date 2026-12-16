@@ -178,6 +178,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         didSet {
             #if PHANTOM_RUST
             sessionShape.invalidate()
+            let hadLine = browserCore.showsLine ?? Folders.showsLine(oldValue)
             browserCore.changed(from: oldValue, to: tabs)
             #endif
             ChromiumTabGroups.shared.changed()
@@ -187,7 +188,11 @@ final class Browser: NSObject, ObservableObject, Relaying {
             if fieldPutAway, oldValue.isEmpty != tabs.isEmpty || (!tabs.isEmpty && !Browser.holdsOwn(tabs)) { fieldPutAway = false }
             tabsGrew = tabs.count >= oldValue.count
             if tabs.count > oldValue.count { WrappedLedger.shared.peak(.tabsPeak, Double(tabs.count)) }
+            #if PHANTOM_RUST
+            tabsLineChanged = hadLine != (browserCore.showsLine ?? Folders.showsLine(tabs))
+            #else
             tabsLineChanged = Folders.showsLine(oldValue) != Folders.showsLine(tabs)
+            #endif
             // A picked tab that went, closed by its page, say, is simply
             // no longer picked. Written back only if one did go: every write
             // to a published value redraws the window, changed or not.
@@ -2133,7 +2138,12 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// Counted, not collected: the row asks this several times each time it
     /// is drawn, and a filtered copy of two hundred tabs each time was
     /// most of what drawing the row cost.
-    var pinnedCount: Int { tabs.reduce(0) { $0 + ($1.pin != nil ? 1 : 0) } }
+    var pinnedCount: Int {
+        #if PHANTOM_RUST
+        if let count = browserCore.count(.pins, in: tabs) { return count }
+        #endif
+        return tabs.reduce(0) { $0 + ($1.pin != nil ? 1 : 0) }
+    }
 
     /// The tab pinned, or for a half of a pair a new square on its page
     /// (`pinStandIn`): the one now in the grid. `apart`: the tab itself,
@@ -4470,7 +4480,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// a tab in a folder to its suspended page and back, and in Chrome the
     /// tab stays in its group with Back to the site (feedback #209).
     func replaceBlank(_ tab: Tab, with url: URL) {
-        guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
+        guard let index = tabIndex(tab.id) else { return }
         let url = Browser.page(url)
         let page = Tab(id: tab.id, shy: tab.shy, bench: tab.bench, configuration: configuration(for: url),
                        engine: tab.enginePendingDefault ?? (tab.engineMemoryMoved ? tab.engineDefaultBase : tab.engineKind),
@@ -7985,9 +7995,13 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // Bookmarks among the places, as a Chromium browser's and Safari's fields
         // offer them: read again only after they change.
         history.keep(bookmarks: bookmarks.roots, revision: bookmarks.revision)
+        #if PHANTOM_RUST
+        let (saved, found) = savedPlaces(matching: typed, excluding: already, among: history.fieldSuggestions(for: typed, limit: 5))
+        #else
         let saved = savedPageRows(matching: typed).filter { !already.contains($0.key) }
         let savedKeys = Set(saved.map(\.key))
         let found = saved + history.fieldSuggestions(for: typed, limit: 5).filter { !savedKeys.contains($0.key) }
+        #endif
         let guessed = Address.url(from: typed)
         let address = guessed != nil && !Address.isBareName(typed)
         let quick = address ? [] : QuickActions.shared.matches(text)

@@ -56,7 +56,13 @@ final class Userscripts: ObservableObject {
         let caption: String
     }
 
-    @Published private(set) var records: [Record] = []
+    @Published private(set) var records: [Record] = [] {
+        didSet {
+            #if PHANTOM_RUST
+            scriptSites = nil
+            #endif
+        }
+    }
     @Published private(set) var offers: [UUID: Offer] = [:]
     /// By tab, by script: what the page registered with GM_registerMenuCommand.
     @Published private(set) var commands: [UUID: [String: [Command]]] = [:]
@@ -65,7 +71,16 @@ final class Userscripts: ObservableObject {
     private(set) var errors: [String: [String]] = [:]
     /// Requests refused for going to a host not on the card.
     private(set) var refused: [String: [String]] = [:]
-    private(set) var scripts: [String: Userscript] = [:]
+    private(set) var scripts: [String: Userscript] = [:] {
+        didSet {
+            #if PHANTOM_RUST
+            scriptSites = nil
+            #endif
+        }
+    }
+    #if PHANTOM_RUST
+    private var scriptSites: PhantomScriptSites?
+    #endif
     let root: URL
     /// Addresses let through to load as they are, once (Use Tampermonkey).
     private var passing: Set<URL> = []
@@ -558,10 +573,10 @@ final class Userscripts: ObservableObject {
                                  inPage: inPage, token: token, appVersion: Self.appVersion)
     }
 
-    private func userScript(_ script: Userscript, id: String, signIn: UUID?) -> WKUserScript {
-        let inPage = script.inPage
+    private func userScript(_ script: Userscript, id: String, signIn: UUID?, inPage: Bool,
+                            revision: String? = nil) -> WKUserScript {
         let cache = cacheKey(id, in: signIn)
-        let key = Self.revision(script) + ":\(valueTurns[cache] ?? 0)"
+        let key = (revision ?? Self.revision(script)) + ":\(valueTurns[cache] ?? 0)"
         if let made = made[cache], made.key == key { return made.script }
         let time: WKUserScriptInjectionTime = script.runAt == "document-start" ? .atDocumentStart : .atDocumentEnd
         let made = WKUserScript(source: source(script, id: id, inPage: inPage, signIn: signIn), injectionTime: time, forMainFrameOnly: script.noframes, in: world(id, inPage: inPage))
@@ -571,6 +586,29 @@ final class Userscripts: ObservableObject {
         return made
     }
 
+    #if PHANTOM_RUST
+    /// The index knows where a script could run. Only a current enabled
+    /// record in this sign-in can supply its code and values.
+    func scriptsForArming(on host: String?, signIn: UUID?, replacing trial: String?) -> [(String, Bool, WKUserScript)] {
+        guard !records.isEmpty else { return [] }
+        let sites = scriptSites ?? PhantomScriptSites(records.map { scripts[$0.id]?.scopes ?? [] })
+        scriptSites = sites
+        let slots = sites.candidates(on: host) ?? records.indices.filter {
+            scripts[records[$0].id]?.mayRun(on: host) == true
+        }
+        var wanted: [(String, Bool, WKUserScript)] = []
+        for slot in slots {
+            let record = records[slot]
+            guard record.enabled, record.id != trial, record.profiles?.isEnabled(in: signIn) ?? true,
+                  let script = scripts[record.id] else { continue }
+            let item = sites.prepare(script, at: slot)
+            let made = userScript(script, id: record.id, signIn: signIn, inPage: item.inPage, revision: item.revision)
+            wanted.append((record.id, item.inPage, made))
+        }
+        return wanted
+    }
+    #endif
+
     /// Called every time a tab is armed (Tab.arm), after the boosts: the
     /// scripts that can run on the site it is going to, and the one on
     /// trial in it. Nothing in private tabs or Developer Mode.
@@ -578,14 +616,29 @@ final class Userscripts: ObservableObject {
         var wanted: [(String, Bool, WKUserScript)] = []
         if !Boosts.shared.safeMode, !tab.shy, !tab.isDev {
             let trial = offers[tab.id].flatMap { $0.tried ? $0.script : nil }
+            #if PHANTOM_RUST
+            if !records.isEmpty {
+                wanted = scriptsForArming(on: host, signIn: AddonProfiles.of(tab), replacing: trial?.id)
+            }
+            #else
             for record in records(in: AddonProfiles.of(tab)) where record.enabled && record.id != trial?.id {
                 guard let script = scripts[record.id], script.mayRun(on: host) else { continue }
-                wanted.append((record.id, script.inPage, userScript(script, id: record.id, signIn: AddonProfiles.of(tab))))
+                let inPage = script.inPage
+                wanted.append((record.id, inPage, userScript(script, id: record.id, signIn: AddonProfiles.of(tab), inPage: inPage)))
             }
-            if let trial { wanted.append((trial.id, trial.inPage, userScript(trial, id: trial.id, signIn: AddonProfiles.of(tab)))) }
+            #endif
+            if let trial {
+                let inPage = trial.inPage
+                wanted.append((trial.id, inPage, userScript(trial, id: trial.id, signIn: AddonProfiles.of(tab), inPage: inPage)))
+            }
         }
         // A new document: the old one's commands are gone with it.
         if document, commands[tab.id] != nil { commands[tab.id] = nil }
+        #if PHANTOM_RUST
+        // No script or relay from this library could be attached yet.
+        // Once one has been made we must still remove it when disabled.
+        if everMade.isEmpty && wanted.isEmpty { return }
+        #endif
         relay(controller, wanted.map { ($0.0, $0.1) })
         let scripts = controller.userScripts.map { $0 }
         let have = scripts.filter { everMade.contains(ObjectIdentifier($0)) }

@@ -1,5 +1,6 @@
 #if PHANTOM_RUST
 import AppKit
+import Observation
 import Testing
 import WebKit
 @testable import Fast
@@ -38,6 +39,92 @@ struct PhantomTransitionTests {
         #expect(core.rowEdits == 2)
         for (i, tab) in row.enumerated() { #expect(core.find(tab.id, in: row) == i) }
         #expect(row.allSatisfy { $0.builtPage == nil })
+    }
+
+    private final class Changed: @unchecked Sendable { var value = false }
+
+    @Test func countObserversFollowTheRightFlagAndIndexLifetime() {
+        let browser = Browser(windowID: UUID())
+        defer { browser.letGo(); browser.stopWatching() }
+        let row = makeTabs(12)
+        browser.lay(row)
+        let core = browser.browserCore
+        _ = core.place(in: row)
+        let pins = Changed(), kept = Changed(), boundary = Changed()
+        _ = withObservationTracking { browser.pinnedCount } onChange: { pins.value = true }
+        _ = withObservationTracking { browser.keptCount } onChange: { kept.value = true }
+        _ = withObservationTracking { browser.keptEnd } onChange: { boundary.value = true }
+        row[1].kept = true
+        #expect(kept.value && boundary.value)
+        #expect(!pins.value)
+        row[0].pin = "One"
+        #expect(pins.value)
+        let retired = Changed()
+        _ = withObservationTracking { browser.keptCount } onChange: { retired.value = true }
+        core.invalidateRow()
+        #expect(retired.value)
+        let direct = Changed()
+        _ = withObservationTracking { browser.keptCount } onChange: { direct.value = true }
+        row[1].kept = false
+        #expect(direct.value)
+        #expect(browser.keptEnd == 1)
+    }
+
+    @Test func dividerFollowsUnpinnedTabsIncludingOverlappingFlags() {
+        let browser = Browser(windowID: UUID())
+        defer { browser.letGo(); browser.stopWatching() }
+        let row = makeTabs(3)
+        row[0].pin = "Pinned"
+        row[1].kept = true
+        browser.lay(Array(row.prefix(2)))
+        let core = browser.browserCore
+        _ = core.place(in: browser.tabs)
+        #expect(core.showsLine == false)
+        row[0].kept = true
+        browser.lay(row)
+        #expect(core.showsLine == true)
+        #expect(browser.tabsLineChanged)
+        row[0].kept = false
+        row[2].kept = true
+        #expect(core.showsLine == false)
+        browser.lay(Array(row.prefix(2)))
+        #expect(!browser.tabsLineChanged)
+        #expect(core.rowBuilds == 1)
+    }
+
+    @Test func movesRetainRegistrationsAndReplacementsCannotInheritThem() {
+        let browser = Browser(windowID: UUID())
+        defer { browser.letGo(); browser.stopWatching() }
+        var row = makeTabs(64)
+        browser.lay(row)
+        let core = browser.browserCore
+        _ = core.place(in: row)
+        let moved = row.remove(at: 31)
+        row.insert(moved, at: 0)
+        browser.lay(row)
+        browser.lay(row)
+        moved.pin = "Pinned"
+        row[1].kept = true
+        moved.touch(at: .distantFuture)
+        #expect(browser.pinnedCount == 1)
+        #expect(browser.keptCount == 1)
+        #expect(browser.keptEnd == 2)
+        #expect(core.place(in: row) == 2)
+        #expect(core.rowBuilds == 1)
+        #expect(core.rowEdits == 1)
+        for (i, tab) in row.enumerated() { #expect(core.find(tab.id, in: row) == i) }
+
+        row[0] = Tab(id: moved.id, later: WKWebsiteDataStore.nonPersistent(), factory: .webKitOnly)
+        row.swapAt(0, 2)
+        browser.lay(row)
+        #expect(core.place(in: row) == 1)
+        #expect(core.rowBuilds == 2)
+        moved.pin = nil
+        moved.kept = true
+        #expect(browser.pinnedCount == 0)
+        #expect(browser.keptCount == 1)
+        #expect(core.find(moved.id, in: row) == 2)
+        #expect(core.rowBuilds == 2)
     }
 
     @Test func repeatedEditsPreservePlacementAndIdentity() throws {

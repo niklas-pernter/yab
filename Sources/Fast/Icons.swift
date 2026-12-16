@@ -29,9 +29,13 @@ final class Favicons {
     private(set) var busy: Set<String> = []
     /// Cold tabs can bring hundreds of sites back at once. Their small,
     /// cookie-free icon lookups share four places, without waking pages.
+    #if PHANTOM_RUST
+    private let guesses = PhantomIconQueue(limit: Favicons.guessLimit)
+    #else
     private var guesses: [(page: URL, again: Bool)] = []
     private var queued: Set<String> = []
     private var guessing = 0
+    #endif
     static let guessLimit = 4
     /// A bitmap brought from the other browser takes precedence over a
     /// generic front-page icon found while its import was still reading.
@@ -138,8 +142,15 @@ final class Favicons {
         /// Down to nine tenths of the limit at once, not one at every
         /// arrival past it.
         private mutating func trim() {
+            #if PHANTOM_RUST
+            var uses = images.values.map(\.used)
+            let cutoff = PhantomIconQueue.cutoff(&uses, limit: limit)
+            let gone = images.compactMap { $0.value.used <= cutoff ? $0.key : nil }
+            for key in gone { images[key] = nil }
+            #else
             let drop = images.count - limit * 9 / 10
             for key in images.sorted(by: { $0.value.used < $1.value.used }).prefix(drop).map(\.key) { images[key] = nil }
+            #endif
         }
     }
 
@@ -699,11 +710,15 @@ final class Favicons {
     /// into the request. A custom or private tab never calls this path.
     func fetch(page: URL, again: Bool = false) {
         guard let page = Favicons.front(of: page), let host = Favicons.site(page),
-              again || cached(host) == nil, !busy.contains(host), !queued.contains(host),
+              again || cached(host) == nil, !busy.contains(host),
               again || (missed[host] == nil && !unfound.contains(host))
         else { return }
-        queued.insert(host)
+        #if PHANTOM_RUST
+        guard guesses.offer(host: host, page: page, again: again) else { return }
+        #else
+        guard queued.insert(host).inserted else { return }
         guesses.append((page, again))
+        #endif
         guessNext()
     }
 
@@ -720,19 +735,39 @@ final class Favicons {
         fetch(page: page, again: true)
     }
 
-    private func guessNext() {
+    private func nextGuess() -> (URL, String, Bool)? {
+        #if PHANTOM_RUST
+        guard let request = guesses.take() else { return nil }
+        return (request.page, request.host, request.again)
+        #else
         while guessing < Favicons.guessLimit, !guesses.isEmpty {
             let (page, again) = guesses.removeFirst()
             guard let host = Favicons.site(page) else { continue }
             queued.remove(host)
+            guessing += 1
+            return (page, host, again)
+        }
+        return nil
+        #endif
+    }
+
+    private func finishedGuess() {
+        #if PHANTOM_RUST
+        guesses.finished()
+        #else
+        guessing -= 1
+        #endif
+    }
+
+    private func guessNext() {
+        while let (page, host, again) = nextGuess() {
             // An import may have adopted this site's bitmap while its
             // lookup waited behind the other cold tabs. Waiting guesses
             // don't reserve busy: a page waking up gets to go first.
-            guard !busy.contains(host), again || cached(host) == nil else { continue }
+            guard !busy.contains(host), again || cached(host) == nil else { finishedGuess(); continue }
             busy.insert(host)
-            guessing += 1
             Task {
-                defer { guessing -= 1; busy.remove(host); guessNext() }
+                defer { finishedGuess(); busy.remove(host); guessNext() }
                 let (declared, landed) = await Favicons.declared(on: page, refresh: again)
                 guard again || cached(host) == nil else { return }
                 await download(Favicons.offered(declared, page: page, landed: landed) + Favicons.signedOut(host),

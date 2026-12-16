@@ -7,6 +7,7 @@ import PhantomTabs
 @Observable
 final class PhantomPinGrid {
     var revision: UInt = 0
+    var keptRevision: UInt = 0
 
     static func place(_ a: Tab, _ b: Tab, in browser: Browser, pin: Bool, shared: Bool, cell: Int?) -> [Tab]? {
         let row = browser.tabs, core = browser.browserCore

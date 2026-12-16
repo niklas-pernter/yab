@@ -32,12 +32,13 @@ keys, scores and flags, and returns positions in the original lists.
   current tabs by space and last use. Editing an earlier character,
   switching privacy modes or closing the field releases this state.
   The matcher retains neither the query text nor a reference to any tab.
-* The first bookmark query builds a sorted map from words to positions
-  in the tree. Rust intersects the matching prefix ranges. Swift walks
-  only the matching positions and keeps the first match per address.
-  Two bookmarks for one URL can have different names. Changes to the
-  tree release this index immediately. The bookmark library retains
-  its separate substring search.
+* The first bookmark query maps words to positions in the tree. Swift
+  assigns a shared number to bookmarks with the same normalized URL.
+  [Rust](../Rust/PhantomTabs/src/saved_field.rs) intersects word prefixes
+  in blocks of 64 positions. It excludes open pages, keeps the first
+  matching title for each address and flags duplicate history results.
+  Changes to the tree release this index immediately. The bookmark
+  library retains its separate substring search.
 * The standard and expanded command catalogs are built on demand.
   One call scores titles, keywords, exact names, layout phrases and
   feedback requests. Swift checks availability and current window

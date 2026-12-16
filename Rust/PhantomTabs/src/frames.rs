@@ -74,6 +74,9 @@ struct Frame {
     reducing: bool,
     showing: bool,
     reading: bool,
+    // The deadline follows the surface token through a history transfer.
+    // Removing a frame also removes its deferred residency request.
+    hidden_until: Option<f64>,
     // A confirmed kernel transition, independent of intended residency.
     resident: Option<bool>,
 }
@@ -103,9 +106,97 @@ pub struct Frames {
     near: Vec<Id>,
     pending: HashMap<Id, (u64, f64)>,
     next: u64,
+    windows: Vec<usize>,
+    fit_queued: bool,
+    wake_queued: bool,
+}
+
+#[repr(C)]
+#[derive(Default, Debug, PartialEq)]
+pub struct Wake {
+    wait: f64,
+    firm: bool,
 }
 
 impl Frames {
+    // A turn may contain multiple picks across several windows and a burst
+    // of completed thumbnail reads. One final plan covers them all. Retain
+    // distinct window keys so a closed last window can fall back to another.
+    fn queue(&mut self, window: usize) -> bool {
+        let schedule = self.windows.is_empty() && !self.fit_queued;
+        if window == 0 {
+            self.fit_queued = true;
+        } else if self.windows.last() != Some(&window) {
+            self.windows.retain(|&key| key != window);
+            self.windows.push(window);
+        }
+        schedule
+    }
+
+    fn drain(&mut self, out: &mut [usize]) -> usize {
+        let count = self.windows.len() + usize::from(self.fit_queued);
+        if out.len() < count {
+            return usize::MAX;
+        }
+        for (slot, key) in out.iter_mut().zip(self.windows.drain(..).rev()) {
+            *slot = key;
+        }
+        if self.fit_queued {
+            out[count - 1] = 0;
+            self.fit_queued = false;
+        }
+        count
+    }
+
+    fn hidden(&mut self, token: u64, reading: bool, now: f64) -> f64 {
+        let Some(frame) = self.row.iter_mut().find(|f| f.token == token) else {
+            return 0.;
+        };
+        frame.showing = false;
+        frame.reading = reading;
+        frame.hidden_until = Some(now + 0.25);
+        if self.wake_queued {
+            return 0.;
+        }
+        self.wake_queued = true;
+        0.25
+    }
+
+    fn wake(&mut self, now: f64) -> Wake {
+        let mut next = f64::INFINITY;
+        for frame in &mut self.row {
+            let Some(due) = frame.hidden_until else {
+                continue;
+            };
+            if frame.showing || frame.reading || frame.reducing {
+                // The final reader or reduction completion asks for a fit.
+                frame.hidden_until = None;
+            } else {
+                next = next.min(due);
+            }
+        }
+        if next.is_finite() && next > now {
+            // The earliest surface was replaced or shown again.
+            return Wake {
+                wait: next - now,
+                firm: false,
+            };
+        }
+        self.wake_queued = false;
+        if !next.is_finite() {
+            return Wake::default();
+        }
+        // A firm pass already examines every idle surface. Later callbacks
+        // for the same burst would only repeat that work.
+        for frame in &mut self.row {
+            frame.hidden_until = None;
+        }
+        Wake {
+            wait: 0.,
+            firm: true,
+        }
+    }
+
     fn token(&mut self) -> u64 {
         self.next = self.next.wrapping_add(1).max(1);
         self.next
@@ -413,7 +504,47 @@ pub unsafe extern "C" fn phantom_frames_busy(
     {
         frame.showing = showing;
         frame.reading = reading;
+        if showing {
+            frame.hidden_until = None;
+        }
     }
+}
+
+/// # Safety
+/// Exclusive live cache. Window keys are opaque and never dereferenced.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_frames_queue(cache: *mut Frames, window: usize) -> bool {
+    unsafe { (&mut *cache).queue(window) }
+}
+
+/// # Safety
+/// Exclusive live cache and capacity disjoint initialized output slots.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_frames_drain(
+    cache: *mut Frames,
+    windows: *mut usize,
+    capacity: usize,
+) -> usize {
+    unsafe { (&mut *cache).drain(write(windows, capacity)) }
+}
+
+/// # Safety
+/// Exclusive live cache. Only call when the final display detaches.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_frames_hidden(
+    cache: *mut Frames,
+    token: u64,
+    reading: bool,
+    now: f64,
+) -> f64 {
+    unsafe { (&mut *cache).hidden(token, reading, now) }
+}
+
+/// # Safety
+/// Exclusive live cache on the scheduled wake.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_frames_wake(cache: *mut Frames, now: f64) -> Wake {
+    unsafe { (&mut *cache).wake(now) }
 }
 
 /// # Safety
@@ -465,6 +596,51 @@ mod tests {
 
     fn id(i: usize) -> Id {
         (i as u128).to_le_bytes()
+    }
+
+    #[test]
+    fn switching_and_thumbnail_work_share_one_turn() {
+        let mut cache = Frames::default();
+        assert!(cache.queue(1));
+        for i in 0..100 {
+            assert!(!cache.queue(i % 3));
+        }
+        assert!(!cache.queue(1));
+        assert_eq!(cache.drain(&mut [0; 2]), usize::MAX);
+        let mut slots = [0; 3];
+        assert_eq!(cache.drain(&mut slots), 3);
+        assert_eq!(slots, [1, 2, 0]);
+        assert_eq!(cache.drain(&mut slots), 0);
+        assert!(cache.queue(0));
+        assert!(!cache.queue(0));
+        assert_eq!(cache.drain(&mut slots), 1);
+        assert_eq!(slots[0], 0);
+    }
+
+    #[test]
+    fn a_retired_or_visible_surface_cannot_trigger_an_early_pass() {
+        let mut cache = Frames::default();
+        let first = cache.store(id(1), 100, 0., false);
+        let second = cache.store(id(2), 100, 0., false);
+        let third = cache.store(id(3), 100, 0., false);
+        assert_eq!(cache.hidden(first, false, 1.), 0.25);
+        assert_eq!(cache.hidden(second, false, 1.0625), 0.);
+        assert_eq!(cache.hidden(third, false, 1.125), 0.);
+        cache.remove(id(1), true);
+        unsafe { phantom_frames_busy(&mut cache, second, true, false) };
+        assert_eq!(
+            cache.wake(1.25),
+            Wake {
+                wait: 0.125,
+                firm: false
+            }
+        );
+        assert!(cache.rehome(third, id(4), 1.3, true));
+        assert!(cache.wake(1.375).firm);
+        assert_eq!(cache.wake(2.), Wake::default());
+        assert_eq!(cache.hidden(first, false, 2.), 0.);
+        assert_eq!(cache.hidden(third, true, 2.), 0.25);
+        assert_eq!(cache.wake(2.25), Wake::default());
     }
 
     #[test]

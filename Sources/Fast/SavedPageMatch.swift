@@ -11,6 +11,19 @@ enum SavedPageMatch {
 }
 
 extension Browser {
+    #if PHANTOM_RUST
+    func savedPlaces(matching text: String, excluding already: Set<String>, among places: [Suggestion])
+        -> (saved: [Suggestion], found: [Suggestion]) {
+        let needle = text.lowercased()
+        if PhantomField.supports(needle) {
+            return bookmarks.indexedFieldPages.matches(needle, excluding: already, among: places)
+        }
+        let saved = Self.savedPageRows(in: bookmarks.roots, matching: text).filter { !already.contains($0.key) }
+        let keys = Set(saved.map(\.key))
+        return (saved, saved + places.filter { !keys.contains($0.key) })
+    }
+    #endif
+
     /// Saved names get their own pass so a frequent history entry cannot
     /// crowd a bookmark out of the history provider's limited result set.
     func savedPageRows(matching text: String) -> [Suggestion] {

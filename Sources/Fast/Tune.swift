@@ -178,9 +178,52 @@ final class TuneWatch: NSObject {
     private var observing = false
     /// The cover last read, so a track with the same artwork isn't fetched again.
     private var cover: URL?
-    /// Asks in flight are answered in order; an older answer never lands on
-    /// a newer track.
-    private var asked = 0
+    /// A page can lose its session and start another before WebKit answers.
+    struct Pending {
+        var asked = 0
+        var settling: DispatchWorkItem?
+        var seeking = false
+        var nextSeek: (fraction: Double, rough: Bool)?
+
+        mutating func cancelPause() {
+            settling?.cancel()
+            settling = nil
+        }
+
+        #if PHANTOM_RUST
+        private(set) var generation: UInt = 0
+        var reads = PhantomTune.Reads()
+
+        mutating func invalidate() {
+            generation &+= 1
+            asked += 1
+            cancelPause()
+            seeking = false
+            nextSeek = nil
+            reads.invalidate()
+        }
+
+        /// A committed seek supersedes the last queued drag and any reads
+        /// of the clock before the gesture. Keep the in-flight seek serial.
+        mutating func commit() {
+            nextSeek = nil
+            reads.invalidate()
+        }
+
+        mutating func beginRead(_ ticket: UInt64) -> Bool {
+            guard reads.begin(ticket) else { return false }
+            // The player can request a read before send queues a final
+            // seek behind a drag. The seek will read back once it lands.
+            if let nextSeek, !nextSeek.rough { return false }
+            return true
+        }
+        #endif
+    }
+    private var pending = Pending()
+    #if PHANTOM_RUST
+    /// KVO spans sessions, even when the same web view is attached again.
+    private var registration: UInt = 0
+    #endif
 
     private static let sessionKey = "_hasActiveNowPlayingSession"
     private static let observe = NSSelectorFromString("_setNowPlayingMetadataObserver:")
@@ -193,18 +236,35 @@ final class TuneWatch: NSObject {
         .allSatisfy { WKWebView.instancesRespond(to: $0) }
 
     func watch(_ web: WKWebView, tab: Tab) {
+        #if PHANTOM_RUST
+        stop()
+        registration = pending.generation
+        // An opaque KVO tag, never dereferenced.
+        let context = UnsafeMutableRawPointer(bitPattern: registration)
+        #else
         transport.invalidate()
+        let context: UnsafeMutableRawPointer? = nil
+        #endif
         guard TuneWatch.works else { return }
         self.web = web
         self.tab = tab
-        web.addObserver(self, forKeyPath: TuneWatch.sessionKey, options: [.initial, .new], context: nil)
+        web.addObserver(self, forKeyPath: TuneWatch.sessionKey, options: [.initial, .new], context: context)
     }
 
     func stop() {
         transport.invalidate()
+        #if PHANTOM_RUST
+        pending.invalidate()
+        #endif
         if remote != nil { stopChromium() }
+        #if PHANTOM_RUST
+        guard web != nil || session else { return }
+        web?.removeObserver(self, forKeyPath: TuneWatch.sessionKey)
+        cover = nil
+        #else
         guard let web else { return }
         web.removeObserver(self, forKeyPath: TuneWatch.sessionKey)
+        #endif
         self.web = nil
         session = false
         observing = false
@@ -221,12 +281,24 @@ final class TuneWatch: NSObject {
         change: [NSKeyValueChangeKey: Any]?, context: UnsafeMutableRawPointer?
     ) {
         let on = (change?[.newKey] as? Bool) ?? false
+        #if PHANTOM_RUST
+        guard let web = object as? WKWebView else { return }
+        let tag = UInt(bitPattern: context)
+        DispatchQueue.main.async { [weak self, weak web] in
+            guard let self, let web, self.web === web, self.registration == tag else { return }
+            self.sessioned(on)
+        }
+        #else
         DispatchQueue.main.async { MainActor.assumeIsolated { self.sessioned(on) } }
+        #endif
     }
 
     private func sessioned(_ on: Bool) {
         guard on != session else { return }
         transport.invalidate()
+        #if PHANTOM_RUST
+        pending.invalidate()
+        #endif
         session = on
         if on {
             listen()
@@ -245,10 +317,18 @@ final class TuneWatch: NSObject {
     private func listen() {
         guard let web, !observing else { return }
         observing = true
-        let heard: @convention(block) (AnyObject?) -> Void = { [weak self] meta in
+        #if PHANTOM_RUST
+        let generation = pending.generation
+        #endif
+        let heard: @convention(block) (AnyObject?) -> Void = { [weak self, weak web] meta in
             let title = meta?.value(forKey: "title") as? String ?? ""
             let artist = meta?.value(forKey: "artist") as? String ?? ""
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.named(title, artist) } }
+            DispatchQueue.main.async {
+                #if PHANTOM_RUST
+                guard let web, self?.web === web, self?.pending.generation == generation else { return }
+                #endif
+                self?.named(title, artist)
+            }
         }
         web.perform(TuneWatch.observe, with: heard)
     }
@@ -257,8 +337,17 @@ final class TuneWatch: NSObject {
     private func named(_ title: String, _ artist: String) {
         guard session, let tab else { return }
         var tune = tab.tune ?? Tune(playing: tab.noisy)
-        if settling == nil, tab.noisy { tune.playing = true }
+        if pending.settling == nil, tab.noisy { tune.playing = true }
         let fresh = tune.title != title || tune.artist != artist
+        #if PHANTOM_RUST
+        if fresh { pending.reads.invalidate() }
+        // Repeated names may mean new artwork. Keep the read below
+        // without rebuilding every player's face for unchanged metadata.
+        if !fresh, tab.tune?.playing == tune.playing {
+            ask(track: true)
+            return
+        }
+        #endif
         tune.title = title
         tune.artist = artist
         if fresh {
@@ -278,21 +367,19 @@ final class TuneWatch: NSObject {
     /// The page started or stopped making noise.
     func heard(playing: Bool) {
         if playing, web != nil { ChromiumNowPlaying.shared.yieldToWebKit() }
-        settling?.cancel()
-        settling = nil
+        pending.cancelPause()
         guard !playing else { settle(true); return }
         // A page going on to its next track stops for a tenth of a second
         // between the two (measured: 60 to 110 ms); a pause shown for that
         // long is a flicker. A stop counts once it has lasted.
         let item = DispatchWorkItem { [weak self] in
-            self?.settling = nil
+            self?.pending.settling = nil
             self?.settle(false)
         }
-        settling = item
+        pending.settling = item
         DispatchQueue.main.asyncAfter(deadline: .now() + TuneWatch.settle, execute: item)
     }
 
-    private var settling: DispatchWorkItem?
     /// The page's own reading found its media element; until then, or
     /// where it never does, WebKit's word that a stream is endless counts.
     private var pageMedia = false
@@ -313,8 +400,7 @@ final class TuneWatch: NSObject {
     /// follows.
     func want(playing on: Bool) {
         guard let tab, var tune = tab.tune, tune.playing != on else { return }
-        settling?.cancel()
-        settling = nil
+        pending.cancelPause()
         tune.elapsed = tune.position()
         tune.stamp = CACurrentMediaTime()
         tune.playing = on
@@ -330,8 +416,8 @@ final class TuneWatch: NSObject {
     /// when that was, and two clocks disagreeing made the time jump.
     private func ask(track: Bool) {
         guard let web else { if remote != nil { askChromium(track: track) }; return }
-        asked += 1
-        let turn = asked
+        pending.asked += 1
+        let turn = pending.asked
         typealias Answer = @convention(block) (Bool, Bool, NSString?, Double, Double, Int) -> Void
         typealias Ask = @convention(c) (AnyObject, Selector, Answer) -> Void
         let call = unsafeBitCast(web.method(for: TuneWatch.info), to: Ask.self)
@@ -340,7 +426,14 @@ final class TuneWatch: NSObject {
                 MainActor.assumeIsolated {
                     // A live stream's length is no more WebKit's than the
                     // page's: about an hour past its edge on YouTube.
-                    guard let self, turn == self.asked, let tab = self.tab, var tune = tab.tune, !tune.live else { return }
+                    guard let self, turn == self.pending.asked, let tab = self.tab, var tune = tab.tune else { return }
+                    #if PHANTOM_RUST
+                    guard PhantomTune.native(duration, pageMedia: self.pageMedia, tune: &tune) else { return }
+                    tab.tune = tune
+                    if tune.live { self.followLive(tune) }
+                    tab.onTune?(tab)
+                    #else
+                    guard !tune.live else { return }
                     if duration.isInfinite, duration > 0, !self.pageMedia {
                         // Endless to WebKit, and no media the page shows
                         // us (a radio's player of its own, a stream opened
@@ -358,6 +451,7 @@ final class TuneWatch: NSObject {
                     tune.duration = duration
                     tab.tune = tune
                     tab.onTune?(tab)
+                    #endif
                 }
             }
         }
@@ -371,12 +465,32 @@ final class TuneWatch: NSObject {
     /// and previous buttons, and the media element's own clock, which is
     /// right even after a seek WebKit wasn't told about.
     func look() {
+        #if PHANTOM_RUST
+        guard tab?.tune != nil, let ticket = pending.reads.schedule() else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.pending.beginRead(ticket) else { return }
+            self.readPage(ticket)
+        }
+        #else
+        readPage(0)
+        #endif
+    }
+
+    private func readPage(_ ticket: UInt64) {
         guard let title = tab?.tune?.title else { return }
         // A read, every 15 s while a live stream plays: without a gesture,
         // which would take a click's activation from the page (QuietScript).
         inYab(TuneWatch.probe, quiet: true) { [weak self] value in
             guard let self, let tab = self.tab, var tune = tab.tune, tune.title == title,
                   let found = value as? [String: Any] else { return }
+            #if PHANTOM_RUST
+            guard self.pending.reads.accept(ticket) else { return }
+            let changed = PhantomTune.page(found, now: CACurrentMediaTime(), tune: &tune,
+                                           pageMedia: &self.pageMedia)
+            if changed { tab.tune = tune }
+            self.followLive(tune)
+            if changed { tab.onTune?(tab) }
+            #else
             self.pageMedia = (found["t"] as? Double ?? -1) >= 0
             tune.next = found["next"] as? Bool ?? false
             tune.previous = found["prev"] as? Bool ?? false
@@ -415,6 +529,7 @@ final class TuneWatch: NSObject {
             tab.tune = tune
             followLive(tune)
             tab.onTune?(tab)
+            #endif
             let art = (found["art"] as? String).flatMap { URL(string: $0) }
             if art != self.cover || tune.accent == nil {
                 self.cover = art
@@ -447,6 +562,9 @@ final class TuneWatch: NSObject {
     /// Back to a live stream's edge, from the island's words.
     func goLive() {
         guard let tab, var tune = tab.tune, tune.live else { return }
+        #if PHANTOM_RUST
+        pending.commit()
+        #endif
         tune.behind = 0
         tune.elapsed = tune.position()
         tune.stamp = CACurrentMediaTime()
@@ -471,6 +589,9 @@ final class TuneWatch: NSObject {
     func seek(to fraction: Double, rough: Bool) {
         let at = min(1, max(0, fraction.isFinite ? fraction : 0))
         if !rough, let tab, var tune = tab.tune {
+            #if PHANTOM_RUST
+            pending.commit()
+            #endif
             let now = CACurrentMediaTime()
             if tune.live {
                 tune.elapsed = tune.position(at: now)
@@ -495,21 +616,18 @@ final class TuneWatch: NSObject {
 
     /// One seek in flight at a time, the newest waiting behind it, so a
     /// drag never piles them up in the page.
-    private var seeking = false
-    private var nextSeek: (fraction: Double, rough: Bool)?
-
     private func send(_ fraction: Double, rough: Bool) {
         guard web != nil || remote != nil else { return }
-        guard !seeking else {
-            nextSeek = (fraction, rough)
+        guard !pending.seeking else {
+            pending.nextSeek = (fraction, rough)
             return
         }
-        seeking = true
+        pending.seeking = true
         inYab("(\(TuneWatch.seeker))(\(fraction), \(rough))") { [weak self] _ in
             guard let self else { return }
-            self.seeking = false
-            if let next = self.nextSeek {
-                self.nextSeek = nil
+            self.pending.seeking = false
+            if let next = self.pending.nextSeek {
+                self.pending.nextSeek = nil
                 self.send(next.fraction, rough: next.rough)
             } else if !rough {
                 self.look()
@@ -593,10 +711,16 @@ final class TuneWatch: NSObject {
     /// The cover's color, or the site's icon's without a cover.
     private func paint(from art: URL?, tab: Tab) {
         let title = tab.tune?.title
-        let done: (Accent.Art?) -> Void = { [weak tab] art in
+        #if PHANTOM_RUST
+        let generation = pending.generation
+        #endif
+        let done: (Accent.Art?) -> Void = { [weak self, weak tab] result in
             guard let tab, var tune = tab.tune, tune.title == title else { return }
-            tune.accent = art?.color
-            tune.cover = art?.image
+            #if PHANTOM_RUST
+            guard let self, self.tab === tab, self.pending.generation == generation, self.cover == art else { return }
+            #endif
+            tune.accent = result?.color
+            tune.cover = result?.image
             tab.tune = tune
             tab.onTune?(tab)
         }
@@ -673,7 +797,21 @@ final class TuneWatch: NSObject {
     }
 
     /// Yab's own world, in whichever engine draws the page.
-    private func inYab(_ script: String, quiet: Bool = false, then: ((Any?) -> Void)? = nil) {
+    private func inYab(_ script: String, quiet: Bool = false, then reply: ((Any?) -> Void)? = nil) {
+        #if PHANTOM_RUST
+        // An old seek must never release a new session's seek or send its
+        // queued drag to the new page. The gesture itself still runs now.
+        let generation = pending.generation
+        let then: ((Any?) -> Void)? = reply.map { answer in
+            { [weak self, weak web, weak remote] value in
+                guard let self, self.pending.generation == generation,
+                      (web != nil && self.web === web) || (remote != nil && self.remote === remote) else { return }
+                answer(value)
+            }
+        }
+        #else
+        let then = reply
+        #endif
         if let web {
             if quiet { web.evaluateQuietly(script, in: nil, in: Web.world) { then?(try? $0.get()) } }
             else { web.evaluateInYab(script, then: then) }
@@ -793,8 +931,7 @@ extension TuneWatch {
         liveTimer?.invalidate()
         liveTimer = nil
         livePace = 0
-        settling?.cancel()
-        settling = nil
+        pending.cancelPause()
         tab?.tune = nil
         tab.map { $0.onTune?($0) }
     }

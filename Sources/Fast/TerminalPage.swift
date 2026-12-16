@@ -195,8 +195,10 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
     }
     #endif
 
-    private func look(periodic: Bool = false, checkUnseen: Bool = true) {
-        guard let process = view.process, process.running else { return }
+    /// Title and status callbacks publish after sampling a possible process change.
+    @discardableResult
+    private func look(periodic: Bool = false, checkUnseen: Bool = true) -> Bool {
+        guard let process = view.process, process.running else { return false }
         let shell = process.shellPid
         #if PHANTOM_RUST
         let unresolved = command?.isEmpty == true
@@ -210,7 +212,7 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
         #endif
         // A foreground child cannot change the parent shell's directory.
         // Sample on entry and return, not for every agent spinner update.
-        if readDirectory, let here = Self.folder(of: shell), here != folder { folder = here }
+        if readDirectory, let here = sampledFolder(of: shell), here != folder { folder = here }
         #if PHANTOM_RUST
         if plan.command {
             let next = plan.group == 0 ? nil : PhantomTerminals.program(Self.arguments(of: plan.group))
@@ -219,6 +221,7 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
         }
         // A title or status callback publishes once, after its own changes.
         if checkUnseen && (plan.command || unseen) { refreshDisplay() }
+        return plan.command
         #else
         if now != front {
             front = now
@@ -228,6 +231,7 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
             command = now == 0 ? nil : words.map { ($0 as NSString).lastPathComponent }.joined(separator: " ")
         }
         if checkUnseen, unseen, tab.map(AgentFeed.shared.inFront) ?? false { unseen = false }
+        return false
         #endif
     }
 
@@ -236,10 +240,14 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
     }
 
     /// A process's folder, as the system keeps it.
-    private static func folder(of pid: pid_t) -> String? {
+    private func sampledFolder(of pid: pid_t) -> String? {
         var info = proc_vnodepathinfo()
         guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, Int32(MemoryLayout<proc_vnodepathinfo>.size)) > 0 else { return nil }
+        #if PHANTOM_RUST
+        return withUnsafeBytes(of: &info.pvi_cdir.vip_path) { PhantomTerminals.changedFolder($0, matching: folder) }
+        #else
         return withUnsafeBytes(of: &info.pvi_cdir.vip_path) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        #endif
     }
 
     /// The words a process was started with (KERN_PROCARGS2: their count,
@@ -275,10 +283,13 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
     func setTerminalTitle(source: LocalProcessTerminalView, title: String) {
         // Whose title it is: a program starts and names its window inside one second.
         #if PHANTOM_RUST
-        look(checkUnseen: false)
+        let commandChanged = look(checkUnseen: false)
         let shown = PhantomTerminalDisplay.cleaned(title, matching: said)
-        if shown != said { said = shown }
-        refreshDisplay(assigning: true)
+        let changed = shown != said
+        if changed { said = shown }
+        if display.needsRefresh(group: watch.group, command: commandChanged, titleChanged: changed, assigning: true) {
+            refreshDisplay(assigning: true)
+        }
         #else
         look()
         // Kept as the row shows it, and only when that changes: an agent
@@ -293,11 +304,15 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
     func programStatusChanged(source: TerminalView, records: [TerminalProgramStatus]) {
         // Of several, the one that most needs you leads: asking, failed, at work, done.
         #if PHANTOM_RUST
-        look(checkUnseen: false)
+        let commandChanged = look(checkUnseen: false)
         let lead = PhantomTerminals.lead(in: records)
+        var titleChanged = false
         if lead?.title != status?.title {
             let next = PhantomTerminalDisplay.cleaned(lead?.title, matching: statusTitle)
-            if next != statusTitle { statusTitle = next }
+            if next != statusTitle {
+                statusTitle = next
+                titleChanged = true
+            }
         }
         if lead?.message != statusMessage { statusMessage = lead?.message }
         #else
@@ -310,7 +325,10 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
         #endif
         if lead != status { status = lead }
         #if PHANTOM_RUST
-        refreshDisplay()
+        let state = lead.map { PhantomTerminals.State($0.state) } ?? .absent
+        if display.needsRefresh(group: watch.group, command: commandChanged, titleChanged: titleChanged, status: state) {
+            refreshDisplay()
+        }
         #endif
     }
 

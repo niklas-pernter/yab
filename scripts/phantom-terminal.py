@@ -452,13 +452,73 @@ def commands(root, files, reference_screen, reference_scroll):
         files[name + ".swift"] += "\n" + code
 
 
+def ordinals(files, view, builder):
+    # Preserve the pinned CoreText string builder and characterCount. The
+    # dense array is requested only by the diagnostic replay.
+    bridge = (Path(__file__).parent / "phantom/Ordinals.swift").read_text()
+    i = view.index("/// A rendered fragment that starts at a specific column")
+    view = view[:i] + bridge + "\n\n" + view[i:]
+    view = view.replace("    let utf16ToCellOrdinal: [Int]", """    let ordinals: PhantomCellMap
+    var utf16ToCellOrdinal: [Int] { (0..<ordinals.units).map(ordinals.ordinal) }""")
+    i = view.index("        if index >= 0 && index < utf16ToCellOrdinal.count")
+    j = view.index("\n    }", i)
+    view = view[:i] + "        ordinals.ordinal(index)" + view[j:]
+
+    i = view.index("        private var utf16ToCellOrdinal: [Int]")
+    j = view.index("        init(column: Int, columnWidth:", i)
+    view = view[:i] + "        private var lengths = PhantomCellLengths()\n\n" + view[j:]
+    i = view.index("            let location = attributedString.length", i)
+    view = view[:i] + """            var batch = PhantomCellLengths()
+            for length in cellUTF16Lengths { batch.append(length) }
+            append(text: text, attributes: attributes, batch: batch)
+        }
+
+        mutating func append(text: String, attributes: SnapshotTextAttributes, batch: PhantomCellLengths) {
+""" + view[i:]
+    i = view.index("            for length in cellUTF16Lengths", view.index("            characterCount += 1", i))
+    j = view.index("\n        }", i)
+    view = view[:i] + "            lengths.append(batch)" + view[j:]
+    view = view.replace("utf16ToCellOrdinal: utf16ToCellOrdinal)", "ordinals: PhantomCellMap(lengths))")
+    files["Apple/AppleTerminalView.swift"] = "import PhantomTabs\n" + view
+
+    builder = builder.replace("var pendingCellLengths: [Int] = []", "var pendingCellLengths = PhantomCellLengths()")
+    builder = builder.replace("cellUTF16Lengths: pendingCellLengths", "batch: pendingCellLengths")
+    return builder.replace("pendingCellLengths = []", "pendingCellLengths = PhantomCellLengths()")
+
+
+def snapshot_scroll(source):
+    # A matching row still changes position. Keep search, bidi, images and
+    # the revision at that position on the same path as a normal scroll.
+    bridge = (Path(__file__).parent / "phantom/SnapshotScroll.swift").read_text()
+    i = source.index("// MARK: - External sources")
+    source = source[:i] + bridge + "\n\n" + source[i:]
+    source = source.replace("        let line: BufferLine\n", """        private(set) var line: BufferLine
+        var shifted = false
+""", 1)
+    source = source.replace("        if cellArenaSnapshot?.synchronizeSnapshotPrefix(from: sourceArena) != true {",
+                            """        let sameArena = cellArenaSnapshot?.synchronizeSnapshotPrefix(from: sourceArena) == true
+        if !sameArena {""", 1)
+    i = source.index("        firstRow = buffer.yDisp")
+    source = source[:i] + """        if sameArena && isAltBuffer == terminal.isCurrentBufferAlternate {
+            reuseScrolledRows(buffer, arena: snapshotArena)
+        }
+""" + source[i:]
+    source = source.replace("            let bidiChanged = contentChanged || bidiInputsChanged ||",
+                            """            let shifted = destination.shifted
+            destination.shifted = false
+            if shifted { anyContentChanged = true }
+            let bidiChanged = contentChanged || shifted || bidiInputsChanged ||""", 1)
+    return "import PhantomTabs\n" + source
+
+
 def paint(root, files):
     # The row encoder replaces two uses of the pinned default getText
     # callback. Any custom provider still receives the original CharData.
     checked(root / "TerminalRowText.swift", "ccb4cdd06fb5520efa02b86c465f6ef6e5695a01c08656204395f4f0e2ea00f6")
     checked(root / "EmbeddedSupport.swift", "678517460af318b7356a747c054d399a51e9ddd1ad01db13e368cf2565b98f92")
-    checked(root / "Apple/TerminalSnapshot.swift", "f93b044a114b056629263d48d54fd18a7cc3f206cabbaa7aedeac20992641331")
-    checked(root / "Apple/AppleTerminalView.swift", "13dddfcb801d4d27943113156d0c120bda47380bb35be4e14a9372f463f6f7b1")
+    snapshot = checked(root / "Apple/TerminalSnapshot.swift", "f93b044a114b056629263d48d54fd18a7cc3f206cabbaa7aedeac20992641331")
+    files["Apple/TerminalSnapshot.swift"] = snapshot_scroll(snapshot)
+    view = checked(root / "Apple/AppleTerminalView.swift", "13dddfcb801d4d27943113156d0c120bda47380bb35be4e14a9372f463f6f7b1")
     checked(root / "Apple/Metal/PlainTextFont.swift", "8c085a50d97cf10143cd2b01ed778bd99dcadc31339d380220e17b1facf42939")
     search = checked(root / "SearchLineCache.swift", "24eaa00f041336e30fee8fcd9c40981ed3164136ea040374ee3856354c2e2c5e")
     builder = checked(root / "Apple/SnapshotTextBuilder.swift", "f1ca772d414eed3a4ebb4a184475d614186bc09c7973921a275bf1354ef2e05a")
@@ -521,7 +581,7 @@ def paint(root, files):
             defer { col = end }
             let cell = line.packedView(at: col)
 """ + body + builder[k:]
-    files["Apple/SnapshotTextBuilder.swift"] = builder
+    files["Apple/SnapshotTextBuilder.swift"] = ordinals(files, view, builder)
     bridge = (Path(__file__).parent / "phantom/Paint.swift").read_text()
     for section in bridge.split("// MARK: ")[1:]:
         name, code = section.split("\n", 1)

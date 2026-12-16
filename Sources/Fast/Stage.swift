@@ -1005,9 +1005,13 @@ final class StageView: NSView {
         // Asked of the page's own process after this pass: nothing of it
         // is waited for here.
         let shy = !page.configuration.websiteDataStore.isPersistent
+        #if PHANTOM_RUST
+        PageStills.shared.take(page, owner: owner, key: key, shy: shy, deferred: true)
+        #else
         DispatchQueue.main.async {
             PageStills.shared.take(page, owner: owner, key: key, shy: shy)
         }
+        #endif
     }
 
     private func picture(_ page: ChromiumPage, of owner: Tab.ID) {

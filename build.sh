@@ -278,7 +278,8 @@ BINARY="$(swift build -c "$BUILD_CONFIG" --scratch-path "$SCRATCH" --show-bin-pa
 if [ "$PHANTOM" = 1 ]; then
   symbols="$(nm -gU "$BINARY" | awk '/ _phantom_/ { print $NF }')"
   for symbol in _phantom_core_recent _phantom_encode _phantom_decode _phantom_reconcile _phantom_compile_filters _phantom_filters_free _phantom_scan _phantom_ring _phantom_status _phantom_parser_new _phantom_parser_free _phantom_parser_next _phantom_parser_finish _phantom_sgr _phantom_motion _phantom_wrap_back _phantom_tab_stop _phantom_reports_replace _phantom_reports_clear _phantom_clean_title \
-    _phantom_page_name _phantom_page_name_free _phantom_open_pages _phantom_saved_names _phantom_saved_names_free _phantom_saved_matches _phantom_commands \
+    _phantom_script_sites_new _phantom_script_sites_free _phantom_script_sites_lookup \
+    _phantom_page_name _phantom_page_name_free _phantom_open_pages _phantom_saved_index _phantom_saved_names_free _phantom_saved_batch _phantom_commands \
     _phantom_unicode _phantom_glyphs _phantom_ascii_cells _phantom_put_cells _phantom_text_end _phantom_reflow \
     _phantom_resize_rows _phantom_reflow_compact _phantom_reflow_insert _phantom_reflow_layout _phantom_reflow_seams \
     _phantom_sleep_guard _phantom_sleep_visit _phantom_sleep_reply _phantom_file_tabs _phantom_filing_anchor \
@@ -308,19 +309,20 @@ if [ "$PHANTOM" = 1 ]; then
     _phantom_window_move _phantom_handoff_match _phantom_handoff_landing _phantom_window_arrival _phantom_window_focus \
     _phantom_restore_rows _phantom_restore_path \
     _phantom_skip_parts _phantom_skip_steps _phantom_skip_index _phantom_skip_free _phantom_skip_candidates _phantom_skip_transform \
-    _phantom_paint_spans _phantom_row_utf8 \
+    _phantom_paint_spans _phantom_cell_ordinals _phantom_snapshot_scroll _phantom_row_utf8 \
     _phantom_player_new _phantom_player_free _phantom_player_rules _phantom_player_heard \
     _phantom_player_promote _phantom_player_sources _phantom_player_plan \
     _phantom_stuck_probe _phantom_stuck_front _phantom_stuck_memory _phantom_stuck_window \
     _phantom_core_touch _phantom_source_links _phantom_shape_new _phantom_shape_free _phantom_shape_check \
-    _phantom_core_activity _phantom_display_event _phantom_display_same_title \
+    _phantom_core_reorder _phantom_core_counts \
+    _phantom_core_activity _phantom_display_event _phantom_display_same_title _phantom_watch_directory _phantom_watch_refresh \
     _phantom_link_routes_new _phantom_link_routes_free _phantom_link_routes_best \
     _phantom_media_tick _phantom_media_read _phantom_media_settle \
-    _phantom_media_tracks _phantom_media_reset \
+    _phantom_media_tracks _phantom_media_reset _phantom_tune_page _phantom_tune_native \
     _phantom_query_walk_new _phantom_query_walk_free _phantom_query_walk_match \
     _phantom_page_update _phantom_page_lightness _phantom_page_tone \
     _phantom_saves_new _phantom_saves_free _phantom_saves_offer _phantom_saves_pending _phantom_saves_seal _phantom_saves_count _phantom_saves_take _phantom_saves_finished \
-    _phantom_folder_settle _phantom_switch_walk_new _phantom_switch_walk_free \
+    _phantom_folder_settle _phantom_folder_slots _phantom_switch_walk_new _phantom_switch_walk_free \
     _phantom_switch_walk_open _phantom_switch_walk_drop _phantom_switch_walk_page \
     _phantom_switch_walk_request _phantom_switch_walk_settle _phantom_target_search \
     _phantom_activity_summary _phantom_activity_workers _phantom_activity_lines \
@@ -343,6 +345,8 @@ if [ "$PHANTOM" = 1 ]; then
     _phantom_frame_match _phantom_frames_new _phantom_frames_free _phantom_frames_begin _phantom_frames_reply \
     _phantom_frames_store _phantom_frames_move _phantom_frames_loose _phantom_frames_remove _phantom_frames_clear \
     _phantom_frames_near _phantom_frames_touch _phantom_frames_busy _phantom_frames_resident _phantom_frames_reduced _phantom_frames_plan \
+    _phantom_frames_queue _phantom_frames_drain _phantom_frames_hidden _phantom_frames_wake \
+    _phantom_icon_queue _phantom_icon_queue_free _phantom_icon_offer _phantom_icon_take _phantom_icon_finished _phantom_icon_cutoff \
     _phantom_core_due _phantom_core_child _phantom_core_enqueue _phantom_core_take _phantom_core_complete _phantom_core_cancel \
     _phantom_ext_new _phantom_ext_free _phantom_ext_release _phantom_ext_place _phantom_ext_close _phantom_ext_home _phantom_ext_tabs \
     _phantom_ext_row _phantom_ext_activate _phantom_ext_changed _phantom_ext_drain \

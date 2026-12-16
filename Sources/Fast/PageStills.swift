@@ -61,6 +61,22 @@ final class PageStills {
             #endif
         }
 
+        #if PHANTOM_RUST
+        /// A switch can detach the page before WebKit is asked or answers.
+        /// Its bounds still describe the picture, but the stage's scale and
+        /// appearance are known only while the page is in a window.
+        @MainActor func matchesCapture(_ web: WKWebView) -> Bool {
+            var now = PageStills.key(web, on: web.superview ?? web)
+            now.size = web.bounds.size
+            if web.window == nil {
+                now.scale = scale
+                now.dark = dark
+            }
+            if !(web is PageView) { now.y = y }
+            return refusal(for: now) == nil
+        }
+        #endif
+
         /// The same for a page being built again in its place (a closed tab
         /// brought back): it has no address nor scroll of its own yet, so
         /// only where and how it is shown count.
@@ -114,6 +130,8 @@ final class PageStills {
     #if PHANTOM_RUST
     private let frames = PhantomFrameCache()
     private typealias Capture = UInt64
+    private struct PendingWindow { weak var browser: Browser? }
+    private var pendingWindows: [UInt: PendingWindow] = [:]
     #else
     /// Owners whose still stands for a page built again in its place
     /// (`rehome(loose:)`), matched by `Key.looseRefusal`.
@@ -263,14 +281,46 @@ final class PageStills {
         still.showing = max(0, still.showing - 1)
         guard still.showing == 0 else { return }
         #if PHANTOM_RUST
-        frames.busy(still.token, showing: false, reading: still.readers > 0)
-        #endif
+        let delay = frames.hidden(still.token, reading: still.readers > 0, now: CACurrentMediaTime())
+        if delay > 0 { wakeFrames(after: delay) }
+        #else
         // A frame or two later: the render server may still be drawing it.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self, weak still] in
             guard let self, let still, still.showing == 0, !still.halving, self.stills[still.owner] === still else { return }
             self.firm()
         }
+        #endif
     }
+
+    #if PHANTOM_RUST
+    private func wakeFrames(after delay: Double) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            let next = frames.wake(now: CACurrentMediaTime())
+            if next.wait > 0 { wakeFrames(after: next.wait) }
+            if next.firm { firm() }
+        }
+    }
+
+    /// Resolve the final window after selection has settled. Multiple
+    /// thumbnail replies share that window's fit pass on the next turn.
+    fileprivate func scheduleFit(for browser: Browser? = nil) {
+        let key = browser.map { UInt(bitPattern: ObjectIdentifier($0)) } ?? 0
+        if let browser { pendingWindows[key] = PendingWindow(browser: browser) }
+        guard frames.queue(key) else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let work = frames.drain(windows: pendingWindows.count)
+            var latest: Browser?
+            for key in work {
+                if let owner = pendingWindows[key]?.browser { latest = owner; break }
+            }
+            pendingWindows.removeAll(keepingCapacity: true)
+            if let latest { keepNear(latest.stillsNear) }
+            else if work.last == 0 { fit() }
+        }
+    }
+    #endif
 
     // MARK: - drawing one
 
@@ -300,23 +350,49 @@ final class PageStills {
         #endif
     }
 
+    private func accepts(_ web: WKWebView?, owner: UUID, key: Key, request: Capture, finish: Bool = false) -> Bool {
+        guard reply(owner, request, finish: finish) else { return false }
+        #if PHANTOM_RUST
+        guard Self.on, let web, key.matchesCapture(web) else {
+            if !finish { reply(owner, request, finish: true) }
+            return false
+        }
+        #endif
+        return true
+    }
+
     /// The page as it is now, pictured by its own process and kept for
     /// `owner`, for exactly `key`. One picture at a time a page; a page that
     /// doesn't answer within a few seconds is let be.
-    func take(_ web: WKWebView, owner: UUID, key: Key, shy: Bool) {
+    func take(_ web: WKWebView, owner: UUID, key: Key, shy: Bool, deferred: Bool = false) {
         guard PageStills.on, key.size.width >= 32, key.size.height >= 32, key.scale > 0 else { return }
         let now = CACurrentMediaTime()
         guard let request = begin(owner, key: key, now: now, reuse: 2) else { return }
+        #if PHANTOM_RUST
+        if deferred {
+            // Reserve before yielding. A close, navigation, transfer or
+            // critical pressure can retire this request before WebKit starts.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.accepts(web, owner: owner, key: key, request: request) else { return }
+                self.capture(web, owner: owner, key: key, shy: shy, request: request, now: now)
+            }
+            return
+        }
+        #endif
+        capture(web, owner: owner, key: key, shy: shy, request: request, now: now)
+    }
+
+    private func capture(_ web: WKWebView, owner: UUID, key: Key, shy: Bool, request: Capture, now: Double) {
         let configuration = WKSnapshotConfiguration()
         // What it shows now: a page leaving the window draws no more.
         configuration.afterScreenUpdates = false
         let asking = CACurrentMediaTime()
-        web.takeSnapshot(with: configuration) { [weak self] image, _ in
+        web.takeSnapshot(with: configuration) { [weak self, weak web] image, _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 let heard = CACurrentMediaTime()
                 defer { self.mainMs.append((CACurrentMediaTime() - heard) * 1000) }
-                guard self.reply(owner, request, finish: false) else { return }
+                guard self.accepts(web, owner: owner, key: key, request: request) else { return }
                 // WebKit's own bitmap, never redrawn here (NSImage.cgImage
                 // would draw it again on this thread).
                 guard let image, let rep = image.representations.first,
@@ -326,11 +402,11 @@ final class PageStills {
                     return
                 }
                 let pixels = CGSize(width: (key.size.width * key.scale).rounded(), height: (key.size.height * key.scale).rounded())
-                self.queue.async {
+                self.queue.async { [weak web] in
                     let surface = PageStills.surface(from: picture, pixels: pixels)
-                    DispatchQueue.main.async {
+                    DispatchQueue.main.async { [weak web] in
                         MainActor.assumeIsolated {
-                            guard self.reply(owner, request, finish: true) else { return }
+                            guard self.accepts(web, owner: owner, key: key, request: request, finish: true) else { return }
                             guard let surface else {
                                 self.failed += 1
                                 return
@@ -475,7 +551,7 @@ final class PageStills {
                     let current = self.stills[owner] === still
                     if still.readers == 0, self.stills[still.owner] === still {
                         self.frames.busy(still.token, showing: still.showing > 0, reading: false)
-                        self.fit()
+                        self.scheduleFit()
                     }
                     guard current else { return done(nil) }
                     #endif
@@ -871,10 +947,14 @@ extension Browser {
         let shown = StageView.early(from: active, to: coming,
                         single: stagePair == nil && !splitBook.frozen && stages.compactMap { $0 }.count == 1 && pair(of: coming.id) == nil)
         // Which stills to keep whole, once the switch is done.
+        #if PHANTOM_RUST
+        PageStills.shared.scheduleFit(for: self)
+        #else
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             PageStills.shared.keepNear(self.stillsNear)
         }
+        #endif
         return shown
     }
 
@@ -883,7 +963,7 @@ extension Browser {
     /// fingers or ⌃N reach next (PageStills.keepNear).
     var stillsNear: Set<Tab.ID> {
         #if PHANTOM_RUST
-        var near = browserCore.near(tabs, active: activeID, pair: stagePair, recent: recent)
+        var near = browserCore.near(tabs, active: activeID, pair: stagePair)
         #else
         var near = Set(tabs.map(\.id))
         #endif

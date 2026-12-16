@@ -72,6 +72,13 @@ new entries from that same terminal while the caller holds its lock.
 Releasing the live terminal leaves existing snapshots readable. Only the
 Unicode tables are global.
 
+On a scroll, [Rust](../Rust/PhantomTabs/src/snapshot_scroll.rs) checks
+the viewport offset, scrollback trim count, line identity and generation.
+Matching rows can reuse their packed cells and decoded text. Revision
+counters stay at their screen positions. SwiftTerm refreshes bidirectional
+layout, images and search after a move. Changing buffers, resizing or
+replacing the arena bypasses this reuse.
+
 ## Screen movement
 
 For line feed, index and reverse index, the
@@ -140,6 +147,12 @@ positions back to the terminal columns. The Metal path can use the same
 bytes and boundaries for plain rows. The native renderer still handles
 wide cells, combining marks, graphics, bidirectional layout and custom
 font fallback.
+
+A terminal cell can span several UTF-16 units. Plain text needs no
+lookup table. For mixed text, [Rust](../Rust/PhantomTabs/src/cell_ordinals.rs)
+stores a mask of continuation units and a count of preceding cells per
+64 units. SwiftTerm maps a glyph back to its cell with a population
+count, including when a grapheme crosses a block boundary.
 
 Copy and search use a separate UTF-8 encoder over the live row. It can
 keep nulls for raw output or replace them with spaces for display. The

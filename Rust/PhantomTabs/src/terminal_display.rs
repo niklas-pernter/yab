@@ -5,9 +5,9 @@ use super::{read, status::clean_title, terminals::phantom_indicator};
 #[repr(C)]
 #[derive(Default)]
 pub struct DisplayState {
-    said_by: i32,
-    state: u8,
-    unseen: bool,
+    pub(super) said_by: i32,
+    pub(super) state: u8,
+    pub(super) unseen: bool,
 }
 
 #[repr(C)]

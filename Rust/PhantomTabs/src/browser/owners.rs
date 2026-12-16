@@ -56,6 +56,16 @@ impl Pages {
         }
     }
 
+    // Moving an existing page preserves its owner count, even if the page
+    // is shared temporarily during a transfer. Only the XOR needs changing.
+    pub(super) fn relocate(&mut self, page: usize, from: usize, to: usize) {
+        if page != 0 {
+            if let Some(entry) = self.0.get_mut(&page) {
+                entry.offsets ^= from ^ to;
+            }
+        }
+    }
+
     pub(super) fn remove(&mut self, page: usize, offset: usize) {
         if page == 0 {
             return;
@@ -146,6 +156,18 @@ mod tests {
         assert!(unsafe { phantom_core_patch(&mut core, false, 2, change) });
         assert_eq!(owner(&core, 30), Location::default());
         assert_eq!(owner(&core, 27), Location::at(&core.front.records[0]));
+    }
+
+    #[test]
+    fn shifting_duplicate_pages_preserves_both_offsets_until_detachment() {
+        let mut core = Browser::default();
+        core.replace(false, &[tab(0, 1, 7), tab(1, 2, 8), tab(2, 3, 7)]);
+        assert!(core.splice(3, 1, 0, &[tab(1, 4, 9)]));
+        assert_eq!(owner(&core, 7), Location::ambiguous());
+        assert!(core.patch(false, 0, tab(0, 1, 0)));
+        assert_eq!(owner(&core, 7).slot, 3);
+        assert_eq!(owner(&core, 8).slot, 2);
+        assert_eq!(owner(&core, 9).slot, 1);
     }
 
     #[test]

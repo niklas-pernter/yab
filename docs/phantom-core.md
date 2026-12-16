@@ -16,11 +16,12 @@ Yab build uses the original Swift paths and unmodified SwiftTerm.
    A local walk reads the current index and split membership. A walk across
    spaces merges both indexes, resolving duplicate IDs in space order.
    Both skip hidden agents, sleeping pins and extra halves of splits.
-4. A contiguous insertion or removal updates the current index in place.
-   Swift checks the unchanged prefix and suffix by object identity. Rust
-   checks the old count and IDs and updates shifted positions. A reorder
-   or a failed check rebuilds the affected row on the next read. Removing
-   a tab detaches it even if a replacement uses the same saved ID.
+4. For insertions, removals and moves, Swift checks the unchanged prefix
+   and suffix by object identity. Rust validates the changed slice before
+   it [moves the records](../Rust/PhantomTabs/src/browser/reorder.rs). Page
+   owners, terminal activity and sleep deadlines follow their tabs. A
+   replacement object with a reused ID forces a fresh registration. The
+   index also maintains pin, kept and loose tab counts for the sidebar.
 5. The [keyboard switcher](../Rust/PhantomTabs/src/switch_walk.rs) freezes
    the eligible order in Rust. Swift resolves only the current page of
    cards against a copy-on-write snapshot and checks live ownership on
@@ -129,10 +130,34 @@ restores history and opens the address separately only if needed.
 | Content blocking | [Network and cosmetic rules](phantom-filters.md), cancellations, exception order, list budgets, WebKit JSON and navigation skip parsing, indexing and transforms | Subscription trust, regex captures, final URL validation, compatibility conversion and WebKit compilation |
 | [Workspaces and folders](phantom-rows.md) | Space parking, visiting tabs, sidebar geometry, shared pin matching, pinned split grid, split editing, tab filing and folder moves, workspace close destinations, drag order, drag destinations, pin and row shifts, edge scrolling, swipe and wheel motion, pager header routing, nesting, disclosure and Tidy group planning | Folder objects, profile access, building paths and applying moves |
 | [Memory pressure](phantom-sleep.md) | Process grouping, response timeouts, GPU cooldowns, memory shares, placement order, pressure budgets, retry expiry, eligible rows and priority tiers | Pressure source, live activity checks, process measurements and WebKit discard |
-| [Media controls](../Rust/PhantomTabs/src/player.rs) | Playing and paused source order, promotion, handoff, reveal and expiration deadlines | Tab lookup, live playback state, artwork, timer delivery and controls |
+| [Media controls](../Rust/PhantomTabs/src/player.rs) | Playing and paused source order, promotion, handoff, [live and recorded media clocks](../Rust/PhantomTabs/src/tune.rs), reveal and expiration deadlines | Tab lookup, live playback state, artwork, timer delivery and controls |
 | [Extensions](phantom-coordination.md) | Per-controller tab ownership, group membership, group placement, opening, closing, movement, merging property changes and activations | Profile access, private mode, folder names, event delivery and WebKit workers |
 | [Downloads](phantom-coordination.md) | Transfer attempt IDs, progress batching across workers, window gauge, combined Dock progress, extension event routing, replay and worker deadlines | Network, files, permissions, observation, cancellation and WebKit payloads |
 | [Tab, bookmark and command search](phantom-search.md) | Open page matching and recency, bookmark prefix index, library substring search, batched command scores, result ordering and deduplication | Privacy and split eligibility, live names, Unicode boundaries, catalog definitions, action availability, constructing and displaying results |
+
+## Preparing pages
+
+The [userscript index](../Rust/PhantomTabs/src/script_sites.rs) groups
+installed script scopes by host suffix and wildcard stem. Rust returns
+candidate slots in library order. Swift checks the active profile and
+trial and skips private tabs, Developer Mode and safe mode. The script
+wrapper still checks the full document URL. Unicode scopes or hosts
+use the original Swift matcher.
+
+Playback reports use a [Rust clock](../Rust/PhantomTabs/src/tune.rs).
+When multiple requests arrive in one turn, the browser reads the page
+once. Changing tracks invalidates older reads. A live ad keeps the
+stream's position, and artwork can change even on a paused track.
+Ending a playback session cancels its queued seeks and pause timer.
+Callbacks check that they still belong to the same session.
+
+## Icons during restore
+
+The [Rust queue](../Rust/PhantomTabs/src/icons.rs) deduplicates public site
+keys and admits up to four guesses at once. Swift rechecks the cache and
+active requests at dispatch. Private tabs stay out of the queue. The cache
+passes use counters to Rust to select the eviction cutoff. Image objects
+and network requests stay in Swift.
 
 ## Build and data boundaries
 

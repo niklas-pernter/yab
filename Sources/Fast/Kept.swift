@@ -327,10 +327,22 @@ extension Browser {
     }
 
     /// Counted, not collected, as `pinnedCount` is.
-    var keptCount: Int { tabs.reduce(0) { $0 + ($1.kept ? 1 : 0) } }
+    var keptCount: Int {
+        #if PHANTOM_RUST
+        if let count = browserCore.count(.kept, in: tabs) { return count }
+        #endif
+        return tabs.reduce(0) { $0 + ($1.kept ? 1 : 0) }
+    }
 
     /// Where today's tabs start in the row: after the pins and the kept.
-    var keptEnd: Int { pinnedCount + keptCount }
+    var keptEnd: Int {
+        #if PHANTOM_RUST
+        if let count = browserCore.count(.aboveLine, in: tabs) { return count }
+        return tabs.reduce(0) { $0 + ($1.pin != nil ? 1 : 0) + ($1.kept ? 1 : 0) }
+        #else
+        return pinnedCount + keptCount
+        #endif
+    }
 
     /// Keep in Sidebar: above the line, at the end of the kept, or of a
     /// folder's tabs (its folders' too: the end of its run), or at `index`

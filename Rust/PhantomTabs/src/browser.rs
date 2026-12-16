@@ -6,6 +6,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 mod bulk;
 mod owners;
+mod reorder;
 mod sleep;
 
 type Id = [u8; 16];
@@ -104,22 +105,44 @@ pub struct Browser {
     grid: Option<super::pin_grid::Grid>,
     away: Pool,
     focus: Option<Id>,
-    boundary: usize,
+    counts: Counts,
     left: Vec<Id>,
     unlisted: HashSet<Id>,
     sleep: sleep::Index,
     probes: sleep::Probes,
 }
 
-impl Record {
-    fn above_line(&self) -> usize {
-        usize::from(self.pin) + usize::from(self.kept)
+// Count flags independently. Pinning a kept tab can briefly leave both
+// set, and a divider is visible only when at least one tab has neither.
+#[repr(C)]
+#[derive(Default, Clone, Copy, PartialEq, Debug)]
+pub struct Counts {
+    pins: usize,
+    kept: usize,
+    loose: usize,
+}
+
+impl Counts {
+    fn boundary(self) -> usize {
+        self.pins + self.kept
+    }
+
+    fn add(&mut self, tab: &Record) {
+        self.pins += usize::from(tab.pin);
+        self.kept += usize::from(tab.kept);
+        self.loose += usize::from(!tab.pin && !tab.kept);
+    }
+
+    fn remove(&mut self, tab: &Record) {
+        self.pins -= usize::from(tab.pin);
+        self.kept -= usize::from(tab.kept);
+        self.loose -= usize::from(!tab.pin && !tab.kept);
     }
 }
 
 impl Browser {
     pub(super) fn pin_row(&self) -> (&[Record], usize) {
-        (&self.front.records, self.boundary)
+        (&self.front.records, self.counts.boundary())
     }
 
     pub(super) fn pin_grid(&mut self) -> &super::pin_grid::Grid {
@@ -137,7 +160,7 @@ impl Browser {
         if !parked {
             self.grid = None;
             self.shared.clear();
-            self.boundary = records.iter().map(Record::above_line).sum();
+            self.counts = Counts::default();
         }
         let pool = if parked {
             &mut self.away
@@ -158,8 +181,11 @@ impl Browser {
             if tab.shell || (!parked && tab.agent) {
                 pool.activity.push(offset);
             }
-            if !parked && tab.shared {
-                self.shared.push(offset);
+            if !parked {
+                self.counts.add(tab);
+                if tab.shared {
+                    self.shared.push(offset);
+                }
             }
             pool.pages.add(tab.page, offset);
             self.sleep.insert(tab, parked, offset);
@@ -185,7 +211,7 @@ impl Browser {
         }
     }
 
-    // Only a unique front row can be spliced without replacing its epoch.
+    // Only a unique front row can be edited without replacing its epoch.
     // Exact offsets distinguish two live occurrences with the same saved ID.
     fn registration(
         &self,
@@ -252,7 +278,10 @@ impl Browser {
             if old.pin != update.pin {
                 self.grid = None;
             }
-            self.boundary = self.boundary - old.above_line() + update.above_line();
+            if old.pin != update.pin || old.kept != update.kept {
+                self.counts.remove(old);
+                self.counts.add(&update);
+            }
         }
         let was_active = old.shell || (!parked && old.agent);
         let active = update.shell || (!parked && update.agent);
@@ -363,8 +392,8 @@ impl Browser {
 }
 
 // A contiguous insertion or removal keeps the row epoch alive. The
-// host detaches removed objects before their IDs can be reused. Complex
-// reorders and transient duplicates take the normal snapshot path.
+// host detaches removed objects before their IDs can be reused. Pure
+// permutations use reorder. Mixed edits rebuild the snapshot.
 impl Browser {
     fn splice(&mut self, previous: usize, at: usize, removed: usize, added: &[Record]) -> bool {
         let pool = &mut self.front;
@@ -392,7 +421,6 @@ impl Browser {
         let unchanged = pool.activity.partition_point(|&slot| slot < at);
         pool.activity.truncate(unchanged);
         for r in &pool.records[at..] {
-            pool.pages.remove(r.page, r.slot);
             self.sleep.remove(r, false, r.slot);
             pool.recent.remove(&Rank {
                 touched: r.touched,
@@ -401,12 +429,19 @@ impl Browser {
             });
         }
         for r in &pool.records[at..at + removed] {
+            pool.pages.remove(r.page, r.slot);
             pool.first.remove(&r.id);
-            self.boundary -= r.above_line();
+            self.counts.remove(r);
         }
-        self.boundary += added.iter().map(Record::above_line).sum::<usize>();
+        for r in added {
+            pool.pages.add(r.page, r.slot);
+            self.counts.add(r);
+        }
         pool.records.splice(at..at + removed, added.iter().copied());
         for (i, r) in pool.records.iter_mut().enumerate().skip(at) {
+            if r.slot != i {
+                pool.pages.relocate(r.page, r.slot, i);
+            }
             r.slot = i;
             if r.shared {
                 self.shared.push(i);
@@ -414,7 +449,6 @@ impl Browser {
             if r.shell || r.agent {
                 pool.activity.push(i);
             }
-            pool.pages.add(r.page, i);
             self.sleep.insert(r, false, i);
             pool.first.insert(r.id, i);
             pool.recent.insert(Rank {
@@ -431,7 +465,7 @@ impl Browser {
         if at_end {
             return row.len();
         }
-        super::workspace::landing(row.len(), source, self.boundary, paired, |i| {
+        super::workspace::landing(row.len(), source, self.counts.boundary(), paired, |i| {
             let tab = &row[i];
             (tab.id, tab.linked.then_some(tab.parent))
         })
@@ -586,25 +620,32 @@ pub unsafe extern "C" fn phantom_core_after_close(
 /// on ambiguous identity so the host can use the row-based algorithm.
 ///
 /// # Safety
-/// Borrow a live window, count IDs (visible first) and an independent
-/// output of capacity slots.
+/// Borrow a live window, the visible IDs and an independent output of
+/// capacity slots. The last two destinations are already in this window.
 #[no_mangle]
 pub unsafe extern "C" fn phantom_core_near(
     core: *const Browser,
     ids: *const Id,
     visible: usize,
-    count: usize,
     out: *mut usize,
     capacity: usize,
 ) -> usize {
-    let pool = unsafe { &(*core).front };
+    let core = unsafe { &*core };
+    let pool = &core.front;
     let row = &pool.records;
-    if pool.first.len() != row.len() || capacity < count.saturating_add(visible.saturating_mul(2)) {
+    let recent = core.left.iter().take(2);
+    if pool.first.len() != row.len()
+        || capacity < visible.saturating_mul(3).saturating_add(recent.len())
+    {
         return usize::MAX;
     }
     let out = unsafe { write(out, capacity) };
     let mut n = 0;
-    for (i, id) in unsafe { read(ids, count) }.iter().enumerate() {
+    for (i, id) in unsafe { read(ids, visible) }
+        .iter()
+        .chain(recent)
+        .enumerate()
+    {
         let Some(&at) = pool.first.get(id) else {
             continue;
         };
@@ -785,6 +826,11 @@ pub extern "C" fn phantom_core_remove_slot(core: &Browser, id: IdWrapper, count:
     front.first.get(&id.bytes).copied().unwrap_or(count)
 }
 
+#[no_mangle]
+pub extern "C" fn phantom_core_counts(core: &Browser) -> Counts {
+    core.counts
+}
+
 #[repr(C)]
 pub struct IdWrapper {
     pub(super) bytes: Id,
@@ -826,6 +872,56 @@ mod tests {
             slot: i as usize,
             ..Record::default()
         }
+    }
+
+    #[test]
+    fn only_live_front_row_pins_and_kept_tabs_count() {
+        let mut core = Browser::default();
+        let mut row: Vec<_> = (0..4).map(record).collect();
+        row[1].pin = true;
+        row[2].kept = true;
+        core.replace(false, &row);
+        core.replace(true, &row);
+        assert_eq!(
+            phantom_core_counts(&core),
+            Counts {
+                pins: 1,
+                kept: 1,
+                loose: 2
+            }
+        );
+        row[1].kept = true;
+        assert!(core.patch(false, 1, row[1]));
+        assert_eq!(
+            phantom_core_counts(&core),
+            Counts {
+                pins: 1,
+                kept: 2,
+                loose: 2
+            }
+        );
+        assert!(core.splice(4, 1, 2, &[]));
+        assert_eq!(
+            phantom_core_counts(&core),
+            Counts {
+                pins: 0,
+                kept: 0,
+                loose: 2
+            }
+        );
+        assert!(core.splice(2, 1, 0, &row[1..3]));
+        row[1].pin = false;
+        assert!(core.patch(false, 1, row[1]));
+        assert_eq!(
+            phantom_core_counts(&core),
+            Counts {
+                pins: 0,
+                kept: 2,
+                loose: 2
+            }
+        );
+        core.replace(false, &[]);
+        assert_eq!(phantom_core_counts(&core), Counts::default());
     }
 
     #[test]
@@ -940,13 +1036,13 @@ mod tests {
             extra.pin = true;
             extra.retained = true;
             assert!(core.splice(row.len(), at, 0, &[extra]));
-            assert_eq!(core.boundary, 1);
+            assert_eq!(core.counts.boundary(), 1);
             let mut shifted = row[23];
             shifted.touched = 999.0;
             shifted.kept = true;
             shifted.retained = true;
             assert!(unsafe { phantom_core_patch(&mut core, false, 23, shifted) });
-            assert_eq!(core.boundary, 2);
+            assert_eq!(core.counts.boundary(), 2);
             assert_eq!(core.front.first[&shifted.id], 23 + usize::from(at <= 23));
             let mut hits = [Hit::default(); 25];
             assert_eq!(core.walk(false, &mut hits), 25);
@@ -955,7 +1051,7 @@ mod tests {
             assert!(!core.splice(25, at, 0, &[extra]));
             assert!(!core.splice(24, at, 1, &[]));
             assert!(core.splice(25, at, 1, &[]));
-            assert_eq!(core.boundary, 1);
+            assert_eq!(core.counts.boundary(), 1);
             row[23] = shifted;
             assert_eq!(core.walk(false, &mut hits), 24);
             for (i, hit) in hits[..24].iter().enumerate() {
@@ -1113,18 +1209,23 @@ mod tests {
         row[2].asleep = true;
         row[4].asleep = true;
         core.replace(false, &row);
-        let ids = [[3; 16], [7; 16]];
+        let ids = [[3; 16]];
+        core.left = vec![[7; 16]];
         let mut out = [0; 4];
         unsafe {
             assert_eq!(
-                phantom_core_near(&core, ids.as_ptr(), 1, 2, out.as_mut_ptr(), 3),
+                phantom_core_near(&core, ids.as_ptr(), 1, out.as_mut_ptr(), 3),
                 usize::MAX
             );
             assert_eq!(
-                phantom_core_near(&core, ids.as_ptr(), 1, 2, out.as_mut_ptr(), 4),
+                phantom_core_near(&core, ids.as_ptr(), 1, out.as_mut_ptr(), 4),
                 4
             );
         }
         assert_eq!(out, [3, 1, 5, 7]);
+        // A sleeping recent entry still consumes one of the two places.
+        core.left = vec![[2; 16], [6; 16], [7; 16]];
+        let n = unsafe { phantom_core_near(&core, ids.as_ptr(), 0, out.as_mut_ptr(), 2) };
+        assert_eq!(&out[..n], &[6]);
     }
 }

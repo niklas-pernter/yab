@@ -55,6 +55,15 @@ enum PhantomTerminals {
         phantom_foreground(previous, shell, group)
     }
 
+    static func changedFolder(_ path: UnsafeRawBufferPointer, matching current: String) -> String? {
+        var previous = current
+        let size = previous.withUTF8 { bytes in
+            phantom_watch_directory(path.baseAddress, path.count, bytes.baseAddress, bytes.count)
+        }
+        guard size >= 0 else { return nil }
+        return String(decoding: path.prefix(size), as: UTF8.self)
+    }
+
     static func program(_ arguments: consuming [UInt8]) -> (command: String, agent: String?) {
         arguments.withUnsafeMutableBufferPointer { bytes in
             let parsed = phantom_program(bytes.baseAddress, bytes.count)
@@ -74,9 +83,21 @@ enum PhantomTerminals {
         return codes.indices.contains(index) ? index : nil
     }
 
+    // Status snapshots are bounded at 256 records. The same scratch space
+    // works for workspace tabs without retaining a second array of states.
+    private static func lead(count: Int, state: (Int) -> State) -> Int? {
+        guard count > 0 else { return nil }
+        return withUnsafeTemporaryAllocation(of: UInt8.self, capacity: count) { codes in
+            for i in 0..<count { codes[i] = state(i).rawValue }
+            let index = phantom_lead(codes.baseAddress, count)
+            return index < count ? index : nil
+        }
+    }
+
     static func lead(in records: [TerminalProgramStatus]) -> TerminalProgramStatus? {
         if records.count <= 1 { return records.first }
-        return lead(records.map { State($0.state).rawValue }).map { records[$0] }
+        let index = lead(count: records.count) { State(records[$0].state) }
+        return index.map { records[$0] }
     }
 
     static func indicator(previous: State, current: State, active: Bool, running: Bool, unseen: Bool) -> PhantomIndicator {
@@ -160,8 +181,8 @@ enum PhantomTerminals {
     }
 
     @MainActor static func loudest(_ tabs: [Tab]) -> Tab? {
-        let states = tabs.map { State(pose: $0.terminal?.pose).rawValue }
-        return lead(states).map { tabs[$0] }
+        let index = lead(count: tabs.count) { State(pose: tabs[$0].terminal?.pose) }
+        return index.map { tabs[$0] }
     }
 }
 #endif

@@ -9,6 +9,7 @@ A tab keeps its shell and its native view when it changes position.
 
 | Operation | How it works |
 | --- | --- |
+| Sidebar drag layout | Swift identifies folders and supplies their paths. [Rust](../Rust/PhantomTabs/src/folder_slots.rs) places the rows for both the current and proposed layouts, including split tabs sharing a row, empty folders, hidden members and the divider. |
 | Folder membership | Swift records each distinct parent chain once. Rust counts memberships and fills contiguous runs in first-appearance order. Visiting tabs stay out of the local folder list. |
 | Row order | Rust builds the kept and current-day trees, attaching each child at its first appearance. Shared pins lead local pins. Task members follow the regular tabs. An ordered row needs no assignment. |
 | [Space switching](../Rust/PhantomTabs/src/parking.rs) | Rust separates tabs staying in their space, traveling with a task, joining shared pins or waiting in the pin row. It indexes both sides of a split together and remembers which page was in front. Swift keeps the live tab objects, their profiles and their shells. |

@@ -49,11 +49,11 @@ extension Tab {
                       page: builtPage.map { UInt(bitPattern: ObjectIdentifier($0)) } ?? 0)
     }
 
-    func updateCoreRows(pinChanged: Bool = false, activityChanged: Bool = false) {
+    func updateCoreRows(pinChanged: Bool = false, keptChanged: Bool = false, activityChanged: Bool = false) {
         for link in coreRows {
             guard let epoch = link.epoch, let owner = epoch.owner else { continue }
             owner.update(coreRecord(space: link.space, slot: link.slot), offset: link.offset, in: epoch, pinChanged: pinChanged,
-                         activityChanged: activityChanged)
+                         keptChanged: keptChanged, activityChanged: activityChanged)
         }
     }
 
@@ -97,15 +97,47 @@ final class PhantomBrowserCore {
     private(set) var rowEdits = 0
     private(set) var parkedBuilds = 0
 
-    func invalidateRow() { current = nil; reads = 0 }
-    /// Keep a warm index across a single insertion or removal (including
-    /// a batch). Identity, rather than a saved UUID, defines the shared
-    /// prefix and suffix. A simultaneous reorder gets a new epoch.
+    func invalidateRow() {
+        reads = 0
+        guard current != nil else { return }
+        current = nil
+        // A stale callback can retire a registration without publishing a
+        // new tabs array. Rebind observers to the live row in that case.
+        pinGrid.revision &+= 1
+        pinGrid.keptRevision &+= 1
+        activity.revision &+= 1
+    }
+
+    /// A contiguous edit or a permutation can reuse the current registrations.
+    /// Only an actual tab object can carry its registration across the edit.
     func changed(from old: [Tab], to next: [Tab]) {
-        guard let epoch = current, old.count != next.count else { invalidateRow(); return }
+        guard let epoch = current else { invalidateRow(); return }
         let common = min(old.count, next.count)
         var start = 0
         while start < common, old[start] === next[start] { start += 1 }
+        if old.count == next.count {
+            guard start != common else { return }
+            var end = common
+            while end > start && old[end - 1] === next[end - 1] { end -= 1 }
+            // A single different object is always a replacement. A larger
+            // slice can contain a move, a pin pair or a folder shuffle.
+            guard end - start > 1,
+                  next[start].coreRows.contains(where: { $0.epoch === epoch }) else {
+                invalidateRow()
+                return
+            }
+            let moves = (start..<end).map { i in
+                PhantomRowMove(id: PhantomID(bytes: next[i].id.uuid),
+                               outgoing: UInt(bitPattern: ObjectIdentifier(old[i])),
+                               incoming: UInt(bitPattern: ObjectIdentifier(next[i])))
+            }
+            guard phantom_core_reorder(core, common, start, moves, moves.count) else {
+                invalidateRow()
+                return
+            }
+            rowEdits += 1
+            return
+        }
         let removed = max(0, old.count - next.count)
         let inserted = max(0, next.count - old.count)
         for i in start..<common where old[i + removed] !== next[i + inserted] {
@@ -128,6 +160,32 @@ final class PhantomBrowserCore {
     }
     func invalidateSplits() { splitsDirty = true }
 
+    enum RowCount { case pins, kept, aboveLine }
+
+    func count(_ part: RowCount, in tabs: [Tab]) -> Int? {
+        guard indexed(tabs) else { return nil }
+        let counts = phantom_core_counts(core)
+        switch part {
+        case .pins:
+            _ = pinGrid.revision
+            return counts.pins
+        case .kept:
+            _ = pinGrid.keptRevision
+            return counts.kept
+        case .aboveLine:
+            _ = pinGrid.revision
+            _ = pinGrid.keptRevision
+            return counts.pins + counts.kept
+        }
+    }
+
+    /// The divider transition reads both sides of an edit. Never build
+    /// a fresh index for a row the window is about to discard.
+    var showsLine: Bool? {
+        guard current != nil else { return nil }
+        return phantom_core_counts(core).loose != 0
+    }
+
     func focus(_ id: UUID?) {
         if let id {
             var key = PhantomID(bytes: id.uuid)
@@ -138,13 +196,14 @@ final class PhantomBrowserCore {
     }
 
     fileprivate func update(_ record: PhantomRecord, offset: Int, in epoch: PhantomRowEpoch, pinChanged: Bool,
-                            activityChanged: Bool) {
+                            keptChanged: Bool, activityChanged: Bool) {
         guard epoch === (epoch.parked ? parked : current) else { return }
         if !phantom_core_patch(core, epoch.parked, offset, record) {
             if epoch.parked { invalidateParked() } else { invalidateRow() }
         }
         if activityChanged { activity.revision &+= 1 }
         if pinChanged && !epoch.parked { pinGrid.revision &+= 1 }
+        if keptChanged && !epoch.parked { pinGrid.keptRevision &+= 1 }
     }
 
     fileprivate func touch(_ id: PhantomID, touched: Double, awake: Double, offset: Int,
@@ -438,18 +497,33 @@ final class PhantomBrowserCore {
         phantom_core_gather(core, row, row.count, paths, paths.count, tasks, tasks.count, &order)
     }
 
-    func near(_ row: [Tab], active: UUID?, pair: Pair?, recent: [UUID]) -> Set<UUID> {
+    func near(_ row: [Tab], active: UUID?, pair: Pair?) -> Set<UUID> {
         prepare(row)
-        let visible = [active, pair?.first, pair?.second].compactMap { $0 }
-        let ids = (visible + recent.prefix(2)).map { PhantomID(bytes: $0.uuid) }
-        let capacity = ids.count + 2 * visible.count
-        var slots = [Int](repeating: 0, count: capacity)
-        let count = phantom_core_near(core, ids, visible.count, ids.count, &slots, capacity)
-        guard (0...capacity).contains(count) else {
-            let activity = PhantomTabPolicy.lifecycle(row, active: active, pair: pair, recent: recent)
-            return Set(row.indices.compactMap { activity[$0].nearby ? row[$0].id : nil })
+        // Only the visible IDs cross the bridge. Rust reads the two most
+        // recent entries in place, including any that have since closed.
+        return withUnsafeTemporaryAllocation(of: PhantomID.self, capacity: 3) { ids in
+            var visible = 0
+            func add(_ id: UUID) {
+                ids[visible] = PhantomID(bytes: id.uuid)
+                visible += 1
+            }
+            if let active { add(active) }
+            if let pair {
+                if pair.first != active { add(pair.first) }
+                if pair.second != active && pair.second != pair.first { add(pair.second) }
+            }
+            return withUnsafeTemporaryAllocation(of: Int.self, capacity: visible * 3 + 2) { slots in
+                slots.initialize(repeating: 0)
+                let count = phantom_core_near(core, ids.baseAddress, visible, slots.baseAddress, slots.count)
+                guard (0...slots.count).contains(count) else {
+                    let activity = PhantomTabPolicy.lifecycle(row, active: active, pair: pair, recent: left)
+                    return Set(row.indices.compactMap { activity[$0].nearby ? row[$0].id : nil })
+                }
+                var owners = Set<UUID>(minimumCapacity: count)
+                for slot in slots.prefix(count) { owners.insert(row[slot].id) }
+                return owners
+            }
         }
-        return Set(slots.prefix(count).map { row[$0].id })
     }
 
     func index(of tab: Tab, in tabs: [Tab]) -> Int? {

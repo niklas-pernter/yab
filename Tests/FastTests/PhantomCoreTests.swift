@@ -272,7 +272,8 @@ struct PhantomCoreTests {
             }
             let recent = [row[9].id, row[30].id, row[42].id]
             let activity = PhantomTabPolicy.lifecycle(current, active: browser.activeID, pair: pair, recent: recent)
-            let near = core.near(current, active: browser.activeID, pair: pair, recent: recent)
+            browser.recent = recent
+            let near = core.near(current, active: browser.activeID, pair: pair)
             #expect(near == Set(current.indices.compactMap { activity[$0].nearby ? current[$0].id : nil }))
         }
         #expect(row.allSatisfy { $0.builtPage == nil })

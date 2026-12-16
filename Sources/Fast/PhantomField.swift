@@ -75,6 +75,7 @@ final class PhantomTabName {
 
 /// Independent of the bookmark library's substring search. The command
 /// field searches only word beginnings in page titles and hosts.
+@MainActor
 final class PhantomSavedPages {
     private struct Page {
         let title: String
@@ -84,16 +85,26 @@ final class PhantomSavedPages {
 
     private let index: OpaquePointer
     private let pages: [Page]
+    private let keys: [String: Int]
+    private var hits: [Int]
 
     init(_ roots: [Bookmark]) {
         var pages: [Page] = []
         var bytes: [UInt8] = []
         var ends: [Int] = []
+        var keys: [String: Int] = [:]
+        var tokens: [Int] = []
         func walk(_ nodes: [Bookmark]) {
             for node in nodes {
                 if let children = node.children { walk(children) }
                 guard let raw = node.url, let url = URL(string: raw), Bookmark.keepable(url) else { continue }
-                pages.append(Page(title: node.title, url: url, key: History.key(for: url)))
+                // Preserve Foundation URL normalization and Swift's canonical
+                // string equality. Titles sharing one address share a token.
+                let key = History.key(for: url)
+                let token = keys[key] ?? keys.count
+                keys[key] = token
+                tokens.append(token)
+                pages.append(Page(title: node.title, url: url, key: key))
                 PhantomField.append(node.title, to: &bytes)
                 bytes.append(32)
                 PhantomField.append(url.host() ?? "", to: &bytes)
@@ -102,23 +113,35 @@ final class PhantomSavedPages {
         }
         walk(roots)
         self.pages = pages
-        index = phantom_saved_names(bytes, bytes.count, ends, ends.count)!
+        self.keys = keys
+        hits = [Int](repeating: 0, count: pages.count)
+        index = phantom_saved_index(bytes, bytes.count, ends, tokens, ends.count)!
     }
 
     deinit { phantom_saved_names_free(index) }
 
     func matches(_ needle: String) -> [Suggestion] {
-        let query = Array(needle.utf8)
-        var hits = [Int](repeating: 0, count: pages.count)
-        let count = phantom_saved_matches(index, query, query.count, &hits, pages.count)
-        var seen = Set<String>()
-        return hits.prefix(count).compactMap { slot in
+        matches(needle, excluding: [], among: []).saved
+    }
+
+    func matches(_ needle: String, excluding already: Set<String>, among places: [Suggestion])
+        -> (saved: [Suggestion], found: [Suggestion]) {
+        guard !pages.isEmpty else { return ([], places) }
+        let excluded = already.compactMap { keys[$0] }
+        var overlaps = places.map { PhantomSavedOverlap(key: keys[$0.key] ?? -1, matched: false) }
+        var query = needle
+        let count = query.withUTF8 { bytes in
+            phantom_saved_batch(index, bytes.baseAddress, bytes.count, excluded, excluded.count,
+                                &overlaps, places.count, &hits, pages.count)
+        }
+        let saved = hits.prefix(count).map { slot in
             let page = pages[slot]
-            // A later bookmark for the same address can have a different
-            // name. Deduplicate only the entries that actually matched.
-            guard seen.insert(page.key).inserted else { return nil }
             return Suggestion(key: page.key, title: page.title, url: page.url, kind: .visited, bookmarked: true)
         }
+        guard !saved.isEmpty else { return ([], places) }
+        var found = saved
+        for i in places.indices where !overlaps[i].matched { found.append(places[i]) }
+        return (saved, found)
     }
 }
 #endif

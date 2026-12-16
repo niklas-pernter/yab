@@ -13,13 +13,108 @@ struct PaintReplay {
         "\u{1b}[48;5;27m  solid background  \u{1b}[0m\u{1b}[48;2;40;90;160m\u{1b}[K\u{1b}[0m",
         "① עברית ② العربية ③",
         String(repeating: "é", count: 100),
+        String(repeating: "x", count: 63) + "\u{1b}[32me\u{301}\u{1b}[0m text e\u{301}!",
         "",
     ]
+
+    // Check glyph positions on both sides of each 64-unit boundary,
+    // including a cluster that occupies more than one complete block.
+    static func checkCellOrdinals() {
+        let attributes = SnapshotTextAttributes([:])
+        for prefix in [0, 1, 62, 63, 64, 65, 128] {
+            var builder = TerminalView.ViewLineSegmentBuilder(column: 2, columnWidth: 1)
+            var expected = Array(0..<prefix)
+            if prefix > 0 {
+                builder.append(text: String(repeating: "x", count: prefix), attributes: attributes,
+                               cellUTF16Lengths: Array(repeating: 1, count: prefix))
+                precondition(builder.buildIfNeeded()!.utf16ToCellOrdinal == expected)
+            }
+            let tail = ["e\u{301}", "👩🏽‍💻", "a", "b" + String(repeating: "\u{301}", count: 140), "c"]
+            for (i, text) in tail.enumerated() {
+                builder.append(text: text, attributes: attributes, cellUTF16Lengths: [text.utf16.count])
+                expected.append(contentsOf: repeatElement(prefix + i, count: text.utf16.count))
+            }
+            let segment = builder.buildIfNeeded()!
+            precondition(segment.utf16ToCellOrdinal == expected)
+            for (i, cell) in expected.enumerated() {
+                precondition(segment.cellOrdinal(forUTF16: i) == cell)
+            }
+            precondition(segment.cellOrdinal(forUTF16: -1) == expected.last!)
+            precondition(segment.cellOrdinal(forUTF16: expected.count) == expected.last!)
+            let range = CFRange(location: prefix + 1, length: 2)
+            precondition(segment.cellOrdinals(in: range) == (prefix..<(prefix + 2)))
+        }
+    }
 
     static func rgb(_ color: NSColor) -> String {
         guard let value = color.usingColorSpace(.sRGB) else { return color.colorSpace.description }
         return [value.redComponent, value.greenComponent, value.blueComponent,
                 value.alphaComponent].map { String(Int(($0 * 65535).rounded())) }.joined(separator: ",")
+    }
+
+    static func checkScrolledRows() {
+        let view = TerminalView(frame: .zero, font: nil, options: TerminalOptions(cols: 40, rows: 7, scrollback: 9))
+        view.frameDriver.invalidate()
+        let live = TerminalSnapshot()
+        func compare() {
+            let fresh = TerminalSnapshot()
+            let previous = live.rows.map { ($0.sourceIdentity, $0.sourceGeneration, $0.revision) }
+            view.withTerminal { terminal in
+                let state = FrameViewState(view: view)
+                let selection = SnapshotSelectionState(selection: view.selection)
+                for frame in [live, fresh] {
+                    _ = frame.refresh(terminal: terminal, viewState: state, selection: selection, search: view.search)
+                }
+            }
+            precondition(live.rows.count == fresh.rows.count)
+            precondition(live.searchMatchRows == fresh.searchMatchRows)
+            for i in live.rows.indices {
+                let row = live.rows[i]
+                let expected = fresh.rows[i]
+                precondition(row.sourceIdentity == expected.sourceIdentity && row.sourceGeneration == expected.sourceGeneration)
+                precondition(row.resolvedText == expected.resolvedText && row.resolvedCharacters == expected.resolvedCharacters)
+                precondition(row.line.translateToString(trimRight: false) == expected.line.translateToString(trimRight: false))
+                precondition(row.bidiLayout?.logicalToVisualCol == expected.bidiLayout?.logicalToVisualCol)
+                if i < previous.count, previous[i].0 != row.sourceIdentity || previous[i].1 != row.sourceGeneration {
+                    precondition(row.revision != previous[i].2)
+                }
+            }
+        }
+        for i in 0..<30 {
+            view.feed(text: "task \(i) e\u{301} 👩🏽‍💻 日本 שלום\r\n")
+            if i == 19 { view.feed(text: "\u{1b}7\u{1b}[2;5H!\u{1b}8") }
+            if i == 27 {
+                // The next two trims move the match while yDisp stays fixed.
+                view.highlightsAllSearchMatches = true
+                precondition(view.findNext("task 26", scrollToResult: false))
+            }
+            compare()
+        }
+        // Task 26 starts on screen row 2, leaves the viewport, then returns.
+        precondition(live.searchMatchRows[2] == [0..<7])
+        for distance in [1, 5, 3, 0] {
+            let oldTop = live.firstRow
+            let previous = live.rows.map { ($0.line, $0.line.generation) }
+            view.withTerminal { terminal in
+                terminal.buffer.yDisp = max(0, terminal.buffer.yBase - distance)
+            }
+            compare()
+            let matches = live.rows.indices.map { $0 == 2 + distance ? [0..<7] : [] }
+            precondition(live.searchMatchRows == matches)
+            if CommandLine.arguments.contains("--after") {
+                // copyForSnapshot bumps generation even when the text is identical.
+                let shift = live.firstRow - oldTop
+                precondition(shift != 0 && abs(shift) < previous.count)
+                for i in live.rows.indices where previous.indices.contains(i + shift) {
+                    let (line, generation) = previous[i + shift]
+                    precondition(live.rows[i].line === line && line.generation == generation)
+                }
+            }
+        }
+        view.feed(text: "\u{1b}[?1049halternate")
+        compare()
+        view.feed(text: "\u{1b}[?1049l")
+        compare()
     }
 
     static func color(_ value: PlainColor) -> String {
@@ -112,6 +207,8 @@ struct PaintReplay {
 
     static func main() {
         _ = NSApplication.shared
+        checkCellOrdinals()
+        checkScrolledRows()
         let view = TerminalView(frame: .zero, font: nil, options: TerminalOptions(cols: 120, rows: lines.count))
         view.frameDriver.invalidate()
         view.feed(text: lines.joined(separator: "\r\n"))

@@ -219,6 +219,61 @@ struct IconsTests {
         #expect(held["3"] != nil)
     }
 
+    #if PHANTOM_RUST
+    @MainActor @Test func coldQueueKeepsTheFirstOriginAndReusesSkippedSlots() throws {
+        let queue = PhantomIconQueue(limit: 2)
+        let origin = try #require(Favicons.front(of: URL(string: "https://a.test/private?q=x#detail")!))
+        #expect(queue.offer(host: "a.test", page: origin, again: false))
+        #expect(!queue.offer(host: "a.test", page: URL(string: "http://a.test/")!, again: true))
+        for host in ["a.test:9000", "b.test", "c.test"] {
+            #expect(queue.offer(host: host, page: URL(string: "https://\(host)/")!, again: true))
+        }
+        let first = try #require(queue.take())
+        #expect(first.page.absoluteString == "https://a.test/" && !first.again)
+        #expect(queue.take()?.host == "a.test:9000")
+        #expect(queue.take() == nil)
+        queue.finished()
+        #expect(queue.take()?.host == "b.test")
+        // An import made this lookup obsolete after it was queued.
+        queue.finished()
+        #expect(queue.offer(host: "a.test", page: origin, again: true))
+        #expect(queue.take()?.host == "c.test")
+        #expect(queue.take() == nil)
+        queue.finished()
+        let again = try #require(queue.take())
+        #expect(again.host == "a.test" && again.again)
+        queue.finished()
+        queue.finished()
+        #expect(queue.take() == nil)
+    }
+
+    @MainActor @Test func coldQueueUsesCanonicalSiteIdentity() {
+        let queue = PhantomIconQueue(limit: 1)
+        let page = URL(string: "https://xn--caf-dma.test/")!
+        #expect(queue.offer(host: "café.test", page: page, again: false))
+        #expect(!queue.offer(host: "cafe\u{301}.test", page: page, again: false))
+        #expect(queue.take()?.host == "café.test")
+        queue.finished()
+        #expect(queue.take() == nil)
+    }
+
+    @MainActor @Test func repeatedCacheTrimsRespectTouchesAndExplicitRemoval() {
+        var held = Favicons.Held(limit: 11)
+        let image = NSImage(size: NSSize(width: 1, height: 1))
+        for i in 0..<11 { held["\(i)"] = image }
+        held["0"] = image
+        held["11"] = image
+        #expect(held.count == 9)
+        #expect(held["1"] == nil && held["2"] == nil && held["3"] == nil)
+        held.remove { $0 == "9" }
+        _ = held["4"]
+        for i in 12..<16 { held["\(i)"] = image }
+        #expect(held.count == 9)
+        #expect(held["4"] === image)
+        #expect(held["5"] == nil && held["6"] == nil && held["7"] == nil && held["9"] == nil)
+    }
+    #endif
+
     /// ChatGPT's favicon.svg colors its knot only from a <style>, which the
     /// Mac's SVG drawing ignores: an empty square, kept and worn by its pin
     /// (feedback #368). Not a picture; the same drawing with a fill is.

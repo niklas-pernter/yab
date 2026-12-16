@@ -33,6 +33,24 @@ final class PhantomFrameCache {
     private let storage = Storage()
     private var cache: OpaquePointer { storage.pointer }
     private var batch: [PhantomFrameAction] = []
+    private var pending: [UInt] = []
+
+    func queue(_ window: UInt) -> Bool { phantom_frames_queue(cache, window) }
+
+    func drain(windows: Int) -> ArraySlice<UInt> {
+        // Include a slot for the thumbnail-only request.
+        if pending.count <= windows { pending = Array(repeating: 0, count: windows + 1) }
+        let capacity = pending.count
+        let count = phantom_frames_drain(cache, &pending, capacity)
+        precondition((0...capacity).contains(count))
+        return pending.prefix(count)
+    }
+
+    func hidden(_ token: UInt64, reading: Bool, now: Double) -> Double {
+        phantom_frames_hidden(cache, token, reading, now)
+    }
+
+    func wake(now: Double) -> PhantomFrameWake { phantom_frames_wake(cache, now) }
 
     func begin(_ owner: UUID, now: Double, reuse: Double, matches: Bool) -> UInt64? {
         let token = phantom_frames_begin(cache, PhantomID(bytes: owner.uuid), now, reuse, matches)

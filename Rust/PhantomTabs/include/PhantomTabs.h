@@ -152,11 +152,29 @@ void phantom_frames_clear(PhantomFrames *);
 void phantom_frames_near(PhantomFrames *, const PhantomID *, size_t count);
 void phantom_frames_touch(PhantomFrames *, uint64_t token);
 void phantom_frames_busy(PhantomFrames *, uint64_t token, bool showing, bool reading);
+// Queue a window's near-set refresh. Window 0 asks only for a fit after
+// thumbnail reads. Drain returns unique keys newest first, 0 last if used.
+bool phantom_frames_queue(PhantomFrames *, uintptr_t window);
+size_t phantom_frames_drain(PhantomFrames *, uintptr_t *windows, size_t capacity);
+// When the final stage detaches, schedule at most one cache-wide wake.
+typedef struct { double wait; bool firm; } PhantomFrameWake;
+double phantom_frames_hidden(PhantomFrames *, uint64_t token, bool reading, double now);
+PhantomFrameWake phantom_frames_wake(PhantomFrames *, double now);
 void phantom_frames_resident(PhantomFrames *, uint64_t token, bool held);
 bool phantom_frames_reduced(PhantomFrames *, uint64_t token, size_t bytes);
 // At most one change per owner. SIZE_MAX indicates insufficient capacity.
 size_t phantom_frames_plan(PhantomFrames *, uint8_t mode, size_t budget, size_t whole, size_t kept,
                            PhantomFrameAction *, size_t capacity);
+
+// Only sanitized site keys enter this queue. Finish every reserved slot,
+// including skipped requests. A negative result means no slot was issued.
+typedef struct PhantomIconQueue PhantomIconQueue;
+PhantomIconQueue *phantom_icon_queue(size_t limit);
+void phantom_icon_queue_free(PhantomIconQueue *);
+intptr_t phantom_icon_offer(PhantomIconQueue *, const uint8_t *site, size_t bytes);
+intptr_t phantom_icon_take(PhantomIconQueue *);
+void phantom_icon_finished(PhantomIconQueue *);
+uint64_t phantom_icon_cutoff(uint64_t *uses, size_t count, size_t limit);
 
 typedef struct { PhantomID id; size_t slot; } PhantomLocation;
 void phantom_index(PhantomLocation *row, size_t count);
@@ -636,6 +654,21 @@ size_t phantom_text_end(const uint64_t *, size_t width, const PhantomArena *);
 // Inputs and both output arrays are disjoint. True means the whole row is plain.
 bool phantom_paint_spans(PhantomCells, size_t cols, const size_t *edges, size_t edge_count,
                          uint8_t *bytes, size_t *lengths);
+// UTF-16 continuation ranges are relative to a single rendered segment.
+typedef struct { size_t start, count; } PhantomContinuation;
+typedef struct { size_t before; uint64_t continuations; } PhantomOrdinalBlock;
+bool phantom_cell_ordinals(size_t units, const PhantomContinuation *ranges, size_t count,
+                           PhantomOrdinalBlock *blocks, size_t capacity);
+
+// Previous snapshot and current PTY line, in screen order. The output
+// prefix is a sequence of exchanges to perform in the returned order.
+typedef struct {
+    uint64_t previous, generation, current, updated;
+    size_t donor, target;
+} PhantomSnapshotMatch;
+size_t phantom_snapshot_scroll(PhantomSnapshotMatch *rows, size_t count, intptr_t old_first,
+                               intptr_t old_trim, intptr_t first, intptr_t trim);
+
 // End is exclusive. Returns the full UTF-8 length, including when capacity
 // was too small. The caller discards the partial result in that case.
 size_t phantom_row_utf8(PhantomCells, const PhantomArena *, size_t start, size_t end,
@@ -677,6 +710,17 @@ typedef struct PhantomCompiled PhantomCompiled;
 PhantomCompiled *phantom_compile_filters(const uint8_t *, size_t, const PhantomFilterSource *, size_t,
                                          size_t per_list, size_t cap, PhantomIsSkip, PhantomFilterResult *);
 void phantom_filters_free(PhantomCompiled *);
+
+// Coarse userscript host eligibility only. The host enforces profile,
+// private mode, trials and the exact per-document URL rules.
+typedef struct PhantomScriptSitesIndex PhantomScriptSitesIndex;
+typedef struct { size_t slot, end; uint8_t kind; } PhantomScriptScope;
+typedef struct { const size_t *slots; size_t count; bool supported; } PhantomScriptHits;
+PhantomScriptSitesIndex *phantom_script_sites_new(const uint8_t *, size_t length,
+                                                   const PhantomScriptScope *, size_t count, size_t records);
+void phantom_script_sites_free(PhantomScriptSitesIndex *);
+// Slots are borrowed until the next lookup or free.
+PhantomScriptHits phantom_script_sites_lookup(PhantomScriptSitesIndex *, const uint8_t *host, size_t length, bool present);
 
 // Trusted top-document urlskip. Spans address the caller's ASCII rule.
 typedef struct { PhantomText name, value; } PhantomSkipOption;
@@ -892,10 +936,14 @@ size_t phantom_saves_take(PhantomSaves *, PhantomSaveStep *, size_t capacity);
 void phantom_saves_finished(PhantomSaves *, const uint8_t *key, size_t size, uint64_t ticket);
 
 typedef struct PhantomSavedNames PhantomSavedNames;
-PhantomSavedNames *phantom_saved_names(const uint8_t *, size_t, const size_t *ends, size_t count);
+typedef struct { size_t key; bool matched; } PhantomSavedOverlap;
+PhantomSavedNames *phantom_saved_index(const uint8_t *, size_t,
+    const size_t *ends, const size_t *keys, size_t count);
 void phantom_saved_names_free(PhantomSavedNames *);
-// Output has one slot per indexed page. Positions are in original tree order.
-size_t phantom_saved_matches(const PhantomSavedNames *, const uint8_t *, size_t, size_t *, size_t capacity);
+// Matches only suppress overlapping places after applying the current window's exclusions.
+size_t phantom_saved_batch(PhantomSavedNames *, const uint8_t *, size_t,
+    const size_t *excluded, size_t excluded_count, PhantomSavedOverlap *places, size_t place_count,
+    size_t *out, size_t capacity);
 
 // Fields are consecutive slices of the catalog. Lists use a zero separator.
 typedef struct { size_t title, words, aliases, layouts, asks; } PhantomCommandEnds;
@@ -926,9 +974,15 @@ bool phantom_poll(double last, double now, bool periodic);
 
 bool phantom_core_gather(PhantomCore *, const PhantomTreeTab *, size_t, const size_t *, size_t,
                          const PhantomID *, size_t, size_t *);
-size_t phantom_core_near(const PhantomCore *, const PhantomID *, size_t visible, size_t count, size_t *, size_t capacity);
+// Allow three slots per visible ID plus two for the window's recent tabs.
+size_t phantom_core_near(const PhantomCore *, const PhantomID *, size_t visible, size_t *, size_t capacity);
 
 bool phantom_core_splice(PhantomCore *, size_t previous, size_t at, size_t removed, const PhantomRecord *, size_t added);
+// The object identity tokens in this slice are borrowed for this edit only.
+typedef struct { PhantomID id; uintptr_t outgoing, incoming; } PhantomRowMove;
+bool phantom_core_reorder(PhantomCore *, size_t total, size_t start, const PhantomRowMove *, size_t count);
+typedef struct { size_t pins, kept, loose; } PhantomRowCounts;
+PhantomRowCounts phantom_core_counts(const PhantomCore *);
 size_t phantom_core_place(const PhantomCore *, size_t source, bool paired, bool at_end);
 void phantom_core_left(PhantomCore *, const PhantomID *, size_t limit);
 void phantom_core_unlisted(PhantomCore *, const PhantomID *, size_t count);
@@ -947,6 +1001,11 @@ typedef struct { uint8_t title, pose; bool running, unseen; } PhantomDisplayResu
 PhantomDisplayResult phantom_display_event(PhantomDisplayState *, PhantomDisplayEvent, bool active);
 bool phantom_display_same_title(const uint8_t *input, size_t length, const uint8_t *shown,
                                  size_t size, uint8_t (*classify)(uint32_t));
+
+// Borrow a Darwin vnode path and the displayed UTF-8 folder. -1 means unchanged.
+intptr_t phantom_watch_directory(const void *path, size_t capacity, const uint8_t *shown, size_t length);
+bool phantom_watch_refresh(PhantomDisplayState previous, int32_t group, uint8_t status,
+                           bool command, bool assigning, bool title_changed);
 
 // Navigation rules own only normalized rule bytes. host and end are exclusive
 // offsets. Patterns occupy the second slice. Order maps display to source.
@@ -976,6 +1035,23 @@ bool phantom_media_settle(PhantomMediaState *, uint8_t channel, uint64_t ticket)
 PhantomMediaTracks phantom_media_tracks(PhantomMediaState *, double now, double length, bool empty, bool near);
 void phantom_media_reset(PhantomMediaState *, bool progress_only);
 
+// Reconcile a native duration or a page clock without crossing native
+// titles, artwork, URLs or view handles over the boundary.
+typedef struct {
+    double duration, elapsed, stamp, behind, span;
+    bool playing, live, ad, quiet, catching, loops, next, previous;
+} PhantomTuneClock;
+typedef struct {
+    double elapsed, duration, edge, start;
+    bool live, ad, muted, waiting, loops, next, previous;
+} PhantomTuneReading;
+typedef struct {
+    PhantomTuneClock clock;
+    bool changed, page_media;
+} PhantomTuneUpdate;
+PhantomTuneUpdate phantom_tune_page(PhantomTuneClock, PhantomTuneReading, double now, double near_edge);
+PhantomTuneUpdate phantom_tune_native(PhantomTuneClock, double duration, bool page_media);
+
 // Folder slots identify live objects for this refresh only. SIZE_MAX
 // means no folder or parent. Rust writes the settled memberships in place.
 typedef struct { size_t parent; bool today, ordinary, permanent, live; } PhantomFolderNode;
@@ -987,6 +1063,19 @@ typedef struct {
 typedef struct { bool changes, line, keeping; size_t tasks; } PhantomFolderSummary;
 PhantomFolderSummary phantom_folder_settle(PhantomFolderNode *, size_t nodes, PhantomFolderMember *, size_t count,
                                            const PhantomPair *, size_t pairs, size_t depth);
+
+typedef struct { size_t start, count; } PhantomSlotSpan;
+typedef struct {
+    PhantomID id;
+    PhantomSlotSpan path, today;
+    size_t run, slot;
+    bool kept, shown, more;
+} PhantomSlotTab;
+typedef struct { PhantomSlotSpan ahead, tail; size_t slot; } PhantomSlotFolder;
+typedef struct { PhantomSlotSpan block, today; size_t line, new_tab, line_rows; } PhantomSlotPlan;
+bool phantom_folder_slots(PhantomSlotTab *, size_t count, PhantomSlotFolder *, size_t folders,
+                          const size_t *paths, size_t length, const PhantomPair *, size_t pairs,
+                          PhantomSlotPlan plan);
 
 // Ctrl+Tab freezes value records in Rust. A deck's hits remain valid until
 // open, drop or free. A page change retires its outstanding picture tickets.

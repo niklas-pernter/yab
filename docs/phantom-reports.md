@@ -31,6 +31,10 @@ The PTY, shell process and view continue to belong to the tab.
    whether a completion can be unseen. Only then does the host check
    window visibility. Owner lookup uses each browser's existing tab index.
    Swift retains key window, split visibility and activation decisions.
+   [Rust](../Rust/PhantomTabs/src/watch_updates.rs) compares the sampled
+   folder bytes before Swift decodes a new path. Progress messages still
+   publish when a tab's title and status stay the same. A change of title
+   owner or a pending completion triggers a fresh display check.
 6. The Rust title filter removes controls, invisible formatting and leading
    spinner symbols. For non-ASCII characters it asks Swift for the Unicode
    category, keeping the host's definitions. A change to progress or a

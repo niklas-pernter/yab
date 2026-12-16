@@ -2052,7 +2052,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
             #if PHANTOM_RUST
             if oldValue != kept {
                 shapeWatch?.dirty = true
-                updateCoreRows(activityChanged: bench)
+                updateCoreRows(keptChanged: true, activityChanged: bench)
             }
             #endif
             if oldValue != kept { settleHome() }

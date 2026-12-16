@@ -2,7 +2,7 @@
 //! names. These indexes never hold a browser object, query or history entry.
 use super::{read, search::score, write};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::{collections::BTreeMap, ptr, str};
+use std::{ptr, str};
 
 pub(super) fn tokens(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
     bytes
@@ -167,109 +167,6 @@ pub(super) unsafe fn rank_pages(
     result
 }
 
-// Each prefix range contains the postings for all words with that prefix.
-// A slot may occur under several words, but advances only once per term.
-pub struct SavedNames {
-    words: BTreeMap<Vec<u8>, Vec<usize>>,
-    count: usize,
-}
-
-impl SavedNames {
-    fn build(bytes: &[u8], ends: &[usize]) -> Option<Self> {
-        let mut words = BTreeMap::<Vec<u8>, Vec<usize>>::new();
-        let mut start = 0;
-        for (slot, &end) in ends.iter().enumerate() {
-            for word in tokens(bytes.get(start..end)?) {
-                let hits = words.entry(word.to_vec()).or_default();
-                if hits.last() != Some(&slot) {
-                    hits.push(slot);
-                }
-            }
-            start = end;
-        }
-        (start == bytes.len()).then_some(Self {
-            words,
-            count: ends.len(),
-        })
-    }
-
-    fn find(&self, query: &[u8], out: &mut [usize]) -> usize {
-        let mut progress = vec![0usize; self.count];
-        let mut terms = 0;
-        for prefix in tokens(query) {
-            let mut any = false;
-            for (word, slots) in self.words.range(prefix.to_vec()..) {
-                if !word.starts_with(prefix) {
-                    break;
-                }
-                for &slot in slots {
-                    if progress[slot] == terms {
-                        progress[slot] += 1;
-                        any = true;
-                    }
-                }
-            }
-            if !any {
-                return 0;
-            }
-            terms += 1;
-        }
-        if terms == 0 {
-            return 0;
-        }
-        let mut used = 0;
-        for (slot, n) in progress.into_iter().enumerate() {
-            if n == terms {
-                out[used] = slot;
-                used += 1;
-            }
-        }
-        used
-    }
-}
-
-/// # Safety
-/// Supply readable bytes and count exclusive end offsets. The returned
-/// index owns its data and must be released once.
-#[no_mangle]
-pub unsafe extern "C" fn phantom_saved_names(
-    text: *const u8,
-    n: usize,
-    ends: *const usize,
-    count: usize,
-) -> *mut SavedNames {
-    SavedNames::build(read(text, n), read(ends, count))
-        .map_or(ptr::null_mut(), |index| Box::into_raw(Box::new(index)))
-}
-
-/// # Safety
-/// Pass a live, exclusively owned index or null.
-#[no_mangle]
-pub unsafe extern "C" fn phantom_saved_names_free(index: *mut SavedNames) {
-    if !index.is_null() {
-        drop(Box::from_raw(index));
-    }
-}
-
-/// # Safety
-/// Lend a live index, query bytes and a distinct array of capacity slots.
-#[no_mangle]
-pub unsafe extern "C" fn phantom_saved_matches(
-    index: *const SavedNames,
-    query: *const u8,
-    q: usize,
-    out: *mut usize,
-    capacity: usize,
-) -> usize {
-    let Some(index) = index.as_ref() else {
-        return 0;
-    };
-    if capacity < index.count {
-        return 0;
-    }
-    index.find(read(query, q), write(out, capacity))
-}
-
 #[repr(C)]
 pub struct CommandEnds {
     title: usize,
@@ -376,52 +273,6 @@ mod tests {
             assert!(!hits.named);
             assert!(!out[..hits.count].contains(&0));
         }
-    }
-
-    #[test]
-    fn prefix_postings_intersect_with_repeats_and_preserve_page_order() {
-        let pages = [
-            "new news now",
-            "now.now",
-            "new",
-            "",
-            "news new",
-            "next new post",
-            "99.net",
-        ];
-        let mut input = String::new();
-        let ends: Vec<_> = pages
-            .iter()
-            .map(|p| {
-                input.push_str(p);
-                input.len()
-            })
-            .collect();
-        let index = SavedNames::build(input.as_bytes(), &ends).unwrap();
-        for q in [
-            "n", "n n", "new.ne", "new.news", "9", "99-n", "net", "!!", "", "new pos", "z", "ew",
-        ] {
-            let query: Vec<_> = tokens(q.as_bytes()).collect();
-            let expected: Vec<_> = (0..pages.len())
-                .filter(|&i| {
-                    !query.is_empty()
-                        && query
-                            .iter()
-                            .all(|w| tokens(pages[i].as_bytes()).any(|t| t.starts_with(w)))
-                })
-                .collect();
-            let mut out = vec![usize::MAX; pages.len()];
-            let n = index.find(q.as_bytes(), &mut out);
-            assert_eq!(&out[..n], expected.as_slice(), "{q}");
-        }
-        let mut out = [42; 2];
-        let n =
-            unsafe { phantom_saved_matches(&index, b"n".as_ptr(), 1, out.as_mut_ptr(), out.len()) };
-        assert_eq!(n, 0);
-        assert_eq!(out, [42; 2]);
-        assert!(SavedNames::build(b"ab", &[2, 1]).is_none());
-        assert!(SavedNames::build(b"ab", &[3]).is_none());
-        assert!(SavedNames::build(b"ab", &[1]).is_none());
     }
 
     #[test]
