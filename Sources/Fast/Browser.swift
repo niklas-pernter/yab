@@ -4205,7 +4205,12 @@ final class Browser: NSObject, ObservableObject, Relaying {
         let tab = blankTab()
         prepare(tab)
         spare = tab
-        DispatchQueue.main.asyncAfter(deadline: .now() + (tab.warmsSoon ? 0.05 : 1)) { [weak self, weak tab] in
+        #if PHANTOM_RUST
+        let delay = PhantomPageActivation.delay(initial: true, fast: tab.warmsSoon)
+        #else
+        let delay: TimeInterval = tab.warmsSoon ? 0.05 : 1
+        #endif
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak tab] in
             guard let tab, self?.spare === tab, !Headless.hidden else { return }
             tab.warm()
         }
@@ -4214,8 +4219,13 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// The spare tab, for a page going into this space's own store, or for
     /// something that needs a tab while none is in front.
     private func takeSpare(for url: URL? = nil) -> Tab? {
+        #if PHANTOM_RUST
+        guard let tab = spare, tab.store === Spaces.store(for: spaceID), tab.spareFits(url),
+              url.map({ PhantomPageActivation.canTake($0) }) ?? true else { return nil }
+        #else
         guard let tab = spare, tab.store === Spaces.store(for: spaceID), tab.spareFits(url),
               url.map({ Browser.extensionConfiguration(for: $0) == nil && !ArtifactPages.isPage($0) }) ?? true else { return nil }
+        #endif
         spare = nil
         if #available(macOS 15.4, *) { ContentWarm.release(tab.webKitOnly("WebKit native page lifecycle", build: false)) }
         keepSpare()
@@ -4243,9 +4253,15 @@ final class Browser: NSObject, ObservableObject, Relaying {
 
     private func wakeInSpare(_ tab: Tab) {
         guard tab.engineKind == .webKit else { WebKitOnly.note("WebKit related process warming", engine: tab.engineKind); return }
+        #if PHANTOM_RUST
+        guard Browser.wakesInSpare, tab.webKitOnly("WebKit native page lifecycle", build: false) == nil, !tab.shy,
+              let spare, let view = spare.webKitOnly("WebKit native page lifecycle", build: false),
+              spare.store === tab.store, let url = tab.pending, PhantomPageActivation.canBorrow(url) else { return }
+        #else
         guard Browser.wakesInSpare, tab.webKitOnly("WebKit native page lifecycle", build: false) == nil, !tab.shy, let spare, let view = spare.webKitOnly("WebKit native page lifecycle", build: false),
               spare.store === tab.store, let url = tab.pending, Browser.extensionConfiguration(for: url) == nil,
               ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return }
+        #endif
         if #available(macOS 15.4, *), tab.carriesExtensions != spare.carriesExtensions { return }
         self.spare = nil
         // Held until the page is under way: its own page closed sooner, the
@@ -4275,7 +4291,11 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // 130 ms on the tab's opening path. A 1.5 s debounce never replenishes
         // the spare during successive opens; prepare it while the current
         // page loads. renewSpare still waits for its first real document.
+        #if PHANTOM_RUST
+        let delay = PhantomPageActivation.delay(initial: false, fast: active?.warmsSoon == true, override: seconds)
+        #else
         let delay = seconds ?? (active?.warmsSoon == true ? 0.25 : 1.5)
+        #endif
         let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated { self?.renewSpare() }
         }
@@ -4286,10 +4306,17 @@ final class Browser: NSObject, ObservableObject, Relaying {
     private func renewSpare() {
         spareTimer = nil
         // Saving power, or for agents only: no process kept for nobody.
+        #if PHANTOM_RUST
+        let plan = PhantomPageActivation.renew(hidden: Headless.hidden, saving: Thrift.on,
+                                              reaching: (active?.builtPage as? ChromiumPage)?.reachingFirstDocument == true)
+        if plan.discard { return dropSpare() }
+        if plan.retry > 0 { return keepSpare(in: plan.retry) }
+        #else
         guard !Headless.hidden, !Thrift.on else { return dropSpare() }
         // A spare's window and agents go through the helper ahead of a page
         // still on its way to its first document: 100 ms of a cold start's 570.
         if (active?.builtPage as? ChromiumPage)?.reachingFirstDocument == true { return keepSpare(in: 0.5) }
+        #endif
         let store = Spaces.store(for: spaceID)
         if let spare, spare.store === store {
             OpenTrace.time("spare.build") { spare.warm() }
@@ -4400,6 +4427,27 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // Picked while its row waits for its page's frames: the row now.
         if waitingRow?.tab == tab.id { putWaitingRow() }
         // The mail pin is the door to mail's space, never a page of its own.
+        #if PHANTOM_RUST
+        let pick = PhantomPageActivation.pick(
+            mail: tab.pin != nil && !inMail && MailPage.isMail(tab.pending ?? tab.address),
+            current: tab.id == activeID, pending: switchPending != nil, asleep: tab.asleep)
+        switch pick {
+        case .ignore:
+            return
+        case .mail:
+            enterMail()
+            return
+        case .cancel:
+            let stage = heldStage
+            releaseSwitch()
+            if let stage, let page = tab.builtPage { stage.show(page, of: tab.id, tab: tab) }
+            return
+        case .handoff:
+            if Browser.handMade, BrowserWindows.shared.handOff(tab, to: self) { return }
+        case .activate:
+            break
+        }
+        #else
         if tab.pin != nil, !inMail, MailPage.isMail(tab.pending ?? tab.address) {
             enterMail()
             return
@@ -4416,6 +4464,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // Asleep here, awake in another window: that page comes here, the
         // same one, never a second copy loading (BrowserWindows.handOff).
         if tab.asleep, Browser.handMade, BrowserWindows.shared.handOff(tab, to: self) { return }
+        #endif
         Lag.shared.begin(.tabSwitch)
         // A hand's switch, a click or a key, for Split View's hint: back and
         // forth between two tabs (Teach.swift). ⌃Tab lands as ⌃ is let go.
@@ -4436,18 +4485,31 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // row, the bar, the colors: 30-50 ms of the main thread) waits until
         // the page has drawn its first frame there, which it couldn't while
         // that redraw held the thread its frames go through. 80 ms at most.
-        if early, Narrow.deferSwitch, let web = tab.webKitOnly("WebKit native page lifecycle", build: false) {
+        #if PHANTOM_RUST
+        let frame = PhantomPageActivation.frame(early: early)
+        let holdWeb = frame.webkit
+        let timeout = frame.timeout
+        #else
+        let holdWeb = early && Narrow.deferSwitch
+        let timeout = 0.08
+        #endif
+        if holdWeb, let web = tab.webKitOnly("WebKit native page lifecycle", build: false) {
             let attempt = holdSwitch(to: tab.id, on: web.superview as? StageView)
             let finish = { [weak self, weak tab] in
                 guard let self, let tab, self.hold.holds(tab.id, attempt: attempt) else { return }
                 self.finishSelect(tab)
             }
             StageView.afterNextDrawing(web) { DispatchQueue.main.async { finish() } }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { finish() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { finish() }
             return
         }
         // The same for a Chromium page: the redraw waits until the helper has it in front.
-        if Narrow.deferSwitch, !LinkGap.cut("chromium.defer"), let page = tab.builtPage as? ChromiumPage,
+        #if PHANTOM_RUST
+        let holdChromium = frame.chromium
+        #else
+        let holdChromium = Narrow.deferSwitch
+        #endif
+        if holdChromium, !LinkGap.cut("chromium.defer"), let page = tab.builtPage as? ChromiumPage,
            let stage = early ? page.superview as? StageView : StageView.earlyChromium(from: active, to: tab,
                single: stagePair == nil && !splitBook.frozen && stages.compactMap { $0 }.count == 1 && pair(of: tab.id) == nil) {
             let attempt = holdSwitch(to: tab.id, on: stage)
@@ -4456,10 +4518,14 @@ final class Browser: NSObject, ObservableObject, Relaying {
                 self.finishSelect(tab)
             }
             page.afterShown { DispatchQueue.main.async { finish() } }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { finish() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { finish() }
             return
         }
+        #if PHANTOM_RUST
+        let previous = Store.phantom && frame.capture ? active : nil
+        #else
         let previous = Store.phantom && !early ? active : nil
+        #endif
         finishSelect(tab)
         if let previous, activeID == tab.id, stagePair == nil, !splitBook.frozen,
            stages.compactMap({ $0 }).count == 1, pair(of: tab.id) == nil {
@@ -7676,8 +7742,12 @@ final class Browser: NSObject, ObservableObject, Relaying {
         }
         let targets = MenuCommands.targets(in: self)
         if words.isEmpty { return commands.map(\.0) + pageMatches.map(\.0) + targets.map(\.offer) }
-        return (commands + pageMatches + targets.compactMap { target in target.score(words).map { (target.offer, $0) } })
-            .sorted { $0.1 > $1.1 }.map(\.0)
+        let scored = commands + pageMatches + targets.compactMap { target in target.score(words).map { (target.offer, $0) } }
+        #if PHANTOM_RUST
+        return PhantomOffers.ranked(scored).map(\.0)
+        #else
+        return scored.sorted { $0.1 > $1.1 }.map(\.0)
+        #endif
     }
 
     /// Run from the compact card's list, a command that has keys says them
@@ -7812,11 +7882,15 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // a list longer than a glance is read, not chosen from. Never
         // without the place the ending finishes, that is Return's row.
         let whole = ending.map { (typed + $0).lowercased() }
+        #if PHANTOM_RUST
+        let places = PhantomOffers.places(found, already: already, open: open.count, whole: whole)
+        #else
         var places = found.filter { !already.contains($0.key) }
         while places.count > max(2, 5 - open.count),
               let last = places.lastIndex(where: { $0.key != whole }) {
             places.remove(at: last)
         }
+        #endif
         // A place for certain, or a bare name with a port, nas:5000, which
         // reads as words too: it leads, and the search is still offered.
 
@@ -7849,23 +7923,28 @@ final class Browser: NSObject, ObservableObject, Relaying {
                 things.append((Suggestion(key: page.title, title: "Settings", url: nil, kind: .setting(page),
                                           settingAnchor: page.fieldItem(text)?.id), score - 0.6))
             }
-            things.sort { $0.1 > $1.1 }
         }
+        #if PHANTOM_RUST
+        let ranked = PhantomOffers.ranked(things)
+        #else
+        things.sort { $0.1 > $1.1 }
+        let ranked = things
+        #endif
         commandsSpan?.end()
         // Named outright, the words begin its title, it goes above the
         // places, and Return does it. Otherwise it waits under them.
         // Two letters are too few to mean anything, except a layout's own
         // short name, "sf" or "ny", when no address of yours begins with it.
-        let short = things.first.map { thing in
+        let short = ranked.first.map { thing in
             if case .command(let command) = thing.0.kind { return command.arranges && thing.1 >= 3 }
             return false
         } ?? false
-        let pasteNamed = things.first { thing in
+        let pasteNamed = ranked.first { thing in
             guard case .command(.pasteAndMatchStyle) = thing.0.kind else { return false }
             return Command.pasteAndMatchStyle.namedExactly(text)
         }?.0
         let named = pasteNamed ?? (ending == nil && (text.count >= 3 || short)
-            ? things.first.flatMap { thing -> Suggestion? in
+            ? ranked.first.flatMap { thing -> Suggestion? in
                 guard thing.1 >= 2 else { return nil }
                 // A page open or visited that the words name comes first: a
                 // command leads over it only called by its whole name. "ins"
@@ -7898,12 +7977,12 @@ final class Browser: NSObject, ObservableObject, Relaying {
                 return thing.0
             }
             : nil)
-        var rest = Array(things.map(\.0).filter { $0 != named }.prefix(named == nil ? 2 : 1))
+        var rest = Array(ranked.lazy.map(\.0).filter { $0 != named }.prefix(named == nil ? 2 : 1))
         // A short exact action can also prefix a field place, such as Add
         // and Addresses. The place replaces `named` below, so retain the
         // action even when it was selected as that named row. Otherwise
         // exact-name ranking has no row to restore. Return keeps its choice.
-        if let exactCommand, let exact = things.first(where: { $0.0.kind == .command(exactCommand) })?.0,
+        if let exactCommand, let exact = ranked.first(where: { $0.0.kind == .command(exactCommand) })?.0,
            (exact != named || placeNamed != nil), !rest.contains(exact) { rest.insert(exact, at: 0) }
         // Its title begun, five letters in: meant, though Return still takes
         // the search. It waits above the places rather than under them.
@@ -7956,6 +8035,10 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // A remote tab has two destinations: a new copy here and an
         // explicit jump to its existing Space. Keeping only the jump row
         // made selecting a title match leave the Space that asked for it.
+        #if PHANTOM_RUST
+        let remoteCopies = PhantomOffers.append(openElsewhere, places: places, already: already,
+                                                 copies: asked == .tab && FieldUnder.shared.tabs, to: &list)
+        #else
         var remoteDestinations = Set<String>()
         var remoteCopies: [Suggestion] = []
         for remote in openElsewhere {
@@ -7974,6 +8057,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         list += places.filter { offer in
             offer.url.map { !remoteDestinations.contains(History.key(for: $0)) } ?? true
         }
+        #endif
         list += rest.filter { !begun.contains($0) }.map { FieldPlace.row(for: $0, in: self) }
         list += own.rest
         var listed = Set<String>()
@@ -8156,6 +8240,12 @@ final class Browser: NSObject, ObservableObject, Relaying {
             list.insert(sum, at: 0)
             lead = 0
         }
+        #if PHANTOM_RUST
+        let suggested = eligible ? SearchSuggestions.rows(searchSuggestions.items) { engine.url(for: $0) } : []
+        let readable = (fieldGuest ?? active).map { $0.readable || $0.reader } ?? false
+        (list, lead) = PhantomOffers.order(suggested, into: list, lead: lead, readable: readable,
+                                            command: exactCommand, target: exactTarget?.id, page: exactPage?.id)
+        #else
         if eligible {
             let suggested = SearchSuggestions.rows(searchSuggestions.items) { engine.url(for: $0) }
             // A few of them, under the words, Ask and Task, and the pages
@@ -8181,6 +8271,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             list.insert(list.remove(at: row), at: 0)
             lead = leading.flatMap { id in list.firstIndex { $0.id == id } }
         }
+        #endif
         // A row that was picked stops being the right row the moment the
         // question changes.
         MainBudget.chunk("field.answer") { answer(list, ending: ending, lead: lead, picked: nil) }

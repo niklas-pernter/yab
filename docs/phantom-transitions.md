@@ -18,6 +18,14 @@ same order during a keyboard walk, even if a page gets a newer timestamp.
 On repeated closes the opener and nearest eligible neighbors take priority.
 Swift checks live access before selecting a page.
 
+The [activation policy](../Rust/PhantomTabs/src/page_activation.rs)
+distinguishes a repeated selection, a canceled switch, a Mail pin and
+a sleeping page eligible for a window handoff. It also decides when
+to wait for a frame and when to warm or drop a spare page. The
+[bridge](../Sources/Fast/PhantomPageActivation.swift) leaves data store
+identity, native view ownership and extension compatibility with the
+browser. A page borrowing a spare WebKit process must use HTTP or HTTPS.
+
 For a [space transfer](../Rust/PhantomTabs/src/transitions.rs), Swift
 provides the current access decisions and folder identities. Rust expands
 the selection by split partner, checks which subtrees are moving in full

@@ -53,7 +53,11 @@ enum SiteProcesses {
 
     /// Chrome's: half the memory over an estimated 85 MB a renderer, between 3 and 82.
     nonisolated static func limit(memory: UInt64) -> Int {
+        #if PHANTOM_RUST
+        PhantomPageProcesses.limit(memory: memory)
+        #else
         Int(min(82, max(3, memory / 2 / (85 << 20))))
+        #endif
     }
 
     /// The view a page for `url` in `store` should share a process with, or
@@ -61,6 +65,13 @@ enum SiteProcesses {
     static func sibling(for url: URL?, store: WKWebsiteDataStore) -> WKWebView? {
         guard on, let wanted = site(of: url), !mediaSites.contains(wanted) else { return nil }
         guard let all = processesAtLimit() else { return nil }
+        #if PHANTOM_RUST
+        // The ranking never grants sharing. A view still swapping away
+        // from another site rules out its entire process.
+        return PhantomPageProcesses.sibling(all, limit: limit,
+                                             site: { site(of: $0.url) == wanted },
+                                             store: { $0.configuration.websiteDataStore === store })
+        #else
         var best: (view: WKWebView, load: Int)?
         for views in all {
             guard let view = views.first(where: { site(of: $0.url) == wanted && $0.configuration.websiteDataStore === store })
@@ -71,6 +82,7 @@ enum SiteProcesses {
             if best == nil || views.count < best!.load { best = (view, views.count) }
         }
         return best?.view
+        #endif
     }
 
     /// Sites a page of which had media, this run: their next pages get

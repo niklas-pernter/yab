@@ -1,10 +1,19 @@
 # The command field in Yab Phantom
 
-[Browser](../Sources/Fast/Browser.swift) still composes the final list of
-tabs, places, actions, settings and suggestions. It calls the
-[Rust field code](../Rust/PhantomTabs/src/field.rs) through two bridges,
+[Browser](../Sources/Fast/Browser.swift) collects eligible tabs, places,
+actions, settings and suggestions. It calls the
+[Rust field code](../Rust/PhantomTabs/src/field.rs) through
 [page names](../Sources/Fast/PhantomField.swift) and the
 [command catalog](../Sources/Fast/Query.swift).
+
+The [result planner](../Rust/PhantomTabs/src/offers.rs) ranks actions,
+keeps the inline completion during trimming, and pairs a jump into
+another space with at most one local copy of that destination. It merges
+web results behind open tabs and bookmarks. Exact commands move to the
+top while Return keeps its own selection. The
+[bridge](../Sources/Fast/PhantomOffers.swift) assigns temporary integer
+keys using native URL and string comparisons. The planner receives
+keys, scores and flags, and returns positions in the original lists.
 
 ## What is reused between keystrokes
 

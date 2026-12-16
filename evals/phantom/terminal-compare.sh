@@ -1,13 +1,18 @@
 #!/bin/bash
 # Keep the same pinned SwiftTerm, Rust parsers and compiler settings on
 # both sides. Compare status storage by default, printing with --grid,
-# screen edits with --screen or scrollback layout with --resize.
+# screen edits with --screen, row scrolling with --scroll or resize with --resize.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 out=build/phantom-scheduling/terminal-compare
 reference=--reference-store
 measure=--measure
-if [ "${1:-}" = --resize ]; then
+if [ "${1:-}" = --scroll ]; then
+    shift
+    out="$out-scroll"
+    reference=--reference-scroll
+    measure=--scroll
+elif [ "${1:-}" = --resize ]; then
     shift
     out="$out-resize"
     reference=--reference-resize
@@ -62,6 +67,9 @@ if [ "${1:-}" != --skip-build ]; then
         fi
         if [ "$mode" = after ] || { [ "$reference" != --reference-grid ] && [ "$reference" != --reference-screen ]; }; then
             expected="$expected _phantom_advance_line _phantom_line_shift _phantom_rotate_lines _phantom_shift_columns _phantom_erase_protected"
+            if [ "$mode" = after ] || [ "$reference" != --reference-scroll ]; then
+                expected="$expected _phantom_scroll _phantom_scroll_feed _phantom_mark_payloads"
+            fi
         fi
         if [ "$symbols" != "$(printf '%s\n' $expected | sort)" ]; then
             echo "Unexpected SwiftTerm imports for $mode: $symbols" >&2

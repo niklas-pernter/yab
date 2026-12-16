@@ -20,7 +20,8 @@ final class Sink: TerminalDelegate {
 let sink = Sink()
 let measureScreen = CommandLine.arguments.contains("--screen")
 let measureResize = CommandLine.arguments.contains("--resize")
-if measureScreen || measureResize || CommandLine.arguments.contains("--grid") {
+let measureScroll = CommandLine.arguments.contains("--scroll")
+if measureScreen || measureResize || measureScroll || CommandLine.arguments.contains("--grid") {
     let paired = CommandLine.arguments.contains("--paired")
     func cpu() -> UInt64 {
         var t = timespec()
@@ -33,6 +34,9 @@ if measureScreen || measureResize || CommandLine.arguments.contains("--grid") {
         for iteration in 0..<(paired ? 26 : 10) {
             if paired && readLine() == nil { exit(0) }
             let session = Terminal(delegate: sink, options: TerminalOptions(cols: 100, rows: 24, scrollback: 4096))
+            if name == "footer" {
+                session.feed(text: "\u{1b}[24;1Hfixed footer\u{1b}[1;18r")
+            }
             func feed() {
                 for start in stride(from: 0, to: payload.count, by: 4096) {
                     session.feed(buffer: payload[start..<min(start + 4096, payload.count)])
@@ -48,6 +52,7 @@ if measureScreen || measureResize || CommandLine.arguments.contains("--grid") {
             let elapsed = (paired ? cpu() : DispatchTime.now().uptimeNanoseconds) - begin
             let text = String(decoding: session.getBufferAsData(encoding: .utf8), as: UTF8.self)
             precondition(text.contains("end of output") && (measureScreen || text.count > 1024))
+            if name == "footer" { precondition(text.contains("fixed footer")) }
             if paired {
                 print(name, iteration, elapsed)
                 fflush(stdout)
@@ -60,6 +65,11 @@ if measureScreen || measureResize || CommandLine.arguments.contains("--grid") {
 
     let code = "    let task = try await run(workspace: current, cwd: folder, options: [.debug])"
     let mixed = "│ ✓ src/commands/サンプル.swift │ +135 −92 │ compiling “café” ━━━━━━━━━━━━━━━━━━━━ 75%"
+    if measureScroll {
+        gridCost("stream", code)
+        gridCost("footer", code)
+        exit(0)
+    }
     if measureResize {
         gridCost("resize", mixed + code, resize: true)
         exit(0)
@@ -478,6 +488,57 @@ for mode in 0..<4 {
     }
 }
 print("screens", screens)
+
+// When output scrolls above a footer, full rings evict a row before
+// inserting the new one. Compare the retained text and both damage ranges
+// at every physical offset, including growing and alternate screens.
+var scrolls = 0
+for history in [0, 1, 7, 31] {
+    for bottom in [2, 4, 7] {
+        for alternate in [false, true] {
+            let session = Terminal(delegate: sink, options: TerminalOptions(cols: 20, rows: 7, scrollback: history))
+            if alternate { session.feed(text: "\(csi)?1049h") }
+            for i in 1...7 { session.feed(text: "\(csi)\(i);1Hfixed-\(i) 🧰") }
+            session.feed(text: "\(csi)1;\(bottom)r\(csi)\(bottom);1H")
+            for i in 0..<48 {
+                session.clearUpdateRange()
+                let text = i % 4 == 0 ? "wide 中 " + String(repeating: "x", count: 18) : "code"
+                session.feed(text: "\r\(text) \(i)\r\n")
+                let frame = session.makeRenderSnapshot(scope: .dirty)
+                let buffer = session.getBufferAsData(encoding: .utf8)
+                print("scroll", scrolls, session.buffer.totalLinesTrimmed, session.getTopVisibleRow(),
+                      frame.dirtyRange?.startY ?? -1, frame.dirtyRange?.endY ?? -1,
+                      frame.scrollDirtyRange?.startY ?? -1, frame.scrollDirtyRange?.endY ?? -1,
+                      buffer.base64EncodedString())
+                if bottom < 7 {
+                    precondition(session.getText(col: 0, row: 6) == "f")
+                }
+                scrolls += 1
+            }
+        }
+    }
+}
+print("scrolls", scrolls)
+
+// More than one batch of physical slots. Collect while the normal ring
+// is parked, then resolve every surviving link by its absolute row.
+let links = Terminal(delegate: sink, options: TerminalOptions(cols: 12, rows: 6, scrollback: 160))
+for i in 0..<210 {
+    links.feed(text: "\u{1b}]8;;https://links.test/\(i)\u{7}x\u{1b}]8;;\u{7}\r\n")
+}
+links.feed(text: "\(csi)?1049h\(csi)H\u{1b}]8;;https://alt.test/\u{7}y\u{1b}]8;;\u{7}")
+links.garbageCollectPayload()
+precondition(links.getCharData(col: 0, row: 0)?.getPayload() as? String == ";https://alt.test/")
+links.feed(text: "\(csi)?1049l")
+links.garbageCollectPayload()
+var surviving = 0
+for i in 0..<210 {
+    guard let line = links.getScrollInvariantLine(row: i) else { continue }
+    precondition(line[0].getPayload() as? String == ";https://links.test/\(i)")
+    surviving += 1
+}
+precondition(surviving > 128)
+print("links", surviving)
 
 // Exercise batches that end exactly at capacity and immediately before
 // a mode change. Replaying every byte separately splits every CR/LF pair.

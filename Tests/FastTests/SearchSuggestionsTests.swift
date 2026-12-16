@@ -13,6 +13,39 @@ struct SearchSuggestionsTests {
         (1...count).map { row("cloudflare \($0)", .suggested) }
     }
 
+    @MainActor @Test func canonicallyEquivalentPastSearchesLeaveTheOriginalLeadInPlace() {
+        let list = [row("coffee", .search), row("CAFÉ", .asked), row("saved.example", .open)]
+        let web = suggestions(4) + [row("cafe\u{301}", .suggested)]
+        let result = SearchSuggestions.merge(web, into: list, lead: 2)
+        #expect(result.list.map(\.kind) == [.search, .open, .suggested, .suggested, .suggested, .suggested])
+        #expect(result.lead == 1)
+    }
+
+    #if PHANTOM_RUST
+    @MainActor @Test func exactImportRanksFirstWithoutTakingReturnFromSearch() {
+        let list = [row("import", .search), row("article.example", .visited), row("Reader", .command(.reader)),
+                    row("Import", .command(.importYabPasswords))]
+        let result = PhantomOffers.order(suggestions(2), into: list, lead: 0, readable: true, command: .importYabPasswords)
+        #expect(result.list.map(\.kind) == [.command(.importYabPasswords), .search, .command(.reader), .visited, .suggested, .suggested])
+        #expect(result.lead == 1)
+    }
+
+    @MainActor @Test func twoRemoteJumpsShareOneLocalBookmarkCopy() {
+        let url = URL(string: "https://example.test/shared")!
+        let saved = Suggestion(key: History.key(for: url), title: "My bookmark", url: url, kind: .visited, bookmarked: true)
+        let jumps = ["One", "Two"].map { Suggestion(key: $0, title: "", url: url, kind: .open, tab: UUID(), space: UUID()) }
+        var list: [Suggestion] = []
+        let copies = PhantomOffers.append(jumps, places: [saved], already: [], copies: true, to: &list)
+        #expect(copies.count == 1)
+        #expect(copies.first?.bookmarked == true && copies.first?.opensHere == true)
+        #expect(list.map(\.title) == ["My bookmark", "", ""])
+        #expect(list.compactMap(\.tab) == jumps.compactMap(\.tab))
+        list.removeAll()
+        let blocked = PhantomOffers.append(jumps, places: [], already: [saved.key], copies: true, to: &list)
+        #expect(blocked.isEmpty && list == jumps)
+    }
+    #endif
+
     @MainActor @Test func historyAndAskComeBeforeAFewSuggestions() {
         // #108: "cloudflare" listed ten completions before Ask and the
         // dashboard the user goes to.

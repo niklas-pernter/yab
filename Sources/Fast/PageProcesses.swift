@@ -36,11 +36,17 @@ enum PageProcesses {
     /// WebKit without it.
     static func census() -> [Process]? {
         dispatchPrecondition(condition: .onQueue(.main))
+        #if PHANTOM_RUST
+        let remote = PhantomPageProcesses.groups(ChromiumProcess.shared.livePages, pid: { $0.contentProcess }).map { group in
+            Process(pid: group.pid, views: group.pages, footprint: Browser.footprint(group.pid))
+        }
+        #else
         let remote = Dictionary(grouping: ChromiumProcess.shared.livePages.compactMap { page in
             page.contentProcess.map { ($0, page) }
         }, by: { $0.0 }).map { pid, entries in
             Process(pid: pid, views: entries.map { $0.1 }, footprint: Browser.footprint(pid))
         }
+        #endif
         let selector = NSSelectorFromString("_webContentProcessInfo")
         guard WKProcessPool.responds(to: selector) else { return remote.isEmpty ? nil : remote }
         // The list and what is in it kept for as long as they are read.
@@ -64,6 +70,10 @@ enum PageProcesses {
     /// sleeping one of the two leaves the process, and most of its memory,
     /// where it was. Nil when WebKit won't say who serves whom.
     static func shares() -> [ObjectIdentifier: UInt64]? {
+        #if PHANTOM_RUST
+        guard let all = census() else { return nil }
+        return PhantomPageProcesses.shares(all)
+        #else
         guard let all = census(), all.allSatisfy({ $0.views != nil }) else { return nil }
         var out: [ObjectIdentifier: UInt64] = [:]
         for process in all {
@@ -71,6 +81,7 @@ enum PageProcesses {
             for view in views { out[ObjectIdentifier(view)] = size / UInt64(views.count) }
         }
         return out
+        #endif
     }
 
     /// For the bench: every page process, its memory and its tabs, what
@@ -78,6 +89,11 @@ enum PageProcesses {
     static func report(_ browser: Browser) -> [String: Any] {
         let all = census()
         let tabs = browser.everyTab
+        #if PHANTOM_RUST
+        let bytes = PhantomPageProcesses.memory(all ?? []).totals.bytes
+        #else
+        let bytes = (all ?? []).reduce(UInt64(0)) { $0 + ($1.footprint ?? 0) }
+        #endif
         var rows: [[String: Any]] = []
         for process in all ?? [] {
             var row: [String: Any] = ["pid": Int(process.pid), "mb": Int((process.footprint ?? 0) >> 20)]
@@ -90,7 +106,7 @@ enum PageProcesses {
         return [
             "known": all != nil,
             "count": all?.count ?? 0,
-            "mb": Int((all ?? []).reduce(UInt64(0)) { $0 + ($1.footprint ?? 0) } >> 20),
+            "mb": Int(bytes >> 20),
             "processes": rows,
             "built": tabs.filter { $0.builtPage != nil }.count,
             "lingering": Lingering.seen,

@@ -281,7 +281,7 @@ def grid(root, reference_resize=False):
             for name, text in source.items()}
 
 
-def screen(files, method):
+def screen(files, method, reference_scroll):
     # Only the grid overlay exposes owned PhantomCells. The reference grid
     # retains all of SwiftTerm's original line and column operations.
     for name, code in [("cmdInsertLines", "L"), ("cmdDeleteLines", "M"),
@@ -332,10 +332,28 @@ def screen(files, method):
         let bottomSlot = getCyclicIndex(bottom)
 """ + text[j:]
 
-    bridge = (Path(__file__).parent / "phantom/Screen.swift").read_text()
+    names = ["Screen.swift"]
+    if not reference_scroll:
+        scroll(files)
+        names.append("Scroll.swift")
+    bridge = "\n".join((Path(__file__).parent / "phantom" / name).read_text() for name in names)
+    if not reference_scroll:
+        bridge = bridge.replace("private func advanceScreen(", "private func advanceRegion(", 1)
     for section in bridge.split("// MARK: ")[1:]:
         name, code = section.split("\n", 1)
         files[name + ".swift"] += "\n" + code
+
+
+def scroll(files):
+    text = files["Terminal.swift"]
+    i = text.index("    /// Keep this ownership boundary out of line.", text.index("    final func scroll (isWrapped:"))
+    j = text.index("    //\n    // ESC n", i)
+    text = text[:i] + text[j:]
+    i = text.index("            for buffer in [normalBuffer, altBuffer] {", text.index("    public func garbageCollectPayload()"))
+    j = text.index("        }\n        let released = payloads.release", i)
+    files["Terminal.swift"] = text[:i] + """            normalBuffer.lines.markPayloads(into: bits)
+            altBuffer.lines.markPayloads(into: bits)
+""" + text[j:]
 
 
 def output(files, use_screen):
@@ -353,7 +371,7 @@ def output(files, use_screen):
     files["Terminal.swift"] = terminal[:i] + method + terminal[j:] + "\n" + bridge
 
 
-def commands(root, files, reference_screen):
+def commands(root, files, reference_screen, reference_scroll):
     # Reuse the same terminal and buffer as the grid integration. Each
     # replacement targets exactly one method in the hash-checked source.
     checked(root / "CharData.swift", CHAR_DATA)
@@ -409,7 +427,7 @@ def commands(root, files, reference_screen):
         method(name, target="Buffer.swift")
     use_screen = "BufferLine.swift" in files and not reference_screen
     if use_screen:
-        screen(files, method)
+        screen(files, method, reference_scroll)
     output(files, use_screen)
     bridge = (Path(__file__).parent / "phantom/Commands.swift").read_text()
     for section in bridge.split("// MARK: ")[1:]:
@@ -417,7 +435,8 @@ def commands(root, files, reference_screen):
         files[name + ".swift"] += "\n" + code
 
 
-def prepare(scratch, reference_store=False, reference_grid=False, reference_screen=False, reference_resize=False):
+def prepare(scratch, reference_store=False, reference_grid=False, reference_screen=False,
+            reference_resize=False, reference_scroll=False):
     root = scratch.resolve() / "checkouts/SwiftTerm/Sources/SwiftTerm"
     files = {"CircularList.swift": ring(checked(root / "CircularList.swift", LIST)),
              "ByteRunScanner.swift": scanner(checked(root / "ByteRunScanner.swift", SCANNER)),
@@ -426,7 +445,7 @@ def prepare(scratch, reference_store=False, reference_grid=False, reference_scre
              "ProgramStatus.swift": status(checked(root / "ProgramStatus.swift", STATUS), reference_store)}
     if not reference_grid:
         files.update(grid(root, reference_resize))
-    commands(root, files, reference_screen)
+    commands(root, files, reference_screen, reference_scroll)
     digest = hashlib.sha256("".join(files.values()).encode()).hexdigest()[:20]
     folder = scratch.resolve() / "phantom-terminal" / digest
     folder.mkdir(exist_ok=True, parents=True)
@@ -447,4 +466,5 @@ if __name__ == "__main__":
     print(prepare(Path(sys.argv[1]), reference_store="--reference-store" in sys.argv[2:],
                   reference_grid="--reference-grid" in sys.argv[2:],
                   reference_screen="--reference-screen" in sys.argv[2:],
-                  reference_resize="--reference-resize" in sys.argv[2:]))
+                  reference_resize="--reference-resize" in sys.argv[2:],
+                  reference_scroll="--reference-scroll" in sys.argv[2:]))

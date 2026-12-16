@@ -80,6 +80,26 @@ against both margins and the scroll region. The
 [Swift adapter](../scripts/phantom/Screen.swift) applies the move and
 notifies observers for each row that enters scrollback.
 
+The [scroll planner](../Rust/PhantomTabs/src/scroll.rs) chooses when to
+append a line, recycle the oldest one or shift a pane in place. When a
+terminal keeps a fixed footer below the output, Rust inserts the blank
+row directly above it by rotating the footer and the new slot together.
+The [bridge](../scripts/phantom/Scroll.swift) marks the moved range once.
+If the user is reading history, evicting the oldest line moves the
+viewport back one position so the same text stays visible.
+
+For a line feed at the bottom of a full screen, Rust handles cursor
+advance and ring placement in one call. A selection, graphics placement,
+horizontal margins or a reader looking at older output requires the
+general path. SwiftTerm applies the prompt metadata and notifies the
+view after each scroll.
+
+During hyperlink cleanup, the bridge lends up to 128 live storage
+descriptors at a time from the normal and alternate buffers. Rust marks
+16-bit payload codes directly from packed cells in a shared bitmap.
+SwiftTerm keeps the current link alive and releases unreferenced codes.
+The scan avoids a copy of every slot in each ring.
+
 Inserting or deleting several lines rotates the affected part of the
 row ring once, even when it wraps through slot zero. Rust permutes
 borrowed references without retaining them. Swift replaces the vacated
@@ -102,6 +122,7 @@ scripts/phantom-rust test --scratch-path .build/dev-optimized -Xswiftc -O --no-p
 bash evals/phantom/terminal-buffer.sh
 bash evals/phantom/terminal-compare.sh --grid
 bash evals/phantom/terminal-compare.sh --screen
+bash evals/phantom/terminal-compare.sh --scroll
 bash evals/phantom/terminal-compare.sh --resize
 python3 -B evals/phantom/terminals.py "build/Yab Phantom.app"
 python3 -B evals/phantom/agent-status.py "build/Yab Phantom.app" --grid mixed --ticks 32 --branches 1
@@ -119,6 +140,10 @@ A further 28 frames cover character insertion and deletion inside margins,
 wide glyphs and resizes after hundreds of different styles and clusters.
 Another 96 screen snapshots exercise wrapped scrollback, the alternate
 screen, large shifts, narrow margins, protected cells and shell marks.
+The 1,152 scroll frames compare retained text, trim counts, viewport
+positions and both redraw ranges with and without a fixed footer.
+The hyperlink check verifies 165 links in history after collecting
+payloads on both screens.
 The 48 [output cases](phantom-terminal.md#batching-terminal-output)
 repeat eight streams at six chunk sizes. They include consecutive empty
 lines, a full batch followed by a mode change, margins, hyperlinks,
@@ -126,6 +151,29 @@ prompt marks and an alternate character set.
 The Rust tests cover every valid scalar and a truncated prefix, malformed
 sequences, split input, packed fields, wide seams, partial writes and
 reflow over empty and short rows.
+
+## Continuous output on December 16, 2026
+
+The `--scroll` comparison keeps the same pinned SwiftTerm revision,
+Rust parser, grid, resize logic and optimization flags. The reference
+uses Phantom's previous scroll path from `13f231d`. Each sample feeds
+8,192 lines of code in 4 KB chunks to a 100 by 24 terminal with a
+4,096-line history. The footer case holds the last six rows still.
+Both optimized builds and the original SwiftTerm replay produced
+identical output across 93,265 lines.
+
+The first version planned every scroll separately from line feed. It
+cost 9.0% more CPU time on continuous output. Combining both decisions
+for ordinary full-screen output gave the following results. The replay
+alternates sample order and discards two warmup pairs per case.
+
+| Workload | Previous median thread CPU | New median thread CPU | Median paired reduction | Faster pairs |
+| --- | ---: | ---: | ---: | ---: |
+| Continuous output | 0.4449 ms | 0.3872 ms | 13.0% | 24 of 24 |
+| Output above a fixed footer | 0.9858 ms | 0.8533 ms | 12.6% | 24 of 24 |
+
+These measurements cover terminal input processing. They exclude shell
+execution, display, browser navigation and battery use.
 
 ## Scrollback layout on December 16, 2026
 

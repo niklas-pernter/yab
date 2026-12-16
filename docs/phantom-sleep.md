@@ -51,6 +51,19 @@ that document awake so Back can return to the same terminal. The
 pressure test checks that the original jobs keep writing across both
 pressure and reselection.
 
+## Process monitoring
+
+The [process planner](../Rust/PhantomTabs/src/processes.rs) groups tabs
+by process ID and computes per-page memory shares. A group that contains
+an agent also includes its ordinary tabs. Missing ownership information
+disables share estimates. The watcher reads system pressure once per
+pass and checks recent tabs only when a process exceeds the limit.
+Swift checks live page protections before any release.
+
+At the process limit Rust orders WebKit candidates by page count.
+Swift excludes media sites, checks the site of every page in a candidate
+and requires the chosen view to use the requested data store.
+
 ## Reproduce
 
 Run on macOS with Xcode from this checkout. The live probes use a fresh

@@ -113,6 +113,12 @@ final class StuckWatch {
     /// one process for every window, so once for all of them.
     static var gpuEnded: Date?
 
+    #if PHANTOM_RUST
+    static var heavy: UInt64 { heavy(at: 2) }
+    static var roomy: UInt64 { heavy(at: 1) }
+    static func heavy(at level: Int?) -> UInt64 { PhantomPageProcesses.budget(at: level).page }
+    static var agentHeavy: UInt64 { PhantomPageProcesses.budget(at: nil).worker }
+    #else
     /// A page out of sight bigger than this goes to sleep while memory is
     /// short, Chrome's Memory Saver for a page that has swollen: 1.5 GB,
     /// 1 GB on a Mac with 8 GB or less, or `memory.heavy` in MB for the
@@ -147,6 +153,7 @@ final class StuckWatch {
         if set > 0 { return UInt64(set) << 20 }
         return ProcessInfo.processInfo.physicalMemory <= 8 << 30 ? 1536 << 20 : 2 << 30
     }
+    #endif
 
     /// How long a page has to keep a core busy. Five minutes, as a Chromium browser
     /// waits before freezing a page out of sight, or `stuck.after` in
@@ -325,13 +332,20 @@ extension Browser {
 
     /// Every page process an agent works in, weighed (`lighten`).
     func lookAtAgentPages() {
+        #if PHANTOM_RUST
+        let pages = PhantomPageProcesses.groups(everyTab, workersOnly: true,
+                                               pid: { $0.builtPage?.contentProcess }, worker: { $0.worker != nil })
+        let budget = pages.isEmpty ? nil : PhantomPageProcesses.budget(at: nil)
+        #else
+        let budget: (page: UInt64, worker: UInt64)? = nil
         var pages: [Int32: [Tab]] = [:]
         for tab in everyTab {
             guard let web = tab.builtPage, let pid = web.contentProcess else { continue }
             pages[pid, default: []].append(tab)
         }
+        #endif
         for (pid, group) in pages where group.contains(where: { $0.worker != nil }) {
-            if lighten(pid, group) {
+            if lighten(pid, group, budget: budget) {
                 stuck.seen[pid] = nil
                 stuck.unanswered[pid] = nil
             }
@@ -343,17 +357,28 @@ extension Browser {
         let now = Date()
         // Pages by process: tabs a page opened can share one, and a process
         // is put down only when none of its pages has to stay.
+        #if PHANTOM_RUST
+        let pages = PhantomPageProcesses.groups(tabs + parkedTabs, pid: { $0.builtPage?.contentProcess })
+        let live = Set(pages.map(\.pid))
+        let departed = stuck.seen.keys.filter { !live.contains($0) }
+        // Read kernel pressure once per pass. Each process still gets a
+        // fresh footprint and each tab its own live safety checks.
+        let budget = pages.isEmpty ? nil : PhantomPageProcesses.budget(at: Pressure.level)
+        #else
+        let budget: (page: UInt64, worker: UInt64)? = nil
         var pages: [Int32: [Tab]] = [:]
         for tab in tabs + parkedTabs {
             guard let web = tab.builtPage, let pid = web.contentProcess else { continue }
             pages[pid, default: []].append(tab)
         }
-        for pid in Array(stuck.seen.keys) where pages[pid] == nil {
+        let departed = stuck.seen.keys.filter { pages[$0] == nil }
+        #endif
+        for pid in departed {
             stuck.seen[pid] = nil
             stuck.unanswered[pid] = nil
         }
         for (pid, group) in pages {
-            if lighten(pid, group) {
+            if lighten(pid, group, budget: budget) {
                 stuck.seen[pid] = nil
                 stuck.unanswered[pid] = nil
                 continue
@@ -389,10 +414,11 @@ extension Browser {
     /// nothing is when a tab sleeps after four hours. One an agent works
     /// in is loaded again where it is, and the agent told with its next
     /// look, since a page gone from under it would leave it lost.
-    private func lighten(_ pid: Int32, _ group: [Tab]) -> Bool {
+    private func lighten(_ pid: Int32, _ group: [Tab], budget: (page: UInt64, worker: UInt64)?) -> Bool {
         guard let size = Self.footprint(pid) else { return false }
         if group.contains(where: { $0.worker != nil }) {
-            guard size > StuckWatch.agentHeavy else { return false }
+            let workerLimit = budget?.worker ?? StuckWatch.agentHeavy
+            guard size > workerLimit else { return false }
             // Grown past the limit again within ten minutes of being loaded
             // again: it would only grow again. Left alone for those ten
             // minutes, one page an agent drove reached 39 GB (2026-10-22).
@@ -400,7 +426,7 @@ extension Browser {
             // Under twice the limit, what keeps any page awake (on screen,
             // still loading, a download) keeps this one too; past it,
             // nothing does: a page that never finishes loading grew on.
-            if !again, size < 2 * StuckWatch.agentHeavy, !group.allSatisfy({ mayReloadForMemory($0) }) { return false }
+            if !again, size / 2 < workerLimit, !group.allSatisfy({ mayReloadForMemory($0) }) { return false }
             let gb = String(format: "%.1f", Double(size) / Double(1 << 30))
             for tab in group {
                 if again {
@@ -421,8 +447,10 @@ extension Browser {
         // back and forth between or chose to keep. Memory running out
         // still can, last (Sleep.swift).
         // Nor, while memory is plentiful, for a size the Mac has room for.
-        let used = recentlyUsed(), limit = StuckWatch.heavy(at: Pressure.level)
-        guard size > limit, group.allSatisfy({ mayLighten($0) && !used.contains($0.id) }) else { return false }
+        let limit = budget?.page ?? StuckWatch.heavy(at: Pressure.level)
+        guard size > limit else { return false }
+        let used = recentlyUsed()
+        guard group.allSatisfy({ mayLighten($0) && !used.contains($0.id) }) else { return false }
         Watchdog.note(String(format: "page %d out of sight at %.1f GB, past %.1f GB: %d tab%@ put to sleep",
                              pid, Double(size) / Double(1 << 30), Double(limit) / Double(1 << 30),
                              group.count, group.count == 1 ? "" : "s"))

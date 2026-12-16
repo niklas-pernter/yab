@@ -30,6 +30,27 @@ typedef struct {
 size_t phantom_idle(PhantomSleeper *tabs, size_t count, double wait);
 size_t phantom_relief(const PhantomSleeper *eligible, size_t count);
 
+// Ranks process loads only. The host checks the site of every live view,
+// the target store and media exclusions before relating WebKit views.
+size_t phantom_process_limit(uint64_t memory);
+typedef struct { uint64_t page, worker; } PhantomProcessBudget;
+PhantomProcessBudget phantom_process_budget(uint64_t memory, double heavy_mb, double roomy_mb,
+                                            double worker_mb, intptr_t pressure);
+size_t phantom_process_order(const size_t *loads, size_t count, size_t limit, size_t *order);
+typedef struct { size_t slot; int32_t pid; bool worker; } PhantomProcessPage;
+typedef struct { size_t start, count; int32_t pid; bool worker; } PhantomProcessGroup;
+// Groups and slots each have room for count entries. Slots retain page order
+// within a PID, including non-worker siblings in a worker's process.
+size_t phantom_process_groups(const PhantomProcessPage *pages, size_t count, bool workers_only,
+                              PhantomProcessGroup *groups, size_t *slots);
+typedef struct {
+    uint64_t bytes, share;
+    size_t views;
+    bool measured, known;
+} PhantomProcessMemory;
+typedef struct { uint64_t bytes; size_t views; bool complete; } PhantomProcessTotals;
+PhantomProcessTotals phantom_process_memory(PhantomProcessMemory *samples, size_t count);
+
 // The host supplies fresh observations for each decision. No page
 // references or response callbacks cross this boundary.
 typedef struct {
@@ -602,6 +623,25 @@ size_t phantom_saved_matches(const PhantomSavedNames *, const uint8_t *, size_t,
 typedef struct { size_t title, words, aliases, layouts, asks; } PhantomCommandEnds;
 void phantom_commands(const uint8_t *, size_t, const PhantomCommandEnds *, size_t,
                       const uint8_t *, size_t, const uint8_t *, size_t, double *);
+
+// Command field plans borrow scores and local equality tokens only.
+// All indices are relative to the current keystroke.
+void phantom_offer_actions(const double *, size_t count, size_t *order);
+typedef struct { bool blocked, completion; } PhantomOfferPlace;
+size_t phantom_offer_places(const PhantomOfferPlace *, size_t count, size_t open, size_t *order);
+// One route per remote tab followed by one per place. Source is the
+// corresponding place slot, or SIZE_MAX for a new destination.
+typedef struct { size_t source; bool use; } PhantomOfferRoute;
+void phantom_offer_routes(const size_t *remote, size_t tabs, const size_t *places, size_t count, PhantomOfferRoute *);
+typedef struct {
+    size_t site, word;
+    uint8_t exact;
+    bool search, under, kept, place, engine, reader, leading;
+} PhantomOfferRow;
+typedef struct { size_t count; intptr_t lead; bool changed; } PhantomOfferPlan;
+PhantomOfferPlan phantom_offer_order(const PhantomOfferRow *, size_t count, size_t local, intptr_t lead,
+                                     size_t shown, size_t places_first, size_t *order);
+
 double phantom_word_score(const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t);
 size_t phantom_bookmarks(const uint8_t *, size_t, const size_t *, size_t, const uint8_t *, size_t, size_t *);
 bool phantom_poll(double last, double now, bool periodic);
@@ -623,6 +663,17 @@ PhantomCursor phantom_pick(PhantomCursor, size_t index, bool remove, size_t page
 typedef struct { PhantomID id; intptr_t attempt; bool pending; } PhantomHold;
 intptr_t phantom_hold(PhantomHold *, const PhantomID *);
 bool phantom_holds(const PhantomHold *, const PhantomID *, intptr_t attempt);
+
+// Pick 0 ignores, 1 enters mail, 2 cancels the held switch, 3 tries
+// handoff before activation, 4 activates in this window.
+uint8_t phantom_page_pick(bool mail, bool current, bool pending, bool asleep);
+typedef struct { double timeout; bool webkit, chromium, capture; } PhantomPageFrame;
+PhantomPageFrame phantom_page_frame(bool early, bool deferred);
+double phantom_spare_schedule(bool initial, bool fast, bool custom, double delay);
+typedef struct { double retry; bool discard; } PhantomRenewal;
+PhantomRenewal phantom_spare_renew(bool hidden, bool saving, bool reaching);
+bool phantom_wake_related(bool borrow, bool extension_url, bool artifact,
+                          const uint8_t *scheme, size_t length);
 
 typedef struct {
     PhantomID id;
@@ -693,6 +744,25 @@ typedef struct {
 typedef struct { intptr_t y, carriage, return_x; bool scroll; } PhantomAdvance;
 PhantomAdvance phantom_advance_line(PhantomScreen, bool reverse, bool returning);
 PhantomLineShift phantom_line_shift(PhantomScreen, uint8_t command, intptr_t amount, bool history);
+typedef struct {
+    size_t head, count, capacity, base, display;
+    bool history, reading, selecting, images;
+} PhantomScrollState;
+typedef struct {
+    PhantomRing ring;
+    size_t top, bottom, base, display, insert;
+    // 0 invalid, 1 recycle, 2 append, 3 insert above footer, 4 rotate, 5 columns.
+    uint8_t action;
+    bool trimmed, advance, refresh;
+} PhantomScrollPlan;
+PhantomScrollPlan phantom_scroll(PhantomScreen, PhantomScrollState);
+// Plain line feed with full-width margins, history and a following viewer.
+// A zero count asks the caller to use the general path.
+typedef struct { PhantomRing ring; size_t base; bool recycle; } PhantomScrollFeed;
+PhantomScrollFeed phantom_scroll_feed(size_t head, size_t count, size_t capacity, size_t base,
+                                      size_t y, size_t rows, size_t top, size_t bottom);
+// Mark the payload IDs of the supplied rows into the existing 65536-bit set.
+void phantom_mark_payloads(const PhantomCells *rows, size_t count, uint64_t *bits);
 // Slots carry opaque reference values. Each input appears once on return.
 bool phantom_rotate_lines(void **slots, size_t capacity, size_t head, size_t count,
                           size_t top, size_t bottom, intptr_t delta);

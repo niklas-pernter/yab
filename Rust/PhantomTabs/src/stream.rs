@@ -44,7 +44,7 @@ pub unsafe extern "C" fn phantom_scan(data: *const u8, count: usize, mode: u8, v
 }
 
 #[repr(C)]
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Ring {
     slot: usize,
     head: usize,

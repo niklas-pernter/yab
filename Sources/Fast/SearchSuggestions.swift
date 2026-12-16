@@ -242,6 +242,9 @@ extension SearchSuggestions {
     /// under the first few pages the words name. The row Return takes stays
     /// the one it was.
     static func merge(_ suggested: [Suggestion], into list: [Suggestion], lead: Int?) -> (list: [Suggestion], lead: Int?) {
+        #if PHANTOM_RUST
+        return PhantomOffers.order(suggested, into: list, lead: lead)
+        #else
         // A site the engine names that a row already goes to (the same
         // address: a page you have been to, have open or keep) is listed
         // once, there, as a Chromium browser's AutocompleteResult keeps one match for
@@ -277,6 +280,7 @@ extension SearchSuggestions {
         let searched = suggested.filter { !$0.engine }.prefix(shown)
         list.insert(contentsOf: Array(searched) + suggested.filter(\.engine), at: at)
         return (list, leading.flatMap { id in list.firstIndex { $0.id == id } })
+        #endif
     }
 
     /// One destination however it is written, as a Chromium browser's
