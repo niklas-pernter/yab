@@ -54,6 +54,24 @@ new entries from that same terminal while the caller holds its lock.
 Releasing the live terminal leaves existing snapshots readable. Only the
 Unicode tables are global.
 
+## Screen movement
+
+For line feed, index and reverse index, the
+[Rust screen code](../Rust/PhantomTabs/src/screen.rs) checks the cursor
+against both margins and the scroll region. The
+[Swift adapter](../scripts/phantom/Screen.swift) applies the move and
+notifies observers for each row that enters scrollback.
+
+Inserting or deleting several lines rotates the affected part of the
+row ring once, even when it wraps through slot zero. Rust permutes
+borrowed references without retaining them. Swift replaces the vacated
+rows and adjusts selections, images and bidirectional layout.
+
+For narrow margins, Rust copies each affected cell range once. Rows with
+shell prompt marks or hard continuation groups use SwiftTerm's stepwise
+copy so intermediate mark collisions still resolve in order. Selective
+erase skips protected cells and repairs wide glyphs at the boundaries.
+
 ## Verification
 
 Use the [Phantom build setup](phantom-core.md#reproduce). Build the
@@ -65,6 +83,7 @@ scripts/phantom-rust test --scratch-path .build/dev-optimized -Xswiftc -O --no-p
 ./build.sh phantom
 bash evals/phantom/terminal-buffer.sh
 bash evals/phantom/terminal-compare.sh --grid
+bash evals/phantom/terminal-compare.sh --screen
 python3 -B evals/phantom/terminals.py "build/Yab Phantom.app"
 python3 -B evals/phantom/agent-status.py "build/Yab Phantom.app" --grid mixed --ticks 32 --branches 1
 ```
@@ -72,13 +91,40 @@ python3 -B evals/phantom/agent-status.py "build/Yab Phantom.app" --grid mixed --
 The [replay](../evals/phantom/terminal-buffer.swift) compares text,
 cursor positions, widths, styles, protection, hyperlinks, semantic roles
 and status records. Its 554 grid snapshots include every cut in each
-test sequence. It also captures 283 cursor and style frames, 16 report
+test sequence. It also captures 521 cursor and style frames, 16 report
 cases, 274 status checkpoints and eight resizes of long wrapped output.
 A further 28 frames cover character insertion and deletion inside margins,
 wide glyphs and resizes after hundreds of different styles and clusters.
+Another 96 screen snapshots exercise wrapped scrollback, the alternate
+screen, large shifts, narrow margins, protected cells and shell marks.
 The Rust tests cover every valid scalar and a truncated prefix, malformed
 sequences, split input, packed fields, wide seams, partial writes and
 reflow over empty and short rows.
+
+## Screen edits on December 16, 2026
+
+The [paired replay](../evals/phantom/terminal-pairs.py) used the optimized
+SwiftTerm objects and Rust archives from `e4f8033` and the new Phantom
+build. Both ran the same fixture and returned identical replay output.
+The new object imported five additional Rust screen functions. The
+`--screen` command above reproduces the workloads using two freshly
+compiled overlays with whole-module optimization.
+
+Each sample feeds 2,048 records in 4 KiB chunks to a 100 by 24 terminal.
+The clock measures CPU time on the feeding thread. The two processes
+alternate which runs first. After two warmups, the table reports the
+median time per build and the median percentage change across 24 pairs.
+
+| Workload | Previous (ms) | New (ms) | Paired change | Faster pairs |
+| --- | ---: | ---: | ---: | ---: |
+| Print code with ordinary line feeds | 0.4790 | 0.4999 | +5.7% | 6 of 24 |
+| Insert six lines and delete four | 16.0290 | 3.8367 | -76.2% | 24 of 24 |
+| Scroll six rows up and four down between column margins | 38.4167 | 5.8290 | -84.7% | 24 of 24 |
+| Erase a line while preserving protected text | 3.1952 | 1.5521 | -51.3% | 24 of 24 |
+
+The regression on ordinary output amounts to about 0.021 ms per 2,048
+lines by the difference in medians. The larger gains apply to repeated
+screen edits. The replay excludes shell execution, rendering and WebKit.
 
 ## Print and resize costs on December 15, 2026
 

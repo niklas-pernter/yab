@@ -60,6 +60,51 @@ def check_search():
     ask({"do": "ui", "closeField": True})
 
 
+def exercise_mirroring(folder):
+    """Back can return to a live shell even while its tab displays a web page."""
+    ask = workday.ask
+
+    def windows():
+        return {int(w.split()[0]) for w in ask({"do": "space"})["windows"]}
+
+    def row(window):
+        tabs = ask({"do": "tabs", "browserWindowNumber": window})["tabs"]
+        return {tab["id"]: tab["url"] for tab in tabs}
+
+    time.sleep(2)
+    base = "http://127.0.0.1:" + str(workday.load["serve"]()) + "/heavy/"
+    shell_page, ordinary = base + "from-shell", base + "sibling"
+    original, = windows()
+    ask({"do": "space", "today": True})
+    ask({"do": "flood", "urls": ["yab://terminal"]})
+    tab, = [key for key, url in row(original).items() if url.startswith("yab://terminal")]
+    ask({"do": "select", "id": tab})
+    wait_for(lambda: len(list(folder.glob("tick-*"))) == 1, "Shell did not start")
+    tick, = folder.glob("tick-*")
+    ask({"do": "go", "id": tab, "url": shell_page})
+    wait_for(lambda: row(original).get(tab) == shell_page, "Shell tab did not navigate")
+    ask({"do": "usage-open", "url": ordinary})
+    if workday.load["settled"](15)["loading"]:
+        raise RuntimeError("Web tabs did not settle")
+    ask({"do": "box", "act": "new-window"})
+    wait_for(lambda: len(windows()) == 2, "No second window")
+    other, = windows() - {original}
+    wait_for(lambda: ordinary in row(other).values(), "Ordinary tab did not mirror")
+    copies = row(other)
+    ids = [key for key, url in copies.items() if url in (shell_page, ordinary)]
+    ask({"do": "kept", "action": "close", "ids": ids, "browserWindowNumber": other})
+    wait_for(lambda: ordinary not in row(original).values(), "Ordinary close did not propagate")
+    time.sleep(1)
+    before = tick.stat().st_mtime_ns
+    time.sleep(1)
+    live = tick.stat().st_mtime_ns > before
+    present = row(original).get(tab) == shell_page
+    if shell_page in copies.values() or not present or not live or list(folder.glob("tick-*")) != [tick]:
+        raise RuntimeError(f"Shell page mirrored: {shell_page in copies.values()}, "
+                           f"original tab present: {present}, original job live: {live}")
+    return {"shell_tab_stayed_local": True, "ordinary_close_mirrored": True, "original_job_live": True}
+
+
 def exercise(folder, count):
     ask = workday.ask
 
@@ -177,13 +222,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", type=Path)
     parser.add_argument("--count", type=int, choices=range(4, 33), default=16)
+    parser.add_argument("--mirroring", action="store_true", help="Check a shell behind a web page in two windows")
     args = parser.parse_args()
     workday.configure_probe()
     with tempfile.TemporaryDirectory(prefix="phantom-pty-") as path:
         folder = Path(path)
         pid = workday.start_app(args.app.resolve(strict=True), test_shell(folder), False, None)
         try:
-            print(json.dumps(exercise(folder, args.count)))
+            print(json.dumps(exercise_mirroring(folder) if args.mirroring else exercise(folder, args.count)))
         finally:
             if Path(workday.load["SOCK"]).exists() and workday.ask({"do": "census"})["pid"] == pid:
                 os.kill(pid, signal.SIGTERM)

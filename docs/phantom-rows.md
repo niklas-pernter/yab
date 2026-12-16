@@ -13,6 +13,8 @@ A tab keeps its shell and its native view when it changes position.
 | Row order | Rust builds the kept and current-day trees, attaching each child at its first appearance. Shared pins lead local pins. Task members follow the regular tabs. An ordered row needs no assignment. |
 | Nested folders | Rust chooses the deepest owner, determines which headers are visible and computes the display order per root. A carried folder suppresses its entire subtree. An asking tab can appear under a closed folder. |
 | Split views | Rust computes positions once, drops missing pairs, and moves each later half behind its earlier one. A reversal also reverses the divider share. An ambiguous row uses the existing sequential repair. The pair index expires whenever the pairs change. |
+| [Multiple selections](../Rust/PhantomTabs/src/browser/bulk.rs) | Rust looks up picks by ID, drops removed tabs and returns the chosen slots in row order. Shift-click uses the inclusive range in either direction. Side-close commands protect pins, kept tabs and the active and selected splits. Swift checks live calls and agent seals. |
+| [Tidy tabs](../Rust/PhantomTabs/src/grouping.rs) | Rust validates tab numbers and resolves duplicates. A single surviving member cannot reserve a tab. When a reply arrives, Swift checks object identity and eligibility. Rust plans folders in current row order. Swift retains model access and undo. |
 | Drag and bulk close | Rust moves split partners together and rejects incomplete or repeated IDs when reordering loose tabs. For a bulk close it finds a landing first. A new snapshot after selection preserves original undo positions. Pins and kept tabs rest. Sealed tabs remain untouched. |
 | Terminal activity | The shared one-second monitor keeps weak references. Rust decides when to refresh foreground process and working directory data. A blocked request has priority over a failure, then working, done and idle. Repeated status updates leave acknowledged alerts cleared. |
 | Workspace navigation | Rust orders regular spaces, Mail, Terminal and workspace pages. It uses the same workspace order for dragging marks and selecting the left neighbor on close. Closing the first workspace returns to Terminal. Closing a background workspace leaves the selection alone. A header swipe can skip other workspaces. Private windows retain their single-page rule. |
@@ -46,9 +48,10 @@ fresh profile and a generated local job. It makes no paid agent calls.
 
 ```sh
 ./build.sh phantom
-YAB_TAB_BENCH=1 scripts/phantom-rust test --scratch-path .build/dev-optimized -Xswiftc -O --no-parallel --filter 'PhantomRowTests|PhantomTests|KeptOnlySpaceTests|FieldCommandLeadTests|TerminalRetentionTests|TerminalWorkspaceCloseTests|PagerStageTests'
+YAB_TAB_BENCH=1 scripts/phantom-rust test --scratch-path .build/dev-optimized -Xswiftc -O --no-parallel --filter 'PhantomRowTests|PhantomCoreTests|PhantomWorkspaceTests|TidyTabsTests|TidyAnswerRangeTests|PhantomTests|KeptOnlySpaceTests|FieldCommandLeadTests|TerminalRetentionTests|TerminalWorkspaceCloseTests|PagerStageTests'
 python3 -B evals/phantom/verify.py "build/Yab Phantom.app"
 python3 -B evals/phantom/terminals.py "build/Yab Phantom.app"
+python3 -B evals/phantom/terminals.py "build/Yab Phantom.app" --mirroring
 ```
 
 For the terminal comparison, use the same test script against a second
@@ -82,6 +85,23 @@ rows. Halfway through a swipe, the moving pictures contained 800 title
 pixels before holding the live heading and zero afterward. All 800
 workspace pixels remained visible. The test also changes the header
 height during the slide and reverses out of the Terminal group.
+
+### Closing tabs from another window on December 16, 2026
+
+Run the terminal check above with `--mirroring`. Enable today's tabs in
+every window, start a job, then navigate its tab to a local web page.
+The shell remains available through Back. Open an ordinary web tab and
+a second window. Close the pages that appeared in the second window.
+
+| Result | Build 202612160900 | Build 202612160936 |
+| --- | --- | --- |
+| Page with a shell behind it appeared in the second window | Yes | No |
+| Original tab and process survived | No | Yes |
+| Ordinary web tab closed in both windows | Yes | Yes |
+
+The probe checks the tab ID, displayed URL and the original process's
+heartbeat. A replacement process would create a second file and fail
+the check.
 
 ### Earlier live app results
 

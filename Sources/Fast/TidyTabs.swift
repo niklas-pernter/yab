@@ -1,5 +1,8 @@
 import AppKit
 import SwiftUI
+#if PHANTOM_RUST
+import PhantomTabs
+#endif
 #if canImport(FoundationModels)
 import FoundationModels
 #endif
@@ -29,16 +32,16 @@ extension Browser {
 
     /// Today's tabs Tidy may sort: loose ones of yours, not in a folder or a
     /// split, not a task's.
-    var tidyTabsLoose: [Tab] {
-        tabs.filter { tab in
-            tab.pin == nil && !tab.kept && tab.nest == nil && !tab.shy && !tab.bench && (tab.pending ?? tab.address) != nil
-                && tab.agent == nil && tab.worker == nil
-                // One in from another space with you is not this row's: AgentFolders.settle
-                // counts only the row's own tabs, so a folder holding it and one other
-                // looked "alone" and was dissolved quietly a moment after Tidy made it.
-                && tab.homeSpace == nil
-                && pair(of: tab.id) == nil && !dusting.contains(tab.id)
-        }
+    var tidyTabsLoose: [Tab] { tabs.filter(tidyEligible) }
+
+    private func tidyEligible(_ tab: Tab) -> Bool {
+        tab.pin == nil && !tab.kept && tab.nest == nil && !tab.shy && !tab.bench && (tab.pending ?? tab.address) != nil
+            && tab.agent == nil && tab.worker == nil
+            // One in from another space with you is not this row's: AgentFolders.settle
+            // counts only the row's own tabs, so a folder holding it and one other
+            // looked "alone" and was dissolved quietly a moment after Tidy made it.
+            && tab.homeSpace == nil
+            && pair(of: tab.id) == nil && !dusting.contains(tab.id)
     }
 
     /// Whether Tidy stands on the line now.
@@ -72,42 +75,31 @@ extension Browser {
         // spaces, or taken by a task. Recheck the same eligibility used
         // when asking: settle counts only this space's own tabs and would
         // dissolve a group that is left with one own member.
+        func folder(_ name: String) -> Nest {
+            let nest = Nest(name: name)
+            nest.fleeting = true
+            nest.born = Date()
+            return nest
+        }
+        #if PHANTOM_RUST
+        guard let plan = PhantomGrouping.plan(groups, row: tabs, asked: loose, eligible: tidyEligible) else { return }
+        let before = RowShape(self)
+        ColumnMotion.next(.folder)
+        for run in plan.runs {
+            let nest = folder(groups[run.folder].name)
+            for tab in plan.row[run.start..<(run.start + run.length)] { tab.nest = nest }
+        }
+        lay(plan.row)
+        #else
         let free = Set(tidyTabsLoose.map(\.id))
         var used = Set<Tab.ID>()
         var made: [(nest: Nest, tabs: [Tab])] = []
-        #if PHANTOM_RUST
-        // A model can return after a reorder or a replacement under the
-        // same ID. Map the requested tabs to the current row once, then
-        // check identity and eligibility before admitting each group.
-        let row = tabs
-        let slots = PhantomWorkspace.positions(row.map(\.id), of: loose.map(\.id))
-        #endif
         for group in groups {
-            #if PHANTOM_RUST
-            var seen = Set<Int>()
-            let positions = group.tabs.compactMap { i -> Int? in
-                guard slots.indices.contains(i) else { return nil }
-                let at = slots[i]
-                guard row.indices.contains(at), row[at] === loose[i], free.contains(row[at].id),
-                      !used.contains(row[at].id), seen.insert(at).inserted else { return nil }
-                return at
-            }
-            let members = positions.sorted().map { row[$0] }
-            #else
             let members = group.tabs.compactMap { $0 >= 0 && $0 < loose.count ? loose[$0] : nil }
                 .filter { free.contains($0.id) && !used.contains($0.id) }
-            #endif
             guard members.count >= 2 else { continue }
             members.forEach { used.insert($0.id) }
-            let nest = Nest(name: group.name)
-            nest.fleeting = true
-            nest.born = Date()
-            // In the row's order within each folder.
-            #if PHANTOM_RUST
-            made.append((nest, members))
-            #else
-            made.append((nest, tabs.filter { tab in members.contains { $0 === tab } }))
-            #endif
+            made.append((folder(group.name), tabs.filter { tab in members.contains { $0 === tab } }))
         }
         guard !made.isEmpty else { return }
         let order = Dictionary(uniqueKeysWithValues: tabs.enumerated().map { ($1.id, $0) })
@@ -119,6 +111,7 @@ extension Browser {
         let kept = tabs.filter { $0.pin == nil && $0.kept }
         let rest = tabs.filter { $0.pin == nil && !$0.kept && !used.contains($0.id) }
         lay(pins + kept + made.flatMap(\.tabs) + rest)
+        #endif
         folderBook.refresh()
         writeSession(now: true)
         did { [weak self] in
@@ -127,6 +120,51 @@ extension Browser {
         }
     }
 }
+
+#if PHANTOM_RUST
+/// A response and a live grouping request use the same packed ranges.
+/// Names, titles, addresses and object references stay in Swift.
+private enum PhantomGrouping {
+    private static func pack(_ groups: [TidyTabs.Group]) -> ([PhantomRun], [Int]) {
+        var runs: [PhantomRun] = [], numbers: [Int] = []
+        runs.reserveCapacity(groups.count)
+        for (i, group) in groups.enumerated() {
+            runs.append(PhantomRun(folder: i, start: numbers.count, length: group.tabs.count))
+            numbers.append(contentsOf: group.tabs)
+        }
+        return (runs, numbers)
+    }
+
+    static func answer(_ groups: [TidyTabs.Group], count: Int, origin: Int) -> [TidyTabs.Group]? {
+        var (runs, numbers) = pack(groups)
+        let total = numbers.count
+        let used = phantom_tidy_answer(&runs, groups.count, &numbers, total, count, origin)
+        guard used > 0 else { return nil }
+        return runs.prefix(used).map { run in
+            TidyTabs.Group(name: groups[run.folder].name, tabs: Array(numbers[run.start..<(run.start + run.length)]))
+        }
+    }
+
+    @MainActor static func plan(_ groups: [TidyTabs.Group], row: [Tab], asked: [Tab],
+                                eligible: (Tab) -> Bool) -> (row: [Tab], runs: ArraySlice<PhantomRun>)? {
+        // An ID can be reused after a close. Only the tab the model saw may
+        // become a member. A stale result must never file its replacement.
+        var slots = PhantomWorkspace.positions(row.map(\.id), of: asked.map(\.id))
+        for i in slots.indices where !row.indices.contains(slots[i]) || row[slots[i]] !== asked[i] {
+            slots[i] = -1
+        }
+        let flags = row.map { PhantomTidyTab(pin: $0.pin != nil, kept: $0.kept, eligible: eligible($0)) }
+        var output: [PhantomRun]
+        let numbers: [Int]
+        (output, numbers) = pack(groups)
+        var order = [Int](repeating: 0, count: row.count)
+        let used = phantom_tidy_plan(flags, flags.count, slots, slots.count, &output, groups.count,
+                                     numbers, numbers.count, &order)
+        guard used > 0 else { return nil }
+        return (order.map { row[$0] }, output.prefix(used))
+    }
+}
+#endif
 
 @MainActor
 enum TidyTabs {
@@ -251,12 +289,17 @@ enum TidyTabs {
         guard let start = said.firstIndex(of: "{"), let end = said.lastIndex(of: "}"), start < end,
               let object = try? JSONSerialization.jsonObject(with: Data(said[start...end].utf8)) as? [String: Any],
               let list = object["groups"] as? [[String: Any]] else { return nil }
+        #if !PHANTOM_RUST
         var seen = Set<Int>()
+        #endif
         var out: [Group] = []
         for item in list.prefix(8) {
             let name = (item["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"“”.")))
             guard LinkFolders.fits(name) else { continue }
             let numbers = (item["tabs"] as? [Any] ?? []).compactMap { ($0 as? Int) ?? ($0 as? String).flatMap(Int.init) }
+            #if PHANTOM_RUST
+            out.append(Group(name: name, tabs: numbers))
+            #else
             var tabs: [Int] = []
             for n in numbers {
                 let (i, overflow) = n.subtractingReportingOverflow(from)
@@ -265,8 +308,13 @@ enum TidyTabs {
             guard tabs.count >= 2 else { continue }
             seen.formUnion(tabs)
             out.append(Group(name: name, tabs: tabs))
+            #endif
         }
+        #if PHANTOM_RUST
+        return PhantomGrouping.answer(out, count: count, origin: from)
+        #else
         return out.isEmpty ? nil : out
+        #endif
     }
 
     nonisolated static func model(_ prompt: String) async -> String? {

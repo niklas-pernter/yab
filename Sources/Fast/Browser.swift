@@ -191,8 +191,12 @@ final class Browser: NSObject, ObservableObject, Relaying {
             // no longer picked. Written back only if one did go: every write
             // to a published value redraws the window, changed or not.
             if !gathered.isEmpty {
+                #if PHANTOM_RUST
+                if let left = browserCore.reconcile(gathered, in: tabs) { gathered = left }
+                #else
                 let left = gathered.filter { id in tabs.contains { $0.id == id } }
                 if left.count != gathered.count { gathered = left }
+                #endif
             }
             // Two side by side stay side by side, and go when one does.
             if !pairs.isEmpty { keepPairs(); restage() }
@@ -4881,12 +4885,16 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// they are not open pages so much as places kept.
     func closeOthers(but keep: [Tab]) {
         let agents = Agents.shared
-        let kept = Set(keep.map(\.id))
         guard let first = keep.first(where: { !agents.sealed($0) }) else { return }
-        if let activeID, !kept.contains(activeID) { select(first) }
+        if let activeID, !keep.contains(where: { $0.id == activeID }) { select(first) }
         // A call is never one of the others: it goes only by itself. Nor is
         // a sealed folder's tab: Yab's own work, which ends with it.
+        #if PHANTOM_RUST
+        let others = browserCore.closeTargets(keep, in: tabs)
+        #else
+        let kept = Set(keep.map(\.id))
         let others = tabs.filter { !kept.contains($0.id) && !$0.onCall && !agents.sealed($0) }
+        #endif
         let still = gathered
         closeInDust(others)
         gathered = still
@@ -4909,6 +4917,9 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// sealed agent work and the visible split's other half stay where they
     /// are. The menu, palette and key monitor all use these same targets.
     func sideCloseTargets(_ group: [Tab], before: Bool) -> [Tab] {
+        #if PHANTOM_RUST
+        return browserCore.closeTargets(group, in: tabs, pairs: pairs, before: before)
+        #else
         let agents = Agents.shared
         let selected = Set(group.map(\.id))
         let indices = tabs.indices.filter { selected.contains(tabs[$0].id) }
@@ -4931,6 +4942,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             return tab.pin == nil && !tab.kept && !tab.onCall && !agents.sealed(tab)
                 && !protected.contains(tab.id) ? tab : nil
         }
+        #endif
     }
 
     func closeBefore(_ group: [Tab]? = nil) {
@@ -4955,7 +4967,11 @@ final class Browser: NSObject, ObservableObject, Relaying {
 
     /// The open tab and everything picked with it, in the row's order.
     var chosen: [Tab] {
+        #if PHANTOM_RUST
+        browserCore.chosen(gathered, in: tabs, active: activeID)
+        #else
         tabs.filter { $0.id == activeID || gathered.contains($0.id) }
+        #endif
     }
 
     /// More than the open tab is picked. Asked by every tab on every draw, so
@@ -4966,7 +4982,14 @@ final class Browser: NSObject, ObservableObject, Relaying {
 
     /// How many a tab command would act on, without walking the row for the
     /// common answer: the menu bar asks on every change the window sees.
-    var chosenCount: Int { several ? chosen.count : (activeID == nil ? 0 : 1) }
+    var chosenCount: Int {
+        guard several else { return activeID == nil ? 0 : 1 }
+        #if PHANTOM_RUST
+        return browserCore.chosenCount(gathered, in: tabs)
+        #else
+        return chosen.count
+        #endif
+    }
 
     func isPicked(_ tab: Tab) -> Bool { several && (tab.id == activeID || gathered.contains(tab.id)) }
 
@@ -5014,10 +5037,15 @@ final class Browser: NSObject, ObservableObject, Relaying {
     func extend(to tab: Tab) {
         cancelTabEdit()
         let agents = Agents.shared
+        #if PHANTOM_RUST
+        guard !agents.sealed(tab), let selection = browserCore.selection(in: tabs, through: tab.id) else { return }
+        gathered = selection
+        #else
         guard !agents.sealed(tab), let from = tabs.firstIndex(where: { $0.id == activeID }),
               let to = tabs.firstIndex(where: { $0.id == tab.id })
         else { return }
         gathered = Set(tabs[min(from, to)...max(from, to)].filter { !agents.sealed($0) }.map(\.id))
+        #endif
     }
 
     /// ⇧⌘A: the whole row picked, for one command to act on all of it, but
@@ -5025,8 +5053,12 @@ final class Browser: NSObject, ObservableObject, Relaying {
     func pickAll() {
         guard tabs.count > 1 else { return }
         cancelTabEdit()
+        #if PHANTOM_RUST
+        if let selection = browserCore.selection(in: tabs) { gathered = selection }
+        #else
         let agents = Agents.shared
         gathered = Set(tabs.filter { !agents.sealed($0) }.map(\.id))
+        #endif
     }
 
     /// Escape. True if there was anything to put down.

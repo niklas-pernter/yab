@@ -9,12 +9,12 @@ use std::ptr;
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Cells {
-    base: *mut u64,
-    count: usize,
+    pub(super) base: *mut u64,
+    pub(super) count: usize,
 }
 
 impl Cells {
-    fn contains(self, start: usize, n: usize) -> bool {
+    pub(super) fn contains(self, start: usize, n: usize) -> bool {
         start <= self.count && n <= self.count - start
     }
 }
@@ -99,7 +99,7 @@ pub unsafe extern "C" fn phantom_cells_any(page: Cells, arena: &Arena) -> bool {
 }
 
 // Keep protection, hyperlink and semantic metadata on demoted halves.
-fn seam(row: &mut [u64], x: usize) -> bool {
+pub(super) fn seam(row: &mut [u64], x: usize) -> bool {
     if x == 0 || x > row.len() || row[x - 1] & WIDTH != WIDE {
         return false;
     }

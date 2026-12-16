@@ -48,13 +48,30 @@ split partners and the current selection to the new positions.
   wins for metadata and competing splits. The copy must land on disk
   before the source is cleared.
 
+### Changes while windows are open
+
+The [live planner](../Rust/PhantomTabs/src/kept.rs) runs for the visible space
+and for spaces parked in memory. Rust encodes the shared fields in row order
+once per broadcast. A receiving window compares those bytes with its own
+list. Navigation, page titles and visit statistics stay local. Unsupported
+data uses the original per-entry comparison.
+
+When the lists differ, Rust matches each shared ID to a local tab at most
+once, orders the row and identifies any parked split that lost a member.
+The [window bridge](../Sources/Fast/PhantomKept.swift) keeps existing tab
+objects, applies folder metadata and creates missing copies. A page without
+a shareable address stays local. A tab that owns a shell also stays local
+while showing a web page. Back can still return to its terminal. Turning
+off sharing for today's tabs detaches a local terminal even if the tab
+previously mirrored a web page.
+
 ## Reproducing the checks
 
 Run these commands on macOS from the checkout. The signed app probes
 use fresh test profiles, generated JSON and local pages.
 
 ```sh
-YAB_TAB_BENCH=1 scripts/phantom-rust test --scratch-path .build/dev-optimized -Xswiftc -O --no-parallel --filter 'PhantomSessionTests|SpaceRecoveryTests|SessionWriteQueueTests|KeptEverywhereTests|SharedPinsTests|SyncStaleReturnTests'
+YAB_TAB_BENCH=1 scripts/phantom-rust test --scratch-path .build/dev-optimized -Xswiftc -O --no-parallel --filter 'PhantomSessionTests|PhantomKeptTests|TodayEveryWindowTests|SpaceRecoveryTests|SessionWriteQueueTests|KeptEverywhereTests|SharedPinsTests|SyncStaleReturnTests'
 ./build.sh phantom
 python3 -B evals/phantom/verify.py "build/Yab Phantom.app"
 python3 -B evals/phantom/sessions.py "build/Yab Phantom.app"

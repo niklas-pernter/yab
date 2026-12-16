@@ -125,6 +125,15 @@ typedef struct { size_t depth, count, visible; bool open, folding, carried, head
 typedef struct { PhantomID id; size_t order; bool asking, awake, focused, suppressed, owner, shown, listed; } PhantomLeaf;
 size_t phantom_layout(PhantomBranch *branches, size_t nbranches, const size_t *paths, size_t npaths,
                       PhantomLeaf *leaves, size_t nleaves);
+// Tidy lends only positions and current row flags. Runs begin as ranges
+// into numbers. Their folder field indexes the original list of names.
+// Validated runs refer to the compacted numbers, or to order after planning.
+typedef struct { bool pin, kept, eligible; } PhantomTidyTab;
+size_t phantom_tidy_answer(PhantomRun *runs, size_t ngroups, intptr_t *numbers, size_t nnumbers,
+                           intptr_t count, intptr_t origin);
+size_t phantom_tidy_plan(const PhantomTidyTab *row, size_t count, const intptr_t *slots, size_t nslots,
+                         PhantomRun *runs, size_t ngroups, const intptr_t *numbers, size_t nnumbers,
+                         size_t *order);
 
 typedef struct { int32_t group; bool command, directory; } PhantomForeground;
 PhantomForeground phantom_foreground(int32_t previous, int32_t shell, int32_t group);
@@ -168,6 +177,16 @@ void phantom_core_splits(PhantomCore *, bool parked, const PhantomPair *, size_t
 bool phantom_core_patch(PhantomCore *, bool parked, size_t offset, PhantomRecord record);
 void phantom_core_focus(PhantomCore *, const PhantomID *);
 size_t phantom_core_find(const PhantomCore *, PhantomID id);
+// Gathered IDs form a set. With focus, emit row order. Without it, resolve one
+// slot per surviving ID. Returns the total even for a count-only request.
+size_t phantom_core_picks(const PhantomCore *, const PhantomID *, size_t count,
+                          bool with_focus, size_t *slots, size_t capacity);
+typedef struct { size_t first, count; } PhantomSelection;
+// A null endpoint selects the entire front row.
+PhantomSelection phantom_core_range(const PhantomCore *, const PhantomID *endpoint);
+// -1 before, +1 after, 0 others. first is the boundary slot for side commands.
+PhantomSelection phantom_core_bulk(const PhantomCore *, const PhantomID *, size_t count,
+                                   int8_t side, size_t *slots, size_t capacity);
 size_t phantom_core_recent(const PhantomCore *, bool all, PhantomHit *, size_t capacity);
 size_t phantom_core_back(const PhantomCore *, PhantomID leaving, bool live, size_t *, size_t capacity);
 
@@ -302,6 +321,8 @@ typedef struct {
 } PhantomSession;
 typedef struct { uint8_t *data; size_t len; } PhantomBytes;
 PhantomBytes phantom_encode(const PhantomSession *);
+// Window-independent metadata for change detection. Release with phantom_bytes_free.
+PhantomBytes phantom_kept_marks(const PhantomSession *);
 void phantom_bytes_free(PhantomBytes);
 // Successful decode lends an immutable snapshot until its owner is freed.
 typedef struct PhantomDecoded PhantomDecoded;
@@ -320,6 +341,25 @@ typedef struct {
 PhantomJoined phantom_reconcile(uint8_t mode, bool today, const PhantomSessionItem *, size_t count, size_t prefix,
                                  const PhantomSavedPair *, size_t npairs, size_t pin_pairs, intptr_t active, bool selected,
                                  PhantomChoice *, PhantomSavedPair *);
+
+// Live rows are distinct from saved rows. Row slots come first in order,
+// followed by slots in the incoming list. Tabs stay owned by the window.
+typedef struct {
+    PhantomID id, key;
+    bool listed, shared, pinned, kept, asleep, front, mirrored;
+    uint8_t action; // 0 unchanged, 1 discard asleep, 2 demote, 3 close live, 4 detach key
+} PhantomKeptTab;
+typedef struct {
+    PhantomID key;
+    bool identified, canonical, pinned, kept;
+    intptr_t reuse; // -1 creates a copy, missing identifiers are skipped
+    bool restore;
+} PhantomKeptEntry;
+typedef struct { size_t count; bool clear_front; } PhantomKeptPlan;
+// Buffers for order and keep_pairs have room for count + entries and npairs.
+PhantomKeptPlan phantom_follow_kept(PhantomKeptTab *, size_t count, PhantomKeptEntry *, size_t entries,
+                                     const PhantomPair *, size_t npairs, bool today, size_t *order, bool *keep_pairs);
+size_t phantom_keep_own_today(PhantomKeptTab *, size_t count, const PhantomPair *, size_t npairs, size_t *order);
 
 // Field records own their bytes. The tab lends its record only for open_pages.
 typedef struct PhantomPageName PhantomPageName;
@@ -417,6 +457,22 @@ typedef struct {
 } PhantomScreen;
 typedef struct { intptr_t x, y; } PhantomPosition;
 typedef bool (*PhantomWrapped)(void *, intptr_t);
+// VT line operations. Rows and columns are zero based, bottom and right inclusive.
+// Delta is positive downwards. A zero delta leaves the screen untouched.
+typedef struct {
+    intptr_t top, bottom, left, right, delta;
+    bool columns, history, clear_pending;
+} PhantomLineShift;
+typedef struct { intptr_t y, carriage; bool scroll; } PhantomAdvance;
+PhantomAdvance phantom_advance_line(PhantomScreen, bool reverse);
+PhantomLineShift phantom_line_shift(PhantomScreen, uint8_t command, intptr_t amount, bool history);
+// Slots carry opaque reference values. Each input appears once on return.
+bool phantom_rotate_lines(void **slots, size_t capacity, size_t head, size_t count,
+                          size_t top, size_t bottom, intptr_t delta);
+bool phantom_shift_columns(const PhantomCells *rows, size_t count, size_t left, size_t width,
+                           intptr_t delta, uint64_t fill);
+typedef struct { size_t start, end, changes; } PhantomErased;
+PhantomErased phantom_erase_protected(PhantomCells, size_t start, size_t end, uint64_t fill);
 PhantomPosition phantom_motion(PhantomScreen, uint8_t command, intptr_t p, intptr_t q);
 PhantomPosition phantom_wrap_back(PhantomScreen, intptr_t count, bool pending, bool extended, void *, PhantomWrapped);
 intptr_t phantom_tab_stop(const bool *flags, size_t size, intptr_t from, intptr_t edge, intptr_t count, bool forward);

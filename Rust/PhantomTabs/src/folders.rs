@@ -24,9 +24,9 @@ impl TreeTab {
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
 pub struct Run {
-    folder: usize,
-    start: usize,
-    length: usize,
+    pub(super) folder: usize,
+    pub(super) start: usize,
+    pub(super) length: usize,
 }
 
 // Count, prefix sum, fill. The result is one flat member buffer in the

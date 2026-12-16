@@ -68,6 +68,46 @@ struct PhantomWorkspaceTests {
         #expect(current.allSatisfy { $0.nest == nil })
     }
 
+    @Test func lateGroupingUsesCurrentOrderAndKeepsNewSplitsAndTerminals() throws {
+        try #require(Store.testing)
+        let id = UUID(), browser = Browser(windowID: id)
+        browser.takeOwnFolders()
+        defer {
+            browser.folderBook.browser = nil
+            browser.letGo()
+            Session.settle()
+            try? FileManager.default.removeItem(at: Store.file("session-window-\(id.uuidString).json"))
+            Store.settings.removeObject(forKey: "window.\(id.uuidString).space")
+        }
+        let asked = (0..<8).map { tab("tidy-\($0)") }
+        let terminal = tab()
+        terminal.restore(url: TerminalPage.url, title: "Shell")
+        // Everything changed while the model was working. Two tabs are
+        // now a pair, two are retained and a new shell has appeared.
+        asked[5].pin = "a"
+        asked[6].kept = true
+        let row = [5, 6, 2, 7, 4, 3, 0, 1].map { asked[$0] } + [terminal]
+        row.forEach { browser.prepare($0) }
+        browser.lay(row)
+        let pair = Pair(first: asked[7].id, second: asked[4].id, share: 0.63)
+        browser.pairs = [pair]
+        browser.applyTidy([
+            .init(name: "Solo", tabs: [2, 2, -1, 100]),
+            .init(name: "Docs", tabs: [1, 0]),
+            .init(name: "News", tabs: [3, 2, 1]),
+            .init(name: "Unavailable", tabs: [4, 7, 5, 6]),
+        ], of: asked)
+        let expected = [5, 6, 2, 3, 0, 1, 7, 4].map { asked[$0] } + [terminal]
+        #expect(browser.tabs.elementsEqual(expected, by: { $0 === $1 }))
+        #expect(browser.tabs.compactMap { $0.nest?.name } == ["News", "News", "Docs", "Docs"])
+        #expect(browser.pairs == [pair])
+        #expect(!terminal.gone)
+        #expect(browser.undoWindow())
+        #expect(browser.tabs.elementsEqual(row, by: { $0 === $1 }))
+        #expect(browser.pairs == [pair])
+        #expect(browser.tabs.allSatisfy { $0.nest == nil })
+    }
+
     @Test func sessionsOnlyPairAdmittedTabsAndRestoreAcrossGaps() throws {
         let ids = (0..<6).map { _ in UUID() }
         let input = [Pair(first: ids[0], second: ids[2]), Pair(first: ids[3], second: ids[4], share: 0.68)]

@@ -262,6 +262,81 @@ pub struct Bytes {
     len: usize,
 }
 
+impl Bytes {
+    fn owned(bytes: Option<Vec<u8>>) -> Self {
+        match bytes {
+            Some(bytes) => Self {
+                len: bytes.len(),
+                data: Box::into_raw(bytes.into_boxed_slice()).cast::<u8>(),
+            },
+            None => Self {
+                data: std::ptr::null_mut(),
+                len: 0,
+            },
+        }
+    }
+}
+
+impl Session {
+    unsafe fn extra(&self) -> Extra<'_> {
+        unsafe {
+            Extra {
+                details: read(self.details, self.ndetails),
+                steps: read(self.steps, self.nsteps),
+                items: read(self.items, self.nitems),
+            }
+        }
+    }
+}
+
+// One deterministic byte string for the entire list. Unlike a hash this
+// cannot suppress a change through a collision. Selection, title, URL,
+// visit statistics and the per-window shared flag belong to the local page.
+fn kept_marks(data: &[u8], tabs: &[Entry], extra: Extra) -> Option<Vec<u8>> {
+    std::str::from_utf8(data).ok()?;
+    let mut out = Vec::with_capacity(data.len());
+    out.push(b'[');
+    for (index, t) in tabs.iter().enumerate() {
+        if index != 0 {
+            out.push(b',');
+        }
+        out.extend_from_slice(b"{\"id\":");
+        if t.id.present {
+            quoted(&mut out, t.id.get(data)?);
+        } else {
+            out.extend_from_slice(b"null");
+        }
+        for (key, span) in [
+            ("pin", t.pin),
+            ("name", t.name),
+            ("home", t.home),
+            ("engine", t.engine),
+        ] {
+            field(&mut out, data, key, span)?;
+        }
+        flag(&mut out, "kept", t.kept)?;
+        if t.detail != 0 {
+            extra.encode(&mut out, data, extra.details.get(t.detail - 1)?)?;
+        }
+        out.push(b'}');
+    }
+    out.push(b']');
+    Some(out)
+}
+
+/// # Safety
+/// Borrow the view and all its buffers for the call. Free once with phantom_bytes_free.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_kept_marks(view: &Session) -> Bytes {
+    Bytes::owned(unsafe {
+        kept_marks(
+            read(view.data, view.size),
+            read(view.tabs, view.count),
+            view.extra(),
+        )
+    })
+}
+
 /// # Safety
 /// Borrow the view and all pointed-to buffers for this call. Release the
 /// return value once with phantom_bytes_free. No input references escape.
@@ -275,27 +350,14 @@ pub unsafe extern "C" fn phantom_encode(view: &Session) -> Bytes {
             view.nothing,
             read(view.pairs, view.npairs),
             view.has_pairs,
-            Extra {
-                details: read(view.details, view.ndetails),
-                steps: read(view.steps, view.nsteps),
-                items: read(view.items, view.nitems),
-            },
+            view.extra(),
         )
     };
-    match values {
-        None => Bytes {
-            data: std::ptr::null_mut(),
-            len: 0,
-        },
-        Some(bytes) => Bytes {
-            len: bytes.len(),
-            data: Box::into_raw(bytes.into_boxed_slice()).cast::<u8>(),
-        },
-    }
+    Bytes::owned(values)
 }
 
 /// # Safety
-/// Use only the unmodified pointer and length returned by phantom_encode,
+/// Use only the original values from phantom_encode or phantom_kept_marks,
 /// once all readers have finished.
 #[no_mangle]
 pub unsafe extern "C" fn phantom_bytes_free(bytes: Bytes) {

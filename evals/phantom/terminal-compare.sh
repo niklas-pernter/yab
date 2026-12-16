@@ -1,12 +1,17 @@
 #!/bin/bash
 # Keep the same pinned SwiftTerm, Rust parsers and compiler settings on
-# both sides. Compare status storage by default, or printing with --grid.
+# both sides. Compare status storage by default, printing with --grid, or screen edits with --screen.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 out=build/phantom-scheduling/terminal-compare
 reference=--reference-store
 measure=--measure
-if [ "${1:-}" = --grid ]; then
+if [ "${1:-}" = --screen ]; then
+    shift
+    out="$out-screen"
+    reference=--reference-screen
+    measure=--screen
+elif [ "${1:-}" = --grid ]; then
     shift
     out="$out-grid"
     reference=--reference-grid
@@ -41,6 +46,9 @@ if [ "${1:-}" != --skip-build ]; then
             expected="$expected _phantom_arena_style _phantom_arena_intern _phantom_arena_count _phantom_arena_cluster"
             expected="$expected _phantom_cells_new _phantom_cells_free _phantom_cells_fill _phantom_cells_copy _phantom_cells_any _phantom_cells_seam _phantom_cells_shift"
         fi
+        if [ "$mode" = after ] || { [ "$reference" != --reference-grid ] && [ "$reference" != --reference-screen ]; }; then
+            expected="$expected _phantom_advance_line _phantom_line_shift _phantom_rotate_lines _phantom_shift_columns _phantom_erase_protected"
+        fi
         if [ "$symbols" != "$(printf '%s\n' $expected | sort)" ]; then
             echo "Unexpected SwiftTerm imports for $mode: $symbols" >&2
             exit 1
@@ -52,8 +60,8 @@ if [ "${1:-}" != --skip-build ]; then
     cmp "$out/before/replay.txt" "$out/after/replay.txt"
 fi
 if [ "${1:-}" = --build-only ]; then exit 0; fi
-if [ "$measure" = --grid ]; then
-    exec python3 -B evals/phantom/terminal-pairs.py "$out/before/test" "$out/after/test"
+if [ "$measure" = --grid ] || [ "$measure" = --screen ]; then
+    exec python3 -B evals/phantom/terminal-pairs.py "$out/before/test" "$out/after/test" "$measure"
 fi
 for mode in before after after before; do
     echo "$mode"

@@ -4,6 +4,7 @@ use super::{read, write, Pair};
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+mod bulk;
 mod sleep;
 
 type Id = [u8; 16];

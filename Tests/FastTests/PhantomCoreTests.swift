@@ -17,6 +17,60 @@ struct PhantomCoreTests {
         }
     }
 
+    @Test func gatheredIDsSurviveReorderAndReconcileWithoutWakingTabs() {
+        let browser = Browser(windowID: UUID())
+        defer { browser.letGo(); browser.stopWatching() }
+        let row = makeTabs(96)
+        browser.lay(row)
+        browser.activeID = row[75].id
+        browser.extend(to: row[8])
+        #expect(browser.chosen.map(\.id) == row[8...75].map(\.id))
+        #expect(browser.chosenCount == 68)
+        browser.lay(Array(row[..<16]) + Array(row[64...]))
+        #expect(browser.chosenCount == 20)
+        #expect(browser.gathered.count == 20)
+        let expected = (Array(row[8..<16]) + Array(row[64...75])).reversed().map(\.id)
+        browser.lay(Array(browser.tabs.reversed()))
+        #expect(browser.chosen.map(\.id) == expected)
+        browser.extend(to: row[30]) // Removed before the click arrived.
+        #expect(browser.chosen.map(\.id) == expected)
+        browser.pickAll()
+        #expect(browser.chosen.map(\.id) == browser.tabs.map(\.id))
+        #expect(browser.active === row[75])
+        #expect(row.allSatisfy { $0.builtPage == nil })
+    }
+
+    @Test func bulkPlansReadCurrentAgentCallAndSplitState() {
+        let browser = Browser(windowID: UUID())
+        defer { browser.letGo(); browser.stopWatching() }
+        let row = makeTabs(12)
+        let agent = Agents.shared.attach(name: "Bulk tab test")
+        agent.sealed = true
+        defer { agent.sealed = false; Agents.shared.detach(agent.id) }
+        row[0].pin = "P"
+        row[1].kept = true
+        row[2].agent = agent.id
+        row[3].pretendCall(true)
+        browser.lay(row)
+        browser.activeID = row[4].id
+        browser.pairs = [Pair(first: row[4].id, second: row[5].id),
+                         Pair(first: row[7].id, second: row[8].id)]
+        let group = [row[10], row[8]]
+        #expect(browser.sideCloseTargets(group, before: true).map(\.id) == [row[6].id])
+        #expect(browser.sideCloseTargets(group, before: false).map(\.id) == [row[11].id])
+        let others = browser.browserCore.closeTargets([row[4]], in: browser.tabs)
+        #expect(others.map(\.id) == [0, 1, 5, 6, 7, 8, 9, 10, 11].map { row[$0].id })
+        browser.pickAll()
+        #expect(!browser.gathered.contains(row[2].id))
+        browser.pairs = []
+        row[6].kept = true
+        row[3].pretendCall(false)
+        agent.sealed = false
+        let refreshed = browser.sideCloseTargets(group, before: true)
+        #expect(refreshed.map(\.id) == [2, 3, 5, 7].map { row[$0].id })
+        #expect(row.allSatisfy { $0.builtPage == nil })
+    }
+
     @Test func replacingATabDetachesItsOldRegistration() throws {
         let browser = Browser(windowID: UUID())
         defer { browser.letGo(); browser.stopWatching() }

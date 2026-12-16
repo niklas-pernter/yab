@@ -251,7 +251,64 @@ def grid(root):
             for name, text in source.items()}
 
 
-def commands(root, files):
+def screen(files, method):
+    # Only the grid overlay exposes owned PhantomCells. The reference grid
+    # retains all of SwiftTerm's original line and column operations.
+    for name, code in [("cmdInsertLines", "L"), ("cmdDeleteLines", "M"),
+                       ("cmdScrollUp", "S"), ("cmdScrollDown", "T")]:
+        restrict = "restrictCursor()\n        " if code == "M" else ""
+        method(name, restrict + f'shiftScreen(UInt8(ascii: "{code}"), pars)')
+    method("cmdIndex", """cursorStartsNewGrapheme = true
+        restrictCursor()
+        advanceScreen(buffer, feed: false)""")
+    method("eraseUnprotectedInBufferLine", """let line = buffer.lines[buffer.yBase + y]
+        let edit = line.eraseUnprotected(from: max(0, start), to: max(0, min(cols, end)),
+                                         fill: currentEraseBlankCell)
+        if edit.changes > 0 {
+            buffer.clearTextOverwrittenImagesFromLine(line)
+            if edit.end >= cols { buffer.resetScreenEdgeWrap(after: buffer.yBase + y) }
+        }
+        updateRange(y)""")
+
+    text = files["Terminal.swift"]
+    start = text.index("    private func cmdLineFeedBasic (buffer: borrowing Buffer)")
+    i = text.index("{", start)
+    j = text.index("\n    }", i)
+    text = text[:i] + """{
+        cursorStartsNewGrapheme = true
+        advanceScreen(buffer, feed: true)""" + text[j:]
+
+    # Preserve image ownership, selection adjustment and margin-specific
+    # behavior on reverse index, including the stale scrollback guard.
+    start = text.index("    func reverseIndex ()")
+    i = text.index("        // When left/right margins", start)
+    j = text.index("                let topRow =", i)
+    end = text.index("        } else if buffer.y > 0 {", j)
+    body = text[j:end].rstrip().removesuffix("            }")
+    body = body[:body.index("                    // Full-width scrolling")] + """                    guard buffer.lines.rotateRegion(top: topRow, bottom: bottomRow, delta: 1) else { return }
+""" + body[body.index("                    buffer.lines[topRow] = buffer.getBlankLine"):]
+    files["Terminal.swift"] = text[:i] + """        let next = phantom_advance_line(screen(buffer), true)
+        if next.scroll {
+""" + "\n".join(line[4:] for line in body.rstrip().splitlines()) + """
+        } else if buffer.y != next.y {
+            buffer.y = next.y
+        }""" + text[text.index("\n    }", end):]
+
+    text = files["CircularList.swift"]
+    i = text.index("        let firstPhysicalIndex = startIndex", text.index("private func shiftUpAndRecycleLines"))
+    j = text.index("        // The former top row", i)
+    files["CircularList.swift"] = text[:i] + """        guard rotateRegion(top: top, bottom: bottom, delta: -1) else { return nil }
+        let lines = storage
+        let bottomSlot = getCyclicIndex(bottom)
+""" + text[j:]
+
+    bridge = (Path(__file__).parent / "phantom/Screen.swift").read_text()
+    for section in bridge.split("// MARK: ")[1:]:
+        name, code = section.split("\n", 1)
+        files[name + ".swift"] += "\n" + code
+
+
+def commands(root, files, reference_screen):
     # Reuse the same terminal and buffer as the grid integration. Each
     # replacement targets exactly one method in the hash-checked source.
     checked(root / "CharData.swift", CHAR_DATA)
@@ -305,13 +362,15 @@ def commands(root, files):
         buffer.x = buffer.previousTabStop(count: pars.isEmpty ? 1 : pars[0])""")
     for name in ("nextTabStop", "previousTabStop"):
         method(name, target="Buffer.swift")
+    if "BufferLine.swift" in files and not reference_screen:
+        screen(files, method)
     bridge = (Path(__file__).parent / "phantom/Commands.swift").read_text()
     for section in bridge.split("// MARK: ")[1:]:
         name, code = section.split("\n", 1)
         files[name + ".swift"] += "\n" + code
 
 
-def prepare(scratch, reference_store=False, reference_grid=False):
+def prepare(scratch, reference_store=False, reference_grid=False, reference_screen=False):
     root = scratch.resolve() / "checkouts/SwiftTerm/Sources/SwiftTerm"
     files = {"CircularList.swift": ring(checked(root / "CircularList.swift", LIST)),
              "ByteRunScanner.swift": scanner(checked(root / "ByteRunScanner.swift", SCANNER)),
@@ -320,7 +379,7 @@ def prepare(scratch, reference_store=False, reference_grid=False):
              "ProgramStatus.swift": status(checked(root / "ProgramStatus.swift", STATUS), reference_store)}
     if not reference_grid:
         files.update(grid(root))
-    commands(root, files)
+    commands(root, files, reference_screen)
     digest = hashlib.sha256("".join(files.values()).encode()).hexdigest()[:20]
     folder = scratch.resolve() / "phantom-terminal" / digest
     folder.mkdir(exist_ok=True, parents=True)
@@ -339,4 +398,5 @@ def prepare(scratch, reference_store=False, reference_grid=False):
 
 if __name__ == "__main__":
     print(prepare(Path(sys.argv[1]), reference_store="--reference-store" in sys.argv[2:],
-                  reference_grid="--reference-grid" in sys.argv[2:]))
+                  reference_grid="--reference-grid" in sys.argv[2:],
+                  reference_screen="--reference-screen" in sys.argv[2:]))

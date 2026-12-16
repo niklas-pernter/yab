@@ -6,16 +6,16 @@ use std::ffi::c_void;
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Screen {
-    x: isize,
-    y: isize,
-    cols: isize,
-    rows: isize,
-    left: isize,
-    right: isize,
-    top: isize,
-    bottom: isize,
-    margins: bool,
-    origin: bool,
+    pub(super) x: isize,
+    pub(super) y: isize,
+    pub(super) cols: isize,
+    pub(super) rows: isize,
+    pub(super) left: isize,
+    pub(super) right: isize,
+    pub(super) top: isize,
+    pub(super) bottom: isize,
+    pub(super) margins: bool,
+    pub(super) origin: bool,
 }
 
 #[repr(C)]
@@ -26,7 +26,7 @@ pub struct Position {
 }
 
 impl Screen {
-    fn bounds(mut self) -> Self {
+    pub(super) fn bounds(mut self) -> Self {
         self.cols = self.cols.max(1);
         self.rows = self.rows.max(1);
         self.left = self.left.clamp(0, self.cols - 1);

@@ -18,7 +18,8 @@ final class Sink: TerminalDelegate {
 }
 
 let sink = Sink()
-if CommandLine.arguments.contains("--grid") {
+let measureScreen = CommandLine.arguments.contains("--screen")
+if measureScreen || CommandLine.arguments.contains("--grid") {
     let paired = CommandLine.arguments.contains("--paired")
     func cpu() -> UInt64 {
         var t = timespec()
@@ -26,7 +27,7 @@ if CommandLine.arguments.contains("--grid") {
         return UInt64(t.tv_sec) * 1_000_000_000 + UInt64(t.tv_nsec)
     }
     func gridCost(_ name: String, _ record: String, resize: Bool = false) {
-        let payload = Array((String(repeating: record + "\r\n", count: 8192) + "end of output").utf8)
+        let payload = Array((String(repeating: record + "\r\n", count: measureScreen ? 2048 : 8192) + "end of output").utf8)
         var samples: [Double] = []
         for iteration in 0..<(paired ? 26 : 10) {
             if paired && readLine() == nil { exit(0) }
@@ -45,7 +46,7 @@ if CommandLine.arguments.contains("--grid") {
             }
             let elapsed = (paired ? cpu() : DispatchTime.now().uptimeNanoseconds) - begin
             let text = String(decoding: session.getBufferAsData(encoding: .utf8), as: UTF8.self)
-            precondition(text.contains("end of output") && text.count > 1024)
+            precondition(text.contains("end of output") && (measureScreen || text.count > 1024))
             if paired {
                 print(name, iteration, elapsed)
                 fflush(stdout)
@@ -58,6 +59,16 @@ if CommandLine.arguments.contains("--grid") {
 
     let code = "    let task = try await run(workspace: current, cwd: folder, options: [.debug])"
     let mixed = "│ ✓ src/commands/サンプル.swift │ +135 −92 │ compiling “café” ━━━━━━━━━━━━━━━━━━━━ 75%"
+    if measureScreen {
+        let csi = "\u{1b}["
+        // Repeated interactive redraws in the middle of a TUI. Keep
+        // ordinary line feeds as a control for per-print overhead.
+        gridCost("linefeed", code)
+        gridCost("lines", "\(csi)4;22r\(csi)6;1H\(csi)6L\(code)\(csi)4M")
+        gridCost("columns", "\(csi)?69h\(csi)4;90s\(csi)5;6H\(code)\(csi)6S\(csi)4T")
+        gridCost("protected", "\(csi)2;1H\(csi)1\"qfixed\(csi)0\"q\(code)\(csi)?2K")
+        exit(0)
+    }
     gridCost("ascii", code)
     gridCost("color", "\u{1b}[32m✓\u{1b}[0m \u{1b}[1;33mtests\u{1b}[0m  \u{1b}[36m37 ms\u{1b}[0m")
     gridCost("mixed", mixed)
@@ -397,3 +408,42 @@ for (i, frame) in frames.enumerated() {
     }
 }
 print("edits", frames.count)
+
+// Prime a small full scrollback ring at several offsets. Rotate regions
+// across the physical end, then test clipping, protected text, shell marks
+// and partial-width movement with and without the alternate screen.
+let csi = "\u{1b}["
+let rowCommands = ["2L", "3M", "2T", "3S", "65535L", "65535M", "65535T", "65535S"]
+var screens = 0
+for mode in 0..<4 {
+    for (offset, command) in rowCommands.enumerated() {
+        let session = Terminal(delegate: sink, options: TerminalOptions(cols: 18, rows: 7, scrollback: 5))
+        for i in 0..<(14 + offset) { session.feed(text: "row\(i) 🧰\r\n") }
+        if mode == 1 { session.feed(text: "\(csi)?1049h") }
+        for y in 1...7 {
+            let mark = mode == 3 ? "\u{1b}]133;A\u{7}" : ""
+            session.feed(text: "\(csi)\(y);1H\(csi)3\(y)m\(mark)中\(y)界\(csi)1\"qfixed\(csi)0\"q-尾-🙂\(csi)0m")
+        }
+        if mode >= 2 { session.feed(text: "\(csi)?69h\(csi)2;13s") }
+        session.feed(text: "\(csi)2;6r\(csi)3;4H\(csi)44m\(csi)\(command)\(csi)0m")
+        func dumpScreen() {
+            let frame = session.makeRenderSnapshot(scope: .full)
+            print("screen", screens, frame.cursor.x, frame.cursor.y, frame.isAlternateScreen,
+                  session.getBufferAsData(encoding: .utf8).base64EncodedString())
+            for row in frame.lines {
+                print(row.isWrapped, row.wrapsToNext)
+                for cell in row.cells {
+                    print(cell.widthState, cell.attribute.sgrSequence, cell.isProtected, cell.semanticContent)
+                }
+            }
+            screens += 1
+        }
+        dumpScreen()
+        session.feed(text: "\(csi)2;3H\u{1b}M\(csi)6;4H\u{1b}D\(csi)6;1H\n\(csi)4;4H\(csi)?2K\(csi)?0J")
+        dumpScreen()
+        if mode == 1 { session.feed(text: "\(csi)?1049l") }
+        session.feed(text: "\(csi)?69l\(csi)r\(csi)7;1H\(csi)3S\r\nbottom")
+        dumpScreen()
+    }
+}
+print("screens", screens)

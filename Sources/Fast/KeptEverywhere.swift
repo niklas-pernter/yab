@@ -31,7 +31,7 @@ import WebKit
 enum KeptEverywhere {
     /// Each space's list as last written or followed, as marks: a write
     /// that says the same tells nobody.
-    static var known: [UUID: [Data]] = [:]
+    static var known: [UUID: Marks] = [:]
     /// Inside a follow, or while Pins turns (SharedPins.turn): rows written
     /// then tell nobody.
     static var quiet = 0
@@ -87,7 +87,17 @@ enum KeptEverywhere {
         return (try? encoder.encode(bare)) ?? Data()
     }
 
-    nonisolated static func marks(_ list: [Session.Entry]) -> [Data] { list.map(mark) }
+    enum Marks: Equatable {
+        case packed(Data)
+        case individual([Data])
+    }
+
+    nonisolated static func marks(_ list: [Session.Entry]) -> Marks {
+        #if PHANTOM_RUST
+        if !list.isEmpty, let data = PhantomStorage.keptMarks(list) { return .packed(data) }
+        #endif
+        return .individual(list.map(mark))
+    }
 
     /// Whether each folder of yours in a list is open, by its id: a tab's
     /// own folder, and each folder that one is in.
@@ -255,8 +265,9 @@ enum KeptEverywhere {
                         list.append(entry)
                     }
                 }
-                for window in [first] + others { window.followKept(list, in: space) }
-                known[space] = marks(list)
+                let said = marks(list)
+                for window in [first] + others { window.followKept(list, in: space, marks: said) }
+                known[space] = said
             }
         } else {
             for other in others { other.keepOwnToday() }
@@ -281,7 +292,7 @@ enum KeptEverywhere {
         known[space] = said
         quiet += 1
         defer { quiet -= 1 }
-        for other in windows where other !== browser && !other.blank { other.followKept(list, in: space) }
+        for other in windows where other !== browser && !other.blank { other.followKept(list, in: space, marks: said) }
     }
 }
 
@@ -292,7 +303,11 @@ extension Browser {
     /// agent's guest, each of which stays where it is.
     /// With today's in every window, any of today's too.
     func listed(_ tab: Tab) -> Bool {
-        tab.everywhere == nil && (KeptEverywhere.today || tab.kept || tab.pin != nil) && !tab.shy && !travels(tab)
+        // Navigating away from Terminal leaves a live shell behind Back.
+        // A different window's copy of that web page must never own its
+        // lifetime. A terminal URL alone is already omitted by sessionEntry.
+        tab.everywhere == nil && (KeptEverywhere.today || tab.kept || tab.pin != nil)
+            && !tab.shy && tab.terminalSession == nil && !travels(tab)
     }
 
     /// A row's list as it would be written, each entry under its key.
@@ -414,7 +429,7 @@ extension Browser {
     /// as Don't Keep leaves it, its page not taken from under you. A row
     /// not read here since launch: the first window writes its file; the
     /// others read the list when they come to it (`sharedKept`).
-    func followKept(_ list: [Session.Entry], in space: UUID) {
+    func followKept(_ list: [Session.Entry], in space: UUID, marks: KeptEverywhere.Marks? = nil) {
         guard windowPurpose == .normal else { return }
         let onScreen = space == spaceID
         guard onScreen || parked[space] != nil else {
@@ -424,11 +439,20 @@ extension Browser {
             return
         }
         var row = onScreen ? tabs : parked[space]?.tabs ?? []
+        let front = onScreen ? activeID : parked[space]?.active
+        let splits = onScreen ? pairs : parked[space]?.pairs ?? []
+        #if PHANTOM_RUST
+        guard let plan = PhantomKept(in: self, row: row, list: list, marks: marks, front: front, pairs: splits) else { return }
+        var nests = nestsByID(row)
+        let had = Set(nests.keys)
+        let applied = plan.apply(in: self, space: space, row: row, list: list, nests: &nests)
+        let closing = applied.closing, shutting = applied.shutting
+        row = applied.row
+        #else
         // Only those a row writes: one kept at no web address now is in no
         // other window's list, and stays as it is.
         let mine = row.filter { listed($0) && sessionEntry($0, id: $0.id) != nil }
-        guard KeptEverywhere.marks(keptList(mine)) != KeptEverywhere.marks(list) else { return }
-        let front = onScreen ? activeID : parked[space]?.active
+        guard KeptEverywhere.marks(keptList(mine)) != (marks ?? KeptEverywhere.marks(list)) else { return }
         var byKey: [String: Tab] = [:]
         for tab in mine where byKey[KeptEverywhere.key(tab).uuidString] == nil { byKey[KeptEverywhere.key(tab).uuidString] = tab }
         var nests = nestsByID(row)
@@ -447,7 +471,7 @@ extension Browser {
             takeKept(entry, into: tab, nests: &nests)
             next.append(tab)
         }
-        let paired = Set((onScreen ? pairs : parked[space]?.pairs ?? []).flatMap { [$0.first, $0.second] })
+        let paired = Set(splits.flatMap { [$0.first, $0.second] })
         var demoted: [Tab] = [], closing: [Tab] = [], shutting: [Tab] = []
         for tab in mine where !next.contains(where: { $0 === tab }) {
             if tab.asleep, tab.id != front, !paired.contains(tab.id) {
@@ -475,6 +499,7 @@ extension Browser {
             + next.filter { $0.pin != nil } + rest.filter { $0.pin != nil }
             + next.filter { $0.pin == nil } + rest.filter { $0.pin == nil && $0.kept }
             + demoted + rest.filter { $0.pin == nil && !$0.kept }
+        #endif
         for tab in closing {
             AgentPage.forget(tab)
             tab.close()
@@ -504,10 +529,15 @@ extension Browser {
                 AgentPage.forget(tab)
                 tab.close()
             }
-            let gone = Set(shutting.map(\.id))
             held.tabs = row
+            #if PHANTOM_RUST
+            held.pairs = plan.pairs
+            if plan.clearFront { held.active = nil }
+            #else
+            let gone = Set(shutting.map(\.id))
             held.pairs.removeAll { gone.contains($0.first) || gone.contains($0.second) }
             if let active = held.active, gone.contains(active) { held.active = nil }
+            #endif
             parked[space] = held
             writeRow(row, active: held.active, space: space, pairs: held.pairs, now: true)
         }
@@ -542,16 +572,21 @@ extension Browser {
             let onScreen = space == spaceID
             guard let current = self.row(of: space) else { continue }
             let front = onScreen ? activeID : parked[space]?.active
-            let paired = Set((onScreen ? pairs : parked[space]?.pairs ?? []).flatMap { [$0.first, $0.second] })
+            let splits = onScreen ? pairs : parked[space]?.pairs ?? []
+            #if PHANTOM_RUST
+            let (left, going) = PhantomKept.ownToday(current, front: front, pairs: splits)
+            #else
+            let paired = Set(splits.flatMap { [$0.first, $0.second] })
             var going: [Tab] = []
             for tab in current where tab.keptKey != nil && tab.pin == nil && !tab.kept && tab.everywhere == nil {
-                if tab.asleep, tab.id != front, !paired.contains(tab.id) {
+                if tab.asleep, tab.id != front, !paired.contains(tab.id), !tab.holdsTerminal {
                     going.append(tab)
                 } else {
                     tab.keptKey = nil
                 }
             }
             let left = current.filter { tab in !going.contains { $0 === tab } }
+            #endif
             for tab in going {
                 AgentPage.forget(tab)
                 tab.close()

@@ -7,6 +7,17 @@ enum PhantomStorage {
     private static func bool(_ value: UInt8) -> Bool? { value == 0 ? nil : value == 2 }
 
     static func encode(_ shape: Session.Shape) throws -> Data {
+        if let data = packed(shape, marks: false) { return data }
+        return try JSONEncoder().encode(shape)
+    }
+
+    static func keptMarks(_ list: [Session.Entry]) -> Data? {
+        packed(Session.Shape(tabs: list, active: 0), marks: true)
+    }
+
+    // The change detector borrows the same packed details. Avoid copying
+    // local page strings into the temporary buffer for a metadata check.
+    private static func packed(_ shape: Session.Shape, marks: Bool) -> Data? {
         var bytes: [UInt8] = []
         var details: [PhantomDetail] = []
         var steps: [PhantomSavedStep] = []
@@ -66,8 +77,8 @@ enum PhantomStorage {
 
         bytes.reserveCapacity(shape.tabs.count * 96)
         let records = shape.tabs.map { entry in
-            PhantomEntry(url: text(entry.url), title: text(entry.title), pin: text(entry.pin), name: text(entry.name),
-                         id: text(entry.id), home: text(entry.home), home_title: text(entry.homeTitle), engine: text(entry.engine),
+            PhantomEntry(url: text(marks ? nil : entry.url), title: text(marks ? nil : entry.title), pin: text(entry.pin), name: text(entry.name),
+                         id: text(entry.id), home: text(entry.home), home_title: text(marks ? nil : entry.homeTitle), engine: text(entry.engine),
                          detail: detail(entry), seen: entry.seen ?? 0, depth: entry.depth ?? 0, visits: entry.visits ?? 0,
                          has_seen: entry.seen != nil, has_depth: entry.depth != nil, has_visits: entry.visits != nil,
                          kept: flag(entry.kept), shared: flag(entry.shared))
@@ -84,14 +95,14 @@ enum PhantomStorage {
                                     details: extra.baseAddress, ndetails: extra.count, steps: path.baseAddress, nsteps: path.count,
                                     items: names.baseAddress, nitems: names.count, active: shape.active,
                                     nothing: flag(shape.nothingInFront), has_pairs: shape.pairs != nil)
-                                return phantom_encode(&view)
+                                return marks ? phantom_kept_marks(&view) : phantom_encode(&view)
                             }
                         }
                     }
                 }
             }
         }
-        guard let data = result.data else { return try JSONEncoder().encode(shape) }
+        guard let data = result.data else { return nil }
         defer { phantom_bytes_free(result) }
         return Data(bytes: data, count: result.len)
     }

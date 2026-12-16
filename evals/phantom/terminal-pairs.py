@@ -14,13 +14,15 @@ def trial(process, name, iteration):
     return int(reply[2]) / 1e6
 
 
-def compare(previous, candidate):
+def compare(previous, candidate, mode="--grid"):
+    cases = {"--screen": ("linefeed", "lines", "columns", "protected"),
+             "--grid": ("ascii", "color", "mixed", "wide", "clusters", "resize")}[mode]
     children = []
     try:
         for binary in (previous, candidate):
-            children.append(subprocess.Popen([binary, "--grid", "--paired"], stdin=subprocess.PIPE,
+            children.append(subprocess.Popen([binary, mode, "--paired"], stdin=subprocess.PIPE,
                                              stdout=subprocess.PIPE, text=True))
-        for name in ("ascii", "color", "mixed", "wide", "clusters", "resize"):
+        for name in cases:
             samples = [[], []]
             for i in range(26):
                 for index in ((0, 1) if i % 2 == 0 else (1, 0)):

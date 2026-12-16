@@ -33,6 +33,9 @@ still use the pinned SwiftTerm sources as shipped.
    reverse wrapping skips complete cycles through the scroll region.
    Tabulation walks the stop flags once. The host applies cursor setters
    to preserve dirty rows and pending wrap behavior.
+6. [Screen movement](phantom-grid.md#screen-movement) uses the same bounds
+   for line feeds and index commands. Rust computes the scrolling region,
+   moves full or partial rows and erases unprotected cells.
 
 ## Partial strings
 
@@ -59,12 +62,13 @@ the debug parser diagnostics differ. It exercises 521 command splits,
 nested OSC callbacks, interrupted resume commands, scroll margins,
 reverse wrap, tab stops, 2,048 lines of scrollback, resize and both screens.
 
-For signed build 202612160900 the replay output matched the ordinary build
+For signed build 202612160936 the replay output matched the ordinary build
 byte for byte, including 16 status reports, 274 status checkpoints, 554
-grid checks, eight resizes and 28 screen edit frames. This replay uses synthetic terminal input.
-It does not measure the performance of a running coding agent.
+grid checks, eight resizes, 28 character edit frames and 96 screen
+snapshots. This replay uses synthetic terminal input. The [CPU comparison](phantom-grid.md#screen-edits-on-december-16-2026)
+measures the terminal as it consumes those kinds of commands.
 
 SwiftTerm still invokes commands, processes keyboard and mouse input,
-performs line feeds, tracks prompt marks, segments combined characters,
+delivers scroll notifications, tracks prompt marks, segments combined characters,
 handles images and draws the terminal. [Row storage and edits](phantom-grid.md)
 use the same packed layout as the ordinary SwiftTerm build.

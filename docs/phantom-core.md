@@ -36,15 +36,15 @@ the existing session files. The core keeps no second on-disk database.
 
 | Area | What runs in Rust | What remains with Swift and macOS |
 | --- | --- | --- |
-| Persistent tab state | Current and parked rows, incremental insertions and removals, focus and recency | Tab objects, window lifetime and edits |
+| Persistent tab state | Current and parked rows, incremental insertions and removals, focus, recency, selection ranges and bulk-close targets | Tab objects, window lifetime and edits |
 | Switching and activation | Linked and new tab placement, keyboard navigation, activation attempts, close order and Back button availability | Input, permissions, focus, waking and page attachment |
-| [Terminal emulation and scrollback](phantom-grid.md) | [Streaming VT parser](phantom-terminal.md), SGR styles and colors, cursor motion, reverse wrapping, tab stops, OSC 7501 reports, UTF-8 runs, packed row storage and edits, style and grapheme IDs, trimming, wrap lengths and ring slots | PTY, dispatch to terminal handlers, line feeds, native colors, grapheme segmentation, images and rendering |
+| [Terminal emulation and scrollback](phantom-grid.md) | [Streaming VT parser](phantom-terminal.md), SGR styles and colors, cursor motion, reverse wrapping, tab stops, line advances, region shifts and selective erase, OSC 7501 reports, UTF-8 runs, packed row storage and edits, style and grapheme IDs, trimming, wrap lengths and ring slots | PTY, dispatch to terminal handlers, scroll observers, prompt marks, native colors, grapheme segmentation, images and rendering |
 | Terminal monitoring | Foreground changes, prompt checks, [status indexing and priority](phantom-reports.md), title filtering and timer deduplication | One shared timer, process queries and shell lifetime |
 | [Background tasks](phantom-sleep.md) | Awake-time index, opener lookup, recent tab protection, pending and running probes, cancellation and concurrency limits | Timer delivery, tab references and live page safety checks |
 | [Previews](phantom-frames.md) | Capture attempts, viewport matching, frame ownership, recency, pressure eviction, reduction and residency changes | URL equality, WebKit snapshots, IOSurface operations, scaling and display |
-| Sessions | JSON encoding and decoding, nested and live folders, identity checks, shared rows, split remapping and interrupted pin recovery | File access, atomic writes, compatibility decoding, WebKit restoration and profile selection |
+| [Sessions](phantom-sessions.md) | JSON encoding and decoding, nested and live folders, identity checks, live and saved shared rows, split remapping and interrupted pin recovery | File access, atomic writes, compatibility decoding, WebKit restoration and profile selection |
 | Content blocking | [Network and cosmetic rules](phantom-filters.md), cancellations, exception order, list budgets and WebKit JSON | Subscription trust, navigation skips, compatibility conversion and WebKit compilation |
-| Workspaces and folders | Parked membership, split and folder transfers, workspace close destinations, drag order, pager header routing, nesting and disclosure | Folder objects, building paths and applying moves |
+| Workspaces and folders | Parked membership, split and folder transfers, workspace close destinations, drag order, pager header routing, nesting, disclosure and Tidy group planning | Folder objects, building paths and applying moves |
 | [Memory pressure](phantom-sleep.md) | Severity, retry expiry, eligible rows, priority tiers and memory ranking | Pressure source, live activity checks, process measurements and WebKit discard |
 | [Extensions](phantom-coordination.md) | Per-controller tab ownership, opening, closing, movement, merging property changes and activations | Profile access, private mode, event delivery and WebKit workers |
 | [Downloads](phantom-coordination.md) | Transfer attempt IDs, progress batching across workers, window gauge and combined Dock progress | Network, files, permissions, observation and cancellation |
@@ -82,7 +82,7 @@ The live checks use disposable profiles. Keep the test window visible.
 
 ```sh
 swift test --filter PhantomTests
-YAB_TAB_BENCH=1 scripts/phantom-rust test --scratch-path .build/dev-optimized -Xswiftc -O --no-parallel --filter 'PhantomSessionTests|PhantomTransitionTests|PhantomCoreTests|PhantomRowTests|PhantomTabPolicyTests|PhantomTests'
+YAB_TAB_BENCH=1 scripts/phantom-rust test --scratch-path .build/dev-optimized -Xswiftc -O --no-parallel --filter 'PhantomSessionTests|PhantomKeptTests|PhantomWorkspaceTests|PhantomTransitionTests|PhantomCoreTests|PhantomRowTests|PhantomTabPolicyTests|PhantomTests'
 ./build.sh phantom
 bash evals/phantom/terminal-buffer.sh
 python3 -B evals/phantom/verify.py "build/Yab Phantom.app"

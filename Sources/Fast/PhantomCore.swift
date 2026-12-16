@@ -127,11 +127,15 @@ final class PhantomBrowserCore {
         phantom_core_splits(core, parked, links, links.count)
     }
 
-    private func prepareSpaces(_ browser: Browser) {
+    private func prepareSplits(_ pairs: [Pair]) {
         if splitsDirty {
-            install(browser.pairs, parked: false)
+            install(pairs, parked: false)
             splitsDirty = false
         }
+    }
+
+    private func prepareSpaces(_ browser: Browser) {
+        prepareSplits(browser.pairs)
         guard parked == nil else { return }
         let epoch = PhantomRowEpoch(self, parked: true)
         var rows: [PhantomRecord] = []
@@ -295,6 +299,74 @@ final class PhantomBrowserCore {
         prepare(tabs)
         let at = phantom_core_find(core, PhantomID(bytes: id.uuid))
         return tabs.indices.contains(at) && tabs[at].id == id ? at : nil
+    }
+
+    /// Return a replacement only when a gathered ID actually left the row.
+    func reconcile(_ gathered: Set<UUID>, in tabs: [Tab]) -> Set<UUID>? {
+        if tabs.isEmpty { return [] }
+        prepare(tabs)
+        let ids = gathered.map { PhantomID(bytes: $0.uuid) }
+        var slots = [Int](repeating: 0, count: ids.count)
+        let count = phantom_core_picks(core, ids, ids.count, false, &slots, ids.count)
+        guard count < ids.count else { return nil }
+        return Set(slots.prefix(count).map { tabs[$0].id })
+    }
+
+    func chosen(_ gathered: Set<UUID>, in tabs: [Tab], active: UUID?) -> [Tab] {
+        guard !tabs.isEmpty, active != nil || !gathered.isEmpty else { return [] }
+        prepare(tabs)
+        let ids = gathered.map { PhantomID(bytes: $0.uuid) }
+        var capacity = min(tabs.count, ids.count + 1)
+        var slots = [Int](repeating: 0, count: capacity)
+        let count = phantom_core_picks(core, ids, ids.count, true, &slots, capacity)
+        if count > capacity {
+            // A tab replacement can briefly have two copies of one saved ID.
+            capacity = count
+            slots = [Int](repeating: 0, count: capacity)
+            _ = phantom_core_picks(core, ids, ids.count, true, &slots, capacity)
+        }
+        return slots.prefix(count).map { tabs[$0] }
+    }
+
+    func chosenCount(_ gathered: Set<UUID>, in tabs: [Tab]) -> Int {
+        prepare(tabs)
+        let ids = gathered.map { PhantomID(bytes: $0.uuid) }
+        return phantom_core_picks(core, ids, ids.count, true, nil, 0)
+    }
+
+    /// A missing endpoint means Select All. A stale shift-click must leave
+    /// the prior selection alone. Agent visibility stays a live check.
+    func selection(in tabs: [Tab], through endpoint: UUID? = nil) -> Set<UUID>? {
+        prepare(tabs)
+        let range: PhantomSelection
+        if let endpoint {
+            var key = PhantomID(bytes: endpoint.uuid)
+            range = phantom_core_range(core, &key)
+        } else {
+            range = phantom_core_range(core, nil)
+        }
+        guard range.count > 0 else { return nil }
+        let agents = Agents.shared
+        return Set(tabs[range.first..<(range.first + range.count)].lazy.filter { !agents.sealed($0) }.map(\.id))
+    }
+
+    /// Split membership is needed only for a side close. Close Others
+    /// deliberately includes retained tabs, which are put down by close.
+    func closeTargets(_ group: [Tab], in tabs: [Tab], pairs: [Pair] = [], before: Bool? = nil) -> [Tab] {
+        guard !group.isEmpty, !tabs.isEmpty else { return [] }
+        prepare(tabs)
+        if before != nil { prepareSplits(pairs) }
+        let selected = group.map { PhantomID(bytes: $0.id.uuid) }
+        var slots = [Int](repeating: 0, count: tabs.count)
+        let side: Int8 = before.map { $0 ? -1 : 1 } ?? 0
+        let plan = phantom_core_bulk(core, selected, selected.count, side, &slots, tabs.count)
+        guard plan.count > 0 else { return [] }
+        let agents = Agents.shared
+        if before != nil, agents.sealed(tabs[plan.first]) { return [] }
+        return slots.prefix(plan.count).compactMap { slot in
+            let tab = tabs[slot]
+            return tab.onCall || agents.sealed(tab) ? nil : tab
+        }
     }
 
     func recent(_ browser: Browser, all: Bool, limit: Int?) -> (tabs: [Tab], homes: [UUID: Space])? {
