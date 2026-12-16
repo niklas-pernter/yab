@@ -36,20 +36,15 @@ enum PhantomWorkspace {
         return (members, hidden)
     }
 
-    static func save(_ pairs: [Pair], active: UUID?, written: [UUID]) -> (pairs: [Session.Pair], front: Int?) {
-        // Most spaces have no splits, so only one position is needed.
-        guard !pairs.isEmpty else { return ([], active.flatMap { written.firstIndex(of: $0) }) }
-        var keys: [UUID] = []
-        keys.reserveCapacity(2 * pairs.count + 1)
-        for pair in pairs { keys.append(pair.first); keys.append(pair.second) }
-        if let active { keys.append(active) }
-        let slots = positions(written, of: keys)
-        let kept = pairs.indices.compactMap { i -> Session.Pair? in
-            let a = slots[2 * i], b = slots[2 * i + 1]
-            guard a >= 0, b >= 0 else { return nil }
-            return Session.Pair(first: a, second: b, share: Double(pairs[i].share))
+    static func save(_ pairs: [Pair], active: UUID?, written: [PhantomID]) -> (pairs: [Session.Pair], front: Int?) {
+        let splits = pairs.map { PhantomPair(first: PhantomID(bytes: $0.first.uuid), second: PhantomID(bytes: $0.second.uuid)) }
+        var positions = [PhantomCheckpointPair](repeating: .init(), count: splits.count)
+        let selected = active.map { PhantomID(bytes: $0.uuid) } ?? PhantomID()
+        let result = phantom_checkpoint_positions(written, written.count, splits, splits.count, selected, active != nil, &positions)
+        let saved = positions.prefix(result.pairs).map {
+            Session.Pair(first: $0.first, second: $0.second, share: Double(pairs[$0.slot].share))
         }
-        return (kept, active == nil ? nil : slots.last.flatMap { $0 >= 0 ? $0 : nil })
+        return (saved, result.front < 0 ? nil : result.front)
     }
 
     static func restore(_ kept: [Session.Pair], made: [Int: UUID]) -> [Pair] {

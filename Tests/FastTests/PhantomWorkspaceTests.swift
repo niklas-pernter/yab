@@ -2,6 +2,7 @@
 import AppKit
 import Testing
 import WebKit
+import PhantomTabs
 @testable import Fast
 
 @MainActor
@@ -111,7 +112,7 @@ struct PhantomWorkspaceTests {
     @Test func sessionsOnlyPairAdmittedTabsAndRestoreAcrossGaps() throws {
         let ids = (0..<6).map { _ in UUID() }
         let input = [Pair(first: ids[0], second: ids[2]), Pair(first: ids[3], second: ids[4], share: 0.68)]
-        let saved = PhantomWorkspace.save(input, active: ids[4], written: [ids[3], ids[0], ids[4]])
+        let saved = PhantomWorkspace.save(input, active: ids[4], written: [ids[3], ids[0], ids[4]].map { PhantomID(bytes: $0.uuid) })
         #expect(saved.front == 2)
         let pair = try #require(saved.pairs.first)
         #expect(saved.pairs.count == 1 && pair.first == 0 && pair.second == 2)
@@ -119,7 +120,7 @@ struct PhantomWorkspaceTests {
         let invalid = [Session.Pair(first: 1, second: 0, share: 0.5),
                        Session.Pair(first: 2, second: 0, share: .infinity)]
         #expect(Pair.restore(invalid + [pair, pair], made: made) == [input[1]])
-        #expect(PhantomWorkspace.save([], active: ids[5], written: ids.dropLast().map { $0 }).front == nil)
+        #expect(PhantomWorkspace.save([], active: ids[5], written: ids.dropLast().map { PhantomID(bytes: $0.uuid) }).front == nil)
     }
 
     @Test func filtersKeepNonASCIIAndBoundaryRulesInOrder() {

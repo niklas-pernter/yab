@@ -3758,6 +3758,9 @@ final class Browser: NSObject, ObservableObject, Relaying {
 
     func writeSession(now: Bool = false) {
         if windowID == nil { writtenShape = rowShape }
+        #if PHANTOM_RUST
+        writeCheckpoint(now: now, full: false)
+        #else
         // One in from another space with you (a call, an agent at work in
         // it) is written in its own space's row, never this one's, where it
         // was found stuck after the call, in its home's folder (row 1149).
@@ -3771,6 +3774,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             guard let row = parked[home] else { continue }
             writeRow(row.tabs + group, active: row.active, space: home, pairs: row.pairs, now: now)
         }
+        #endif
     }
 
     /// What sync's row is made of, per tab: its id, kept, pinned.
@@ -3788,21 +3792,25 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// own row's file, one for every window, never to a space's
     /// (SharedPins.swift); a row left on one of them says so by a place
     /// below zero.
-    func writeRow(_ tabs: [Tab], active activeID: Tab.ID?, space: UUID, pairs: [Pair], now: Bool = false) {
+    func writeRow(_ tabs: [Tab], active activeID: Tab.ID?, space: UUID, pairs: [Pair], now: Bool = false,
+                  includePins: Bool = true) {
         guard windowPurpose == .normal else { return }
-        MainBudget.chunk("session.row") { writeRowNow(tabs, active: activeID, space: space, pairs: pairs, now: now) }
+        MainBudget.chunk("session.row") {
+            writeRowNow(tabs, active: activeID, space: space, pairs: pairs, now: now, includePins: includePins)
+        }
     }
 
-    private func writeRowNow(_ tabs: [Tab], active activeID: Tab.ID?, space: UUID, pairs: [Pair], now: Bool) {
+    private func writeRowNow(_ tabs: [Tab], active activeID: Tab.ID?, space: UUID, pairs: [Pair], now: Bool,
+                             includePins: Bool) {
         Spaces.pageCounts[space] = nil
         let shared = space == Space.pinsID
         if !shared { settleShared(tabs, in: space) }
         #if PHANTOM_RUST
-        var written: [Tab.ID] = []
-        written.reserveCapacity(tabs.count)
+        let saved = checkpointEntries(tabs, space: space, shared: shared, active: activeID, pairs: pairs)
+        let entries = saved.entries, list = saved.list, kept = saved.pairs, hasPins = saved.pins
+        let front = saved.front ?? (shared ? nil : sharedFront(activeID))
         #else
         var written: [Tab.ID: Int] = [:]
-        #endif
         // The space's kept tabs and pins, every window's (KeptEverywhere.swift),
         // each under its key; in a window other than the first, marked so,
         // and keyed the first time with a key of their own, never the tab's
@@ -3824,20 +3832,12 @@ final class Browser: NSObject, ObservableObject, Relaying {
                 list.append(entry)
                 if mirrors { entry.shared = true }
             }
-            #if PHANTOM_RUST
-            written.append(tab.id)
-            #else
             written[tab.id] = written.count
-            #endif
             return entry
         }
         // Pairs by where their two stand in what was written: a tab left
         // out, a private one, takes its pair with it.
-        #if PHANTOM_RUST
-        let mapped = PhantomWorkspace.save(pairs, active: activeID, written: written)
-        let kept = mapped.pairs
-        let front = mapped.front ?? (shared ? nil : sharedFront(activeID))
-        #else
+        let hasPins = tabs.contains { $0.everywhere != nil }
         let kept = pairs.compactMap { pair -> Session.Pair? in
             guard let a = written[pair.first], let b = written[pair.second] else { return nil }
             return Session.Pair(first: a, second: b, share: Double(pair.share))
@@ -3859,7 +3859,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // there too.
         if shared {
             toldPins(entries, pairs: kept)
-        } else if tabs.contains(where: { $0.everywhere != nil }) || space == spaceID && showsShared(space) {
+        } else if includePins && (hasPins || space == spaceID && showsShared(space)) {
             writePins(now: now)
         }
         // Every other window follows a change in the space's list.
@@ -3934,6 +3934,10 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// disk: what Session.read answers from at once (sync's delivery).
     func writeRows() {
         guard windowPurpose == .normal else { return }
+        #if PHANTOM_RUST
+        if windowID == nil { writtenShape = rowShape }
+        writeCheckpoint(now: true, full: true)
+        #else
         writeSession(now: true)
         // The spaces not on screen, whose pages may have moved on since. The
         // shared pins all together: one a call took along is in the row on
@@ -3942,6 +3946,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             writeRow(row.tabs, active: row.active, space: space, pairs: row.pairs, now: true)
         }
         writePins(now: true)
+        #endif
     }
 
     /// Another space's row, on screen in place of this one (Spaces.swift):
@@ -5677,6 +5682,12 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// The closed, written back once. A dozen, but never by cutting into the
     /// latest batch: ⌘⇧T after closing twenty brings back twenty.
     private func keepGhosts(_ list: [Ghost]) {
+        #if PHANTOM_RUST
+        let plan = PhantomNavigationPolicy.trim(list, in: self)
+        didClose(plan.added)
+        ghosts = plan.ghosts
+        tidied = plan.tidied
+        #else
         let latest = list.last?.batch
         var list = list
         while list.count > 12, let first = list.first, first.batch == nil || first.batch != latest {
@@ -5685,10 +5696,14 @@ final class Browser: NSObject, ObservableObject, Relaying {
         didClose(Set(list.map(\.id)).subtracting(ghosts.map(\.id)))
         ghosts = list
         tidied.removeAll { kept in clearedEmptyFolders[kept] == nil && !ghosts.contains { $0.batch == kept } }
+        #endif
     }
 
     /// Dragged from one place in the row to another.
     func move(_ tab: Tab, to index: Int) {
+        #if PHANTOM_RUST
+        applyDrag(tab, requested: index, nudge: false)
+        #else
         if startsArranging { return arranging { move(tab, to: index) } }
         guard let here = tabs.firstIndex(where: { $0.id == tab.id }),
               index != here, tabs.indices.contains(index)
@@ -5706,16 +5721,38 @@ final class Browser: NSObject, ObservableObject, Relaying {
             tabs.move(fromOffsets: IndexSet(integer: here), toOffset: index > here ? index + 1 : index)
         }
         rememberSession()
+        #endif
     }
+
+    #if PHANTOM_RUST
+    private func applyDrag(_ tab: Tab, requested: Int, nudge: Bool) {
+        guard let drag = PhantomNavigationPolicy.drag(tab, in: self, requested: requested, nudge: nudge) else { return }
+        arranging {
+            folderBook.moving.insert(tab.id)
+            if let mate = drag.mate {
+                folderBook.moving.insert(mate)
+                tabs = Browser.moving(tabs, tab.id, to: drag.target, with: mate)
+            } else {
+                let offset = drag.target > drag.from ? drag.target + 1 : drag.target
+                tabs.move(fromOffsets: IndexSet(integer: drag.from), toOffset: offset)
+            }
+            rememberSession()
+        }
+    }
+    #endif
 
     /// ⌥⇧⌘← and →: the open tab one place along the row, its split
     /// partner with it, and never out of the pinned block or into it.
     func nudge(_ by: Int) {
         guard let tab = active else { return }
+        #if PHANTOM_RUST
+        applyDrag(tab, requested: by, nudge: true)
+        #else
         let partner = partner(of: tab)?.id
         let span = tabs.indices.filter { tabs[$0].id == tab.id || tabs[$0].id == partner }
         guard let low = span.first, let high = span.last else { return }
         move(tab, to: by > 0 ? high + 1 : low - 1)
+        #endif
     }
 
     /// ⇧⌘] and ⇧⌘[: the next tab or the one before, round the ends. A
@@ -5734,15 +5771,24 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// (as ⌘1 to ⌘9 don't count them), and every sealed one's, open or not.
     /// The chain includes the first shut ancestor, even if its child is open.
     static func passed(_ places: [Folders.Place?], sealed: [Bool], open: (String) -> Bool) -> [Bool] {
+        #if PHANTOM_RUST
+        return PhantomNavigationPolicy(count: min(places.count, sealed.count), place: { places[$0] },
+                                       sealed: { sealed[$0] }, open: open).passed()
+        #else
         zip(places, sealed).map { place, sealed in
             sealed || place.map { $0.bare ? !$0.shown : !open($0.folder) || !$0.chain.allSatisfy(open) } ?? false
         }
+        #endif
     }
 
     private func passed() -> [Bool] {
+        #if PHANTOM_RUST
+        return PhantomNavigationPolicy(tabs, folders: folderBook).passed()
+        #else
         let folders = folderBook
         let agents = Agents.shared
         return Browser.passed(tabs.map { folders.place(of: $0) }, sealed: tabs.map { agents.sealed($0) }, open: { folders.isOpen($0) })
+        #endif
     }
 
     /// Where a step from `here` lands, round the ends, passing every index
@@ -5773,17 +5819,25 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// The places in the row ⌘ and a digit count among: the tabs you can
     /// reach, as `select(index:)` and the numbers ⌘ held shows (KeyNumbers).
     func numberable() -> [Int] {
+        #if PHANTOM_RUST
+        return PhantomNavigationPolicy(tabs, folders: folderBook).numberable()
+        #else
         let shut = passed()
         return tabs.indices.filter { !shut[$0] }
+        #endif
     }
 
     /// Where in the row ⌘1 to ⌘9 lands: `index` counted among the tabs you
     /// can be on (`open`, their places in the row), and the row's last
     /// index, ⌘9's, the last of them.
     nonisolated static func numbered(_ index: Int, among open: [Int], count: Int) -> Int? {
+        #if PHANTOM_RUST
+        return PhantomNavigationPolicy.numbered(index, among: open, count: count)
+        #else
         guard index >= 0, let last = open.last else { return nil }
         if index == count - 1 { return last }
         return open.indices.contains(index) ? open[index] : nil
+        #endif
     }
 
     /// A new tab, at the top of today's, as Arc opens one you asked for (at

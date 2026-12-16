@@ -68,6 +68,56 @@ struct ColumnLayoutTests {
         agrees(browser, folders)
     }
 
+    @Test func dragUsesDisclosureSlotsWhileTheDividerAndRowsAreFolding() throws {
+        let (browser, folders) = world { browser in
+            let tabs = (0..<5).map { browser.open(URL(string: "https://example.test/\($0)")!, foreground: $0 == 0) }
+            tabs[0].kept = true
+            tabs[1].kept = true
+            browser.lay(tabs)
+        }
+        defer { close(browser) }
+        let ids = browser.tabs.map(\.id)
+        browser.dustFolded = [ids[3]]
+        var shape = ColumnLayout.Shape()
+        shape.gap = 2
+        shape.skip = ids[0]
+        shape.folded = [ids[0]]
+        shape.out = [ids[1]]
+        shape.pinning = [ids[2], ids[4]]
+        let items = ColumnLayout.live(browser, folders: folders, shape: shape)
+        #if PHANTOM_RUST
+        let plan = try #require(PhantomColumn(browser, folders: folders, shape: shape))
+        #expect(plan.items()?.map(\.id) == items.map(\.id))
+        #endif
+        #expect(items.map(\.id) == [ids[0].uuidString, "line", "new-tab", "gap", ids[2].uuidString, ids[4].uuidString])
+        #expect(items.prefix(2).allSatisfy { $0.height == 0 })
+        let gap = try #require(items.first { $0.id == "gap" })
+        #expect(gap.y == SideBar.gap + ColumnLayout.step)
+        shape.lineComes = true
+        let incoming = ColumnLayout.live(browser, folders: folders, shape: shape)
+        #expect(incoming.first { $0.id == "gap" }?.y == gap.y + ColumnLayout.lineStep)
+    }
+
+    @Test func formingAFolderKeepsOnlyTheTwoIndentedChildrenAndTheTargetHeader() throws {
+        let (browser, folders) = world { browser in
+            for n in 0..<3 { _ = browser.open(URL(string: "https://example.test/\(n)")!, foreground: n == 0) }
+        }
+        defer { close(browser) }
+        let ids = browser.tabs.map(\.id)
+        var shape = ColumnLayout.Shape()
+        shape.forming = .init(target: ids[1], held: ids[0], nest: Nest(name: "Group", open: true))
+        let rows = ColumnLayout.live(browser, folders: folders, shape: shape)
+        #expect(rows.map(\.id) == ["line", "new-tab", ids[1].uuidString, "choice child " + ids[1].uuidString,
+                                   "choice child " + ids[0].uuidString, ids[2].uuidString])
+        let header = try #require(rows.first { $0.id == ids[1].uuidString })
+        guard case .nest(_, let count, _) = header.kind else {
+            Issue.record("The target should become the temporary folder")
+            return
+        }
+        #expect(count == 2)
+        #expect(rows.filter { $0.id.hasPrefix("choice child ") }.allSatisfy { $0.indent == Folders.indent })
+    }
+
     @Test func keptTabsAndFoldersStandAboveTheLine() {
         let (browser, folders) = world { browser in
             let tabs = (0..<6).map { browser.open(URL(string: "https://example.test/\($0)")!, foreground: $0 == 0) }

@@ -1,4 +1,7 @@
 import AppKit
+#if PHANTOM_RUST
+import PhantomTabs
+#endif
 
 /// One row of the AppKit column (ColumnPages) as the SwiftUI column draws
 /// it: what it shows, how far in, where it stands. Laid by `ColumnLayout`.
@@ -183,6 +186,9 @@ enum ColumnLayout {
     /// kept, the line heading today's.
     static func cells(_ browser: Browser, folders given: Folders? = nil) -> [Cell] {
         let folders = given ?? browser.folderBook
+        #if PHANTOM_RUST
+        if let plan = PhantomColumn(browser, folders: folders) { return plan.cells }
+        #endif
         let loose = browser.tabs.filter { $0.pin == nil }
         let joined = !browser.pairs.isEmpty
         var cells: [Cell] = loose.compactMap { tab in
@@ -277,6 +283,9 @@ enum ColumnLayout {
 
     static func live(_ browser: Browser, folders given: Folders? = nil, shape: Shape = Shape()) -> [ColumnItem] {
         let folders = given ?? browser.folderBook
+        #if PHANTOM_RUST
+        if let items = PhantomColumn(browser, folders: folders, shape: shape)?.items() { return items }
+        #endif
         let loose = browser.tabs.filter { $0.pin == nil }
         let joined = !browser.pairs.isEmpty
         var cells = Self.cells(browser, folders: folders)
@@ -466,12 +475,22 @@ enum ColumnLayout {
         let folders = browser.folderBook
         let all = row.tabs + travelling
         // A pinned pair is one cell (PinPairs.swift).
+        #if PHANTOM_RUST
+        let sides = PhantomColumn.parked(all, row: row)
+        let pins = all.filter { $0.pin != nil && sides[$0.id]?.tucked != true }
+        let partner = { (id: Tab.ID) -> Tab.ID? in
+            guard let side = sides[id] else { return nil }
+            let pair = row.pairs[side.pair]
+            return side.second ? pair.first : pair.second
+        }
+        #else
         let tucked = Set(row.pairs.filter { pair in all.contains { $0.id == pair.first && $0.pin != nil } && all.contains { $0.id == pair.second && $0.pin != nil } }.map(\.second))
         let pins = all.filter { $0.pin != nil && !tucked.contains($0.id) }
+        let partner = { (id: Tab.ID) in row.pairs.first { $0.first == id }?.second ?? row.pairs.first { $0.second == id }?.first }
+        #endif
         let loose = all.filter { $0.pin == nil }
         let empty = folders.empties(in: space.id)
         let shut = folders.isShut(space.id, in: browser)
-        let partner = { (id: Tab.ID) in row.pairs.first { $0.first == id }?.second ?? row.pairs.first { $0.second == id }?.first }
         let coming = PagedSpace.Coming.items(loose, active: row.active, open: folders.open, whole: folders.whole, empty: empty, shut: shut, partner: partner)
         var items: [ColumnItem] = []
         var y: CGFloat = 0
@@ -483,11 +502,21 @@ enum ColumnLayout {
         for item in coming {
             switch item {
             case .tab(let tab, let depth):
+                #if PHANTOM_RUST
+                let side = sides[tab.id]
+                if side?.second == true { continue }
+                if let mate = side?.mate, row.tabs.indices.contains(mate) {
+                    add(tab.id.uuidString, .pair(tab, row.tabs[mate]), indent: CGFloat(depth) * Folders.indent)
+                } else {
+                    add(tab.id.uuidString, .tab(tab), indent: CGFloat(depth) * Folders.indent)
+                }
+                #else
                 if let pair = row.pairs.first(where: { $0.first == tab.id }), let other = row.tabs.first(where: { $0.id == pair.second }) {
                     add(tab.id.uuidString, .pair(tab, other), indent: CGFloat(depth) * Folders.indent)
                 } else if !row.pairs.contains(where: { $0.second == tab.id }) {
                     add(tab.id.uuidString, .tab(tab), indent: CGFloat(depth) * Folders.indent)
                 }
+                #endif
             case .line:
                 add("line", .line, indent: 0)
                 add("new-tab", .newTab, indent: 0)

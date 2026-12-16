@@ -125,6 +125,25 @@ uint8_t phantom_inactive(bool slow, bool saving);
 typedef struct { PhantomID id, parent; bool linked; } PhantomLink;
 size_t phantom_landing(const PhantomLink *row, size_t count, size_t source, size_t top, bool paired);
 void phantom_positions(const PhantomID *row, size_t count, const PhantomID *keys, size_t nkeys, intptr_t *slots);
+
+// Visitors are in display order. The current row comes first, then each
+// home once. Pass parked rows only for a full save. Pins have their own file.
+typedef struct { PhantomID home; size_t slot; } PhantomCheckpointVisit;
+typedef struct { PhantomID space; size_t start, count; } PhantomCheckpointRow;
+// Lend count slots and 1 + visits + parked rows. Zero means invalid input.
+size_t phantom_checkpoint_routes(PhantomID current, PhantomID pins, size_t count,
+                                 const PhantomCheckpointVisit *, size_t visits,
+                                 const PhantomID *, size_t parked, size_t *slots, PhantomCheckpointRow *rows);
+typedef struct {
+    bool pinned, kept, everywhere, has_key, listed, mail_agent;
+    bool include, clear_key, new_key, mirror;
+} PhantomCheckpointTab;
+// Returns whether this space includes any shared pins.
+bool phantom_checkpoint_row(PhantomCheckpointTab *, size_t count, bool shared, bool mirrors);
+typedef struct { size_t slot, first, second; } PhantomCheckpointPair;
+typedef struct { size_t pairs; intptr_t front; } PhantomCheckpointPositions;
+PhantomCheckpointPositions phantom_checkpoint_positions(const PhantomID *, size_t count,
+    const PhantomPair *, size_t pairs, PhantomID active, bool selected, PhantomCheckpointPair *out);
 typedef struct { size_t order, more; bool kept, shown, listed; } PhantomMember;
 size_t phantom_folder(PhantomMember *row, size_t count, size_t limit, bool open, bool sealed, bool carried, bool folding);
 typedef struct { PhantomPair pair; double share; size_t slot; } PhantomSplit;
@@ -187,6 +206,21 @@ typedef struct { PhantomID batch; intptr_t index; bool batched; } PhantomGhost;
 // indices into the existing row followed by the restored tabs in selected order.
 size_t phantom_reopen(const PhantomGhost *ghosts, size_t count, PhantomID batch,
                       size_t live, size_t kept, size_t *selected, size_t *order);
+// end indexes the end of this tab's ancestor flags. Either output may be
+// NULL. Non-NULL buffers have count slots. Returns the visible slot count.
+typedef struct { size_t end; bool sealed, bare, shown, open; } PhantomNavigationTab;
+size_t phantom_navigation(const PhantomNavigationTab *row, size_t count, const bool *paths,
+                          size_t npaths, bool *skip, size_t *slots);
+// Both destinations return count if there is no target. No mate uses count.
+size_t phantom_numbered(intptr_t index, const size_t *slots, size_t nslots, size_t count);
+size_t phantom_drag_target(size_t count, size_t pinned, size_t from, size_t mate,
+                           bool pin, bool nudge, intptr_t requested);
+typedef struct { PhantomID id, batch; bool batched, added; } PhantomClosedTab;
+typedef struct { PhantomID id; bool empty, keep; } PhantomTidyBatch;
+// Only the suffix starting at the returned offset has valid added flags.
+size_t phantom_trim_ghosts(PhantomClosedTab *list, size_t count, const PhantomID *previous,
+                          size_t nprevious, PhantomTidyBatch *tidy, size_t ntidy);
+
 typedef struct { size_t folder; intptr_t position; bool alone, kept, attach; } PhantomRefile;
 size_t phantom_refold(PhantomRefile *back, size_t count, const size_t *existing, size_t live, size_t *kept);
 size_t phantom_kept_spot(const size_t *overlap, size_t count, intptr_t requested);
@@ -217,6 +251,31 @@ typedef struct { size_t depth, count, visible; bool open, folding, carried, head
 typedef struct { PhantomID id; size_t order; bool asking, awake, focused, suppressed, owner, shown, listed; } PhantomLeaf;
 size_t phantom_layout(PhantomBranch *branches, size_t nbranches, const size_t *paths, size_t npaths,
                       PhantomLeaf *leaves, size_t nleaves);
+
+// The window lends a single sidebar snapshot. Spans address the host's
+// folder lists. All output indices refer to this same snapshot.
+typedef struct { size_t start, count; } PhantomColumnSpan;
+typedef struct {
+    PhantomID id;
+    PhantomColumnSpan heads, ahead, today;
+    bool pin, kept, shown, listed, more, hide_more, folded, out, dust, pinning, skip, target, held;
+} PhantomColumnTab;
+typedef struct { bool present, hidden; } PhantomColumnHead;
+typedef struct { PhantomColumnSpan members, empty; size_t depth; } PhantomColumnTrail;
+typedef struct {
+    PhantomColumnSpan block, today;
+    double row, line, gap;
+    intptr_t insertion;
+    bool lined, force_line, cells;
+} PhantomColumnShape;
+// Kinds are tab, empty, line, gap, new tab, folder, more, formation, child.
+typedef struct { size_t slot, mate; double y, height; uint8_t kind; } PhantomColumnRow;
+size_t phantom_column_layout(const PhantomColumnTab *, size_t count, const PhantomPair *, size_t pairs,
+                             const PhantomColumnHead *, size_t heads, const PhantomColumnTrail *, size_t trails,
+                             const PhantomID *, size_t members, PhantomColumnShape, PhantomColumnRow *, size_t capacity);
+typedef struct { size_t pair, mate; bool second, tucked; } PhantomColumnSide;
+void phantom_column_parked(const PhantomRowTab *, size_t count, size_t original, const PhantomPair *, size_t pairs,
+                           PhantomColumnSide *);
 // Tidy lends only positions and current row flags. Runs begin as ranges
 // into numbers. Their folder field indexes the original list of names.
 // Validated runs refer to the compacted numbers, or to order after planning.
@@ -256,6 +315,22 @@ size_t phantom_workspace_drop(const PhantomSpace *spaces, size_t count, size_t t
 typedef struct { PhantomID id; bool terminal, shy, traveling, active, moving; } PhantomTransfer;
 typedef struct { PhantomPair pair; bool keep, transfer; } PhantomTransferPair;
 bool phantom_transfer(PhantomTransfer *row, size_t count, PhantomTransferPair *splits, size_t npairs, bool parked);
+
+// Borrow the page order before animation and the live row after settling pins.
+typedef struct { bool forward, visit; } PhantomSpaceTurn;
+PhantomSpaceTurn phantom_space_turn(const PhantomID *pages, size_t count, PhantomPair route,
+                                    bool carrying, bool returning, bool mail);
+// Route flags for tab destinations and split membership: 1 local, 2 aside,
+// 4 joining the shared pins, 8 traveling. Home: 0 unchanged, 1 set, 2 clear.
+typedef struct {
+    PhantomID id;
+    bool traveling, bench, shared, active, has_home, returning;
+    uint8_t route, home;
+} PhantomParkingTab;
+typedef struct { PhantomPair pair; uint8_t routes; } PhantomParkingPair;
+typedef struct { size_t local; bool remember, park_shared; } PhantomParkingPlan;
+PhantomParkingPlan phantom_park_space(PhantomParkingTab *row, size_t count, PhantomParkingPair *splits,
+                                      size_t npairs, bool from_shared, bool to_shared);
 
 // A main-actor window owns the opaque core and releases it exactly once.
 // Inputs are copied synchronously. No UI or WebKit references enter Rust.

@@ -813,11 +813,16 @@ extension Browser {
         let stripBefore = strip?.prepare()
         let spaceBefore = space
         let turnStart = SpaceShown.shared.handoff
+        #if PHANTOM_RUST
+        let turn = PhantomSpaceParking.turn(pageOrder, from: spaceID, to: id, carryingFrom: carryHome)
+        let forward = turn.forward, visit = turn.visit
+        #else
         let order = pageOrder.map(\.id)
         let forward = (order.firstIndex(of: id) ?? 0) > (order.firstIndex(of: spaceID) ?? 0)
+        let visit = carryHome.map { $0 != id && id != Space.mailID } ?? false
+        #endif
         // The page in front there on screen now, from its last frame,
         // before anything of the switch is written for SwiftUI (PageStills).
-        let visit = carryHome.map { $0 != id && id != Space.mailID } ?? false
         if !visit, let row = parked[id], let front = row.tabs.first(where: { $0.id == row.active }),
            !row.pairs.contains(where: { $0.contains(front.id) }) {
             showEarly(front)
@@ -873,11 +878,19 @@ extension Browser {
         quietly {
             spaceStep = forward ? 1 : -1
             pinsStayed = fromShowing && toShowing
+            #if PHANTOM_RUST
+            let parking = PhantomSpaceParking(tabs, pairs: pairs, active: activeID, from: spaceID, to: id,
+                                               fromShowing: fromShowing, toShowing: toShowing, travels: travels)
+            let leaving = parking.leaving, leavingPairs = parking.leavingPairs
+            let staying = parking.staying, joining = parking.along, aside = parking.aside
+            let alongPairs = parking.alongPairs, asidePairs = parking.asidePairs
+            let remembered = parking.remembered, putAside = parking.parkShared
+            #else
             let along = { (tab: Tab) in self.travels(tab) || tab.everywhere != nil && fromShowing && toShowing }
-            let staying = tabs.filter(along)
+            let travelers = tabs.filter(along)
             // Each knows the space it came from, its folder's and kept
             // place's (`home`), and is back at home there.
-            for tab in staying where !tab.bench && tab.everywhere == nil {
+            for tab in travelers where !tab.bench && tab.everywhere == nil {
                 if tab.homeSpace == nil { tab.homeSpace = spaceID } else if tab.homeSpace == id { tab.homeSpace = nil }
             }
             let leaving = tabs.filter { !along($0) && $0.everywhere == nil }
@@ -885,22 +898,26 @@ extension Browser {
             // Pairs go with the row their two tabs are in.
             let gone = Set(leaving.map(\.id))
             let leavingPairs = pairs.filter { gone.contains($0.first) && gone.contains($0.second) }
+            let onShared = fromShowing && tabs.contains { $0.id == activeID && $0.everywhere != nil }
+            // With none in front, or one that goes along (an agent's, a
+            // call), it is left with none, not on its first tab.
+            let remembered = leaving.contains { $0.id == activeID } || onShared ? activeID : nil
+            // Pairs pinned as one among the shared pins go with them, along
+            // or aside (PinPairs.swift).
+            let both = { (row: [Tab], pair: Pair) in row.contains { $0.id == pair.first } && row.contains { $0.id == pair.second } }
+            let joining = travelers.filter { $0.everywhere != nil }
+            let staying = toShowing ? travelers.filter { $0.everywhere == nil } : travelers
+            let alongPairs = pairs.filter { both(joining, $0) }
+            let asidePairs = pairs.filter { both(aside, $0) }
+            let putAside = !toShowing && (fromShowing || !aside.isEmpty)
+            #endif
             let visited = visitFronts.removeValue(forKey: spaceID)
             writeRow(leaving, active: visited ?? activeID, space: spaceID, pairs: leavingPairs)
             // Parked as it is: music keeps playing in the space you left, as
             // it does in a tab you left. ⌘⇧M, or its speaker, stops it. Left
             // on a shared pin, it comes back on it.
-            let onShared = fromShowing && tabs.contains { $0.id == activeID && $0.everywhere != nil }
-            // With none in front, or one that goes along (an agent's, a
-            // call), it is left with none, not on its first tab.
-            let left = visited ?? (leaving.contains { $0.id == activeID } || onShared ? activeID : nil)
-            parked[spaceID] = Parked(tabs: leaving, active: left, pairs: leavingPairs)
-            // Pairs pinned as one among the shared pins go with them, along
-            // or aside (PinPairs.swift).
-            let both = { (row: [Tab], pair: Pair) in row.contains { $0.id == pair.first } && row.contains { $0.id == pair.second } }
-            let alongPairs = pairs.filter { both(staying.filter { $0.everywhere != nil }, $0) }
-            let asidePairs = pairs.filter { both(aside, $0) }
-            if !toShowing, fromShowing || !aside.isEmpty { parkShared(aside, order: pinOrder, leaving: fromShowing ? spaceID : nil, pairs: asidePairs) }
+            parked[spaceID] = Parked(tabs: leaving, active: visited ?? remembered, pairs: leavingPairs)
+            if putAside { parkShared(aside, order: pinOrder, leaving: fromShowing ? spaceID : nil, pairs: asidePairs) }
             pairs = []
 
             keepPaint()
@@ -935,12 +952,12 @@ extension Browser {
             var back = parked.removeValue(forKey: id) ?? (id == Space.mailID ? Parked(tabs: loadRow(id).tabs, active: nil) : loadRow(id))
             // With them, any a call or an agent took into a space of its own
             // and has let go of since: they stood there, and join the rest.
-            if toShowing { back = joinShared(back, along: staying.filter { $0.everywhere != nil } + aside, fromShowing: fromShowing, alongPairs: alongPairs + asidePairs) }
+            if toShowing { back = joinShared(back, along: joining + aside, fromShowing: fromShowing, alongPairs: alongPairs + asidePairs) }
             if visit {
                 if let front = back.active { visitFronts[id] = front }
                 back.active = nil
             }
-            present(back, staying: toShowing ? staying.filter { $0.everywhere == nil } : staying)
+            present(back, staying: staying)
             // The new row's folders and line worked out now, in this
             // transaction: left to Folders' own watch a turn later, the
             // switch's pass drew the row without them, the kept folder's

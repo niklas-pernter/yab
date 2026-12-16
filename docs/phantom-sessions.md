@@ -30,6 +30,21 @@ candidates. The first available occurrence keeps its ID. A conflict, a
 missing ID or an entry shared with another window gets a new local ID.
 WebKit still creates and wakes pages in the appropriate profile.
 
+## Saving a window
+
+The [checkpoint planner](../Rust/PhantomTabs/src/checkpoint.rs) groups
+visiting tabs by their home space in display order. A normal save writes
+the current row and affected homes. A full save also includes every other
+parked row once, then saves the shared pins separately. When no tabs are
+visiting, the [bridge](../Sources/Fast/PhantomCheckpoint.swift) reuses the
+window's tab array.
+
+Rust decides when to clear a list key, create one for a second window
+or mark the local copy as shared. Swift checks private browsing, agent
+handoffs and URL eligibility before creating an entry. Rust maps the
+selection and both halves of each split to the surviving entries.
+This file format saves pages. It cannot recreate a running shell.
+
 ## Discovering session files
 
 [Recovery](../Rust/PhantomTabs/src/recovery.rs) uses the same filename
@@ -86,7 +101,7 @@ Run these commands on macOS from the checkout. The signed app probes
 use fresh test profiles, generated JSON and local pages.
 
 ```sh
-YAB_TAB_BENCH=1 scripts/phantom-rust test --scratch-path .build/dev-optimized -Xswiftc -O --no-parallel --filter 'PhantomSessionTests|PhantomKeptTests|TodayEveryWindowTests|PhantomRecoveryTests|SpaceRecoveryTests|SpaceLinkTests|SpacesKeptOnTests|WindowSessionsTests|SessionWriteQueueTests|KeptEverywhereTests|SharedPinsTests|SyncStaleReturnTests'
+YAB_TAB_BENCH=1 scripts/phantom-rust test --scratch-path .build/dev-optimized -Xswiftc -O --no-parallel --filter 'PhantomCheckpointTests|PhantomSessionTests|PhantomKeptTests|TodayEveryWindowTests|PhantomRecoveryTests|SpaceRecoveryTests|SpaceLinkTests|SpacesKeptOnTests|WindowSessionsTests|SessionWriteQueueTests|KeptEverywhereTests|SharedPinsTests|SyncStaleReturnTests'
 ./build.sh phantom
 python3 -B evals/phantom/verify.py "build/Yab Phantom.app"
 python3 -B evals/phantom/sessions.py "build/Yab Phantom.app"
@@ -99,6 +114,14 @@ rows with the original implementation under 88 combinations and check ID
 reuse and suppression. Rust tests truncate a full row at every byte and
 mutate each byte with eight different values. A successful parse must
 survive encoding and another read.
+
+The [full save test](../Tests/FastTests/PhantomCheckpointTests.swift)
+uses two home spaces, three visiting web pages, a private visitor and
+a parked split. On December 16, 2026, the original save path wrote all
+three visiting pages on a normal save, then lost all three on the final
+flush. Phantom build 202612161113 preserved all three in their original
+spaces across both saves. The private visitor stayed out of both files
+and the parked split kept its order and selection.
 
 ## Measurements on the development Mac
 
