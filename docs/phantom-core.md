@@ -41,7 +41,7 @@ the existing session files. The core keeps no second on-disk database.
 | [Terminal emulation and scrollback](phantom-grid.md) | Byte scans, complete CSI commands, OSC 7501 reports, UTF-8 print runs, packed writes, trimming, wrap lengths and ring slots | PTY, streaming control parser, cursor and scroll callbacks, combined graphemes, cell storage, images and rendering |
 | Terminal monitoring | Foreground changes, prompt checks, [status indexing and priority](phantom-reports.md), title filtering and timer deduplication | One shared timer, process queries and shell lifetime |
 | [Background tasks](phantom-sleep.md) | Awake-time index, opener lookup, recent tab protection, pending and running probes, cancellation and concurrency limits | Timer delivery, tab references and live page safety checks |
-| Previews | Full versus reduced size, eviction, proximity and surface residency budgets | IOSurface, capture, scaling and display |
+| [Previews](phantom-frames.md) | Capture attempts, viewport matching, frame ownership, recency, pressure eviction, reduction and residency changes | URL equality, WebKit snapshots, IOSurface operations, scaling and display |
 | Sessions | JSON encoding and decoding, nested and live folders, identity checks, shared rows, split remapping and interrupted pin recovery | File access, atomic writes, compatibility decoding, WebKit restoration and profile selection |
 | Content blocking | [Network and cosmetic rules](phantom-filters.md), cancellations, exception order, list budgets and WebKit JSON | Subscription trust, navigation skips, compatibility conversion and WebKit compilation |
 | Workspaces and folders | Parked membership, split and folder transfers, destination order, nesting and disclosure | Folder objects, building paths and applying moves |
@@ -54,7 +54,7 @@ the existing session files. The core keeps no second on-disk database.
 
 Use the [Phantom build](phantom.md). The Rust crate has no external
 dependencies. The C interface borrows inputs for one synchronous call.
-Rust owns window handles, terminal status indexes, extension indexes, detached
+Rust owns window handles, the frame cache index, terminal status indexes, extension indexes, detached
 events, download queues, Dock totals, tab search records, bookmark
 prefix indexes, encoded buffers, decoded rows and compiled filter lists until
 Swift releases them. No pointer to an input buffer survives the call.
@@ -92,6 +92,7 @@ python3 -B evals/phantom/sessions.py "build/Yab Phantom.app" --recovery
 python3 -B evals/phantom/tabs.py "build/Yab Phantom.app" --restored 510
 python3 -B evals/phantom/lifecycle.py "build/Yab Phantom.app"
 python3 -B evals/phantom/pressure.py "build/Yab Phantom.app"
+python3 -B evals/phantom/frames.py "build/Yab Phantom.app"
 ```
 
 The comparison inside PhantomCoreTests measures repeated queries against

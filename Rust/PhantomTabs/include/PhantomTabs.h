@@ -39,6 +39,34 @@ typedef struct {
 
 void phantom_previews(PhantomPreview *frames, size_t count, size_t budget, size_t whole);
 
+// A single main-actor cache across all stages. No URLs or surfaces cross.
+typedef struct PhantomFrames PhantomFrames;
+typedef struct {
+    double width, height, scale, zoom, magnification, scroll;
+    bool dark;
+} PhantomViewport;
+typedef struct { PhantomID owner; uint64_t token; uint8_t action; } PhantomFrameAction;
+enum { PhantomFrameDrop = 1, PhantomFrameReduce, PhantomFrameHold, PhantomFrameLoosen };
+enum { PhantomFrameFirm, PhantomFrameFit, PhantomFrameWarning, PhantomFrameCritical };
+PhantomFrames *phantom_frames_new(void);
+void phantom_frames_free(PhantomFrames *);
+uint8_t phantom_frame_match(PhantomViewport drawn, PhantomViewport current, bool same_address, bool loose);
+uint64_t phantom_frames_begin(PhantomFrames *, PhantomID, double now, double reuse, bool matches);
+bool phantom_frames_reply(PhantomFrames *, PhantomID, uint64_t request, bool finish);
+uint64_t phantom_frames_store(PhantomFrames *, PhantomID, size_t bytes, double drawn, bool reduced);
+bool phantom_frames_move(PhantomFrames *, uint64_t token, PhantomID destination, double now, bool loose);
+bool phantom_frames_loose(const PhantomFrames *, uint64_t token);
+void phantom_frames_remove(PhantomFrames *, PhantomID, bool cancel);
+void phantom_frames_clear(PhantomFrames *);
+void phantom_frames_near(PhantomFrames *, const PhantomID *, size_t count);
+void phantom_frames_touch(PhantomFrames *, uint64_t token);
+void phantom_frames_busy(PhantomFrames *, uint64_t token, bool showing, bool reading);
+void phantom_frames_resident(PhantomFrames *, uint64_t token, bool held);
+bool phantom_frames_reduced(PhantomFrames *, uint64_t token, size_t bytes);
+// At most one change per owner. SIZE_MAX indicates insufficient capacity.
+size_t phantom_frames_plan(PhantomFrames *, uint8_t mode, size_t budget, size_t whole, size_t kept,
+                           PhantomFrameAction *, size_t capacity);
+
 typedef struct { PhantomID id; size_t slot; } PhantomLocation;
 void phantom_index(PhantomLocation *row, size_t count);
 size_t phantom_lookup(const PhantomLocation *row, size_t count, const PhantomID *id);

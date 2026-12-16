@@ -280,6 +280,9 @@ if [ "$PHANTOM" = 1 ]; then
   for symbol in _phantom_core_recent _phantom_encode _phantom_decode _phantom_reconcile _phantom_compile_filters _phantom_filters_free _phantom_scan _phantom_ring _phantom_status _phantom_csi _phantom_reports_replace _phantom_reports_clear _phantom_clean_title \
     _phantom_page_name _phantom_page_name_free _phantom_open_pages _phantom_saved_names _phantom_saved_names_free _phantom_saved_matches _phantom_commands \
     _phantom_unicode _phantom_glyphs _phantom_ascii_cells _phantom_put_cells _phantom_text_end _phantom_reflow \
+    _phantom_frame_match _phantom_frames_new _phantom_frames_free _phantom_frames_begin _phantom_frames_reply \
+    _phantom_frames_store _phantom_frames_move _phantom_frames_loose _phantom_frames_remove _phantom_frames_clear \
+    _phantom_frames_near _phantom_frames_touch _phantom_frames_busy _phantom_frames_resident _phantom_frames_reduced _phantom_frames_plan \
     _phantom_core_due _phantom_core_child _phantom_contenders _phantom_core_enqueue _phantom_core_take _phantom_core_complete _phantom_core_cancel \
     _phantom_ext_new _phantom_ext_free _phantom_ext_release _phantom_ext_place _phantom_ext_close _phantom_ext_home _phantom_ext_tabs \
     _phantom_ext_row _phantom_ext_activate _phantom_ext_changed _phantom_ext_drain \

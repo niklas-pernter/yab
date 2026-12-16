@@ -6,6 +6,7 @@ mod extensions;
 mod field;
 mod filters;
 mod folders;
+mod frames;
 mod grid;
 mod reconcile;
 mod rows;

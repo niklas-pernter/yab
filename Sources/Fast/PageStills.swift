@@ -3,6 +3,9 @@ import CoreVideo
 import CoreImage
 import IOSurface
 import WebKit
+#if PHANTOM_RUST
+import PhantomTabs
+#endif
 
 /// The last frame of each page that was on screen, kept so that going back
 /// to its tab shows that page at once, in the frame the switch is drawn in,
@@ -45,6 +48,9 @@ final class PageStills {
         /// Why a still drawn for `self` can't stand in for a page now at
         /// `now`, or nil when it can.
         func refusal(for now: Key) -> String? {
+            #if PHANTOM_RUST
+            return frameRefusal(for: now, loose: false)
+            #else
             if url != now.url { return "address" }
             if abs(size.width - now.size.width) > 0.5 || abs(size.height - now.size.height) > 0.5 { return "size" }
             if scale != now.scale { return "scale" }
@@ -52,21 +58,31 @@ final class PageStills {
             if dark != now.dark { return "appearance" }
             if abs(y - now.y) > 1 { return "scroll" }
             return nil
+            #endif
         }
 
         /// The same for a page being built again in its place (a closed tab
         /// brought back): it has no address nor scroll of its own yet, so
         /// only where and how it is shown count.
         func looseRefusal(for now: Key) -> String? {
+            #if PHANTOM_RUST
+            return frameRefusal(for: now, loose: true)
+            #else
             if abs(size.width - now.size.width) > 0.5 || abs(size.height - now.size.height) > 0.5 { return "size" }
             if scale != now.scale { return "scale" }
             if dark != now.dark { return "appearance" }
             return nil
+            #endif
         }
     }
 
+    @MainActor
     final class Still {
-        let owner: UUID
+        fileprivate(set) var owner: UUID
+        #if PHANTOM_RUST
+        fileprivate var token: UInt64 = 0
+        fileprivate var readers = 0
+        #endif
         let key: Key
         fileprivate(set) var surface: IOSurface
         /// Drawn at half the page's pixels: a still not looked at lately.
@@ -95,6 +111,10 @@ final class PageStills {
     }
 
     private var stills: [UUID: Still] = [:]
+    #if PHANTOM_RUST
+    private let frames = PhantomFrameCache()
+    private typealias Capture = UInt64
+    #else
     /// Owners whose still stands for a page built again in its place
     /// (`rehome(loose:)`), matched by `Key.looseRefusal`.
     private var loose: Set<UUID> = []
@@ -106,6 +126,7 @@ final class PageStills {
         init(_ start: CFTimeInterval) { self.start = start }
     }
     private var asked: [UUID: Capture] = [:]
+    #endif
     /// The tabs a switch is likely to go to next: the space on screen and
     /// the pages in front of the spaces beside it (`near`). Theirs are kept
     /// whole; everyone else's are halved.
@@ -197,19 +218,29 @@ final class PageStills {
             misses["none", default: 0] += 1
             return nil
         }
-        if let why = loose.contains(owner) ? still.key.looseRefusal(for: key) : still.key.refusal(for: key) {
+        #if PHANTOM_RUST
+        let reopened = frames.loose(still.token)
+        #else
+        let reopened = loose.contains(owner)
+        #endif
+        if let why = reopened ? still.key.looseRefusal(for: key) : still.key.refusal(for: key) {
             misses[why, default: 0] += 1
             drop(owner)
             return nil
         }
         // Kept volatile while unseen: the kernel may have taken it back.
-        guard still.showing > 0 || keep(still.surface) else {
+        guard still.showing > 0 || ready(still) else {
             misses["purged", default: 0] += 1
-            stills[owner] = nil
+            #if !PHANTOM_RUST
+            drop(owner)
+            #endif
             return nil
         }
         hits += 1
         still.used = CACurrentMediaTime()
+        #if PHANTOM_RUST
+        frames.touch(still.token)
+        #endif
         return still
     }
 
@@ -223,11 +254,17 @@ final class PageStills {
     /// On a stage, and off it again.
     func shown(_ still: Still) {
         still.showing += 1
+        #if PHANTOM_RUST
+        frames.busy(still.token, showing: true, reading: still.readers > 0)
+        #endif
     }
 
     func hidden(_ still: Still) {
         still.showing = max(0, still.showing - 1)
         guard still.showing == 0 else { return }
+        #if PHANTOM_RUST
+        frames.busy(still.token, showing: false, reading: still.readers > 0)
+        #endif
         // A frame or two later: the render server may still be drawing it.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self, weak still] in
             guard let self, let still, still.showing == 0, !still.halving, self.stills[still.owner] === still else { return }
@@ -237,18 +274,39 @@ final class PageStills {
 
     // MARK: - drawing one
 
+    /// Keep the same request through the WebKit reply and off-thread
+    /// conversion. A timed-out picture cannot replace a newer one.
+    private func begin(_ owner: UUID, key: Key, now: Double, reuse: Double) -> Capture? {
+        #if PHANTOM_RUST
+        let matches = stills[owner].map { $0.key.refusal(for: key) == nil } ?? false
+        return frames.begin(owner, now: now, reuse: reuse, matches: matches)
+        #else
+        if let request = asked[owner], now - request.start < 4 { return nil }
+        if let kept = stills[owner], kept.key.refusal(for: key) == nil, now - kept.drawn < reuse { return nil }
+        let request = Capture(now)
+        asked[owner] = request
+        return request
+        #endif
+    }
+
+    @discardableResult
+    private func reply(_ owner: UUID, _ request: Capture, finish: Bool) -> Bool {
+        #if PHANTOM_RUST
+        return frames.reply(owner, request: request, finish: finish)
+        #else
+        guard asked[owner] === request else { return false }
+        if finish { asked[owner] = nil }
+        return true
+        #endif
+    }
+
     /// The page as it is now, pictured by its own process and kept for
     /// `owner`, for exactly `key`. One picture at a time a page; a page that
     /// doesn't answer within a few seconds is let be.
     func take(_ web: WKWebView, owner: UUID, key: Key, shy: Bool) {
         guard PageStills.on, key.size.width >= 32, key.size.height >= 32, key.scale > 0 else { return }
         let now = CACurrentMediaTime()
-        if let request = asked[owner], now - request.start < 4 { return }
-        // Pictured a moment ago for the same: going back and forth between
-        // two tabs pictures each once, not on every switch.
-        if let kept = stills[owner], kept.key.refusal(for: key) == nil, now - kept.drawn < 2 { return }
-        let request = Capture(now)
-        asked[owner] = request
+        guard let request = begin(owner, key: key, now: now, reuse: 2) else { return }
         let configuration = WKSnapshotConfiguration()
         // What it shows now: a page leaving the window draws no more.
         configuration.afterScreenUpdates = false
@@ -258,12 +316,12 @@ final class PageStills {
                 guard let self else { return }
                 let heard = CACurrentMediaTime()
                 defer { self.mainMs.append((CACurrentMediaTime() - heard) * 1000) }
-                guard self.asked[owner] === request else { return }
+                guard self.reply(owner, request, finish: false) else { return }
                 // WebKit's own bitmap, never redrawn here (NSImage.cgImage
                 // would draw it again on this thread).
                 guard let image, let rep = image.representations.first,
                       let picture = rep.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-                    self.asked[owner] = nil
+                    self.reply(owner, request, finish: true)
                     self.failed += 1
                     return
                 }
@@ -272,8 +330,7 @@ final class PageStills {
                     let surface = PageStills.surface(from: picture, pixels: pixels)
                     DispatchQueue.main.async {
                         MainActor.assumeIsolated {
-                            guard self.asked[owner] === request else { return }
-                            self.asked[owner] = nil
+                            guard self.reply(owner, request, finish: true) else { return }
                             guard let surface else {
                                 self.failed += 1
                                 return
@@ -303,13 +360,7 @@ final class PageStills {
         }
         guard matches() else { return }
         let now = CACurrentMediaTime()
-        if let request = asked[owner], now - request.start < 4 { return }
-        // A whole page's picture from the renderer each time, and a still only
-        // stands in for the 10-15 ms until the page's own frame: leaving a tab
-        // again with the same view of the same page takes no new one.
-        if let kept = stills[owner], kept.key.refusal(for: key) == nil, now - kept.drawn < 30 { return }
-        let request = Capture(now)
-        asked[owner] = request
+        guard let request = begin(owner, key: key, now: now, reuse: 30) else { return }
         let pixels = CGSize(width: (key.size.width * key.scale).rounded(), height: (key.size.height * key.scale).rounded())
         // The page was just pictured whole as it is now, for the tone's look
         // after the scroll that brought this still (ChromiumPage.RecentWhole):
@@ -321,8 +372,7 @@ final class PageStills {
                     .cgImage(forProposedRect: nil, context: nil, hints: nil)
                 let surface = picture.flatMap { Self.surface(from: $0, pixels: pixels) }
                 DispatchQueue.main.async {
-                    guard self.asked[owner] === request else { return }
-                    self.asked[owner] = nil
+                    guard self.reply(owner, request, finish: true) else { return }
                     guard let surface, matches() else { self.failed += 1; return }
                     self.captures += 1
                     self.reused += 1
@@ -336,17 +386,16 @@ final class PageStills {
         // Asked now, ahead of the page's hide (the stage calls this before the
         // page leaves it): Chromium pictures a page only while it is shown.
         page.snapshotInOrder(PageShot(afterUpdates: false, brief: true)) { [weak self] image, _ in
-            guard let self, self.asked[owner] === request else { return }
+            guard let self, self.reply(owner, request, finish: false) else { return }
             guard matches(), let picture = image?.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-                self.asked[owner] = nil
+                self.reply(owner, request, finish: true)
                 self.failed += 1
                 return
             }
             self.queue.async {
                 let surface = Self.surface(from: picture, pixels: pixels)
                 DispatchQueue.main.async {
-                    guard self.asked[owner] === request else { return }
-                    self.asked[owner] = nil
+                    guard self.reply(owner, request, finish: true) else { return }
                     guard let surface, matches() else { return }
                     self.captures += 1
                     self.captureMs.append((CACurrentMediaTime() - now) * 1000)
@@ -366,20 +415,32 @@ final class PageStills {
         var now = now
         now.url = still.key.url
         guard still.key.refusal(for: now) == nil else { return }
-        stills[owner] = nil
-        stills[to] = Still(owner: to, key: still.key, surface: still.surface, reduced: still.reduced, shy: still.shy)
-        fit()
+        transfer(still, to: to, loose: false)
     }
 
-    /// `owner`'s still kept under `to`, drawn for what `key` makes of its
-    /// own: a closed tab's last frame kept for ⇧⌘T, and given to the tab
+    /// A closed tab's last frame kept for ⇧⌘T, and given to the tab
     /// that brings it back (Browser.remember, Browser.reopen).
     func rehome(_ owner: UUID, to: UUID, loose: Bool = false) {
         guard PageStills.on, let still = stills[owner] else { return }
-        stills[owner] = nil
-        self.loose.remove(owner)
+        transfer(still, to: to, loose: loose)
+    }
+
+    private func transfer(_ still: Still, to: UUID, loose: Bool) {
+        #if PHANTOM_RUST
+        // Preserve display and background reader counts across the move.
+        // Two wrappers for one surface could disagree on purgeability.
+        let now = CACurrentMediaTime()
+        guard frames.move(still.token, to: to, now: now, loose: loose) else { return }
+        stills[still.owner] = nil
+        still.owner = to
+        still.used = now
+        stills[to] = still
+        #else
+        stills[still.owner] = nil
+        self.loose.remove(still.owner)
         if loose { self.loose.insert(to) }
         stills[to] = Still(owner: to, key: still.key, surface: still.surface, reduced: still.reduced, shy: still.shy)
+        #endif
         fit()
     }
 
@@ -387,7 +448,7 @@ final class PageStills {
     /// the surface (which may be taken back once it is unseen), at the
     /// page's size in points.
     func picture(of owner: UUID) -> NSImage? {
-        guard PageStills.on, let still = stills[owner], still.showing > 0 || keep(still.surface) else { return nil }
+        guard PageStills.on, let still = stills[owner], still.showing > 0 || ready(still) else { return nil }
         let image = CIImage(ioSurface: still.surface)
         guard let copy = CIContext(options: [.cacheIntermediates: false]).createCGImage(image, from: image.extent) else { return nil }
         return NSImage(cgImage: copy, size: still.key.size)
@@ -396,15 +457,30 @@ final class PageStills {
     /// The same, small, drawn off the main thread: ⌃Tab asks for every tile
     /// at once, and a still of a whole 5K window takes tens of milliseconds.
     func picture(of owner: UUID, width: CGFloat, done: @escaping @MainActor (NSImage?) -> Void) {
-        guard PageStills.on, let still = stills[owner], still.showing > 0 || keep(still.surface) else { return done(nil) }
+        guard PageStills.on, let still = stills[owner], still.showing > 0 || ready(still) else { return done(nil) }
         let surface = still.surface, size = still.key.size
+        #if PHANTOM_RUST
+        still.readers += 1
+        frames.busy(still.token, showing: still.showing > 0, reading: true)
+        #endif
         DispatchQueue.global(qos: .userInitiated).async {
             let source = CIImage(ioSurface: surface)
             let scale = min(1, 2 * width / max(source.extent.width, 1))
             let image = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
             let copy = CIContext(options: [.cacheIntermediates: false]).createCGImage(image, from: image.extent)
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { done(copy.map { NSImage(cgImage: $0, size: size) }) }
+                MainActor.assumeIsolated {
+                    #if PHANTOM_RUST
+                    still.readers -= 1
+                    let current = self.stills[owner] === still
+                    if still.readers == 0, self.stills[still.owner] === still {
+                        self.frames.busy(still.token, showing: still.showing > 0, reading: false)
+                        self.fit()
+                    }
+                    guard current else { return done(nil) }
+                    #endif
+                    done(copy.map { NSImage(cgImage: $0, size: size) })
+                }
             }
         }
     }
@@ -413,17 +489,26 @@ final class PageStills {
     /// the caller has matched it (a history entry's address and size).
     func kept(_ owner: UUID) -> Still? {
         guard PageStills.on, let still = stills[owner] else { return nil }
-        guard still.showing > 0 || keep(still.surface) else {
-            stills[owner] = nil
+        guard still.showing > 0 || ready(still) else {
+            #if !PHANTOM_RUST
+            drop(owner)
+            #endif
             return nil
         }
         still.used = CACurrentMediaTime()
+        #if PHANTOM_RUST
+        frames.touch(still.token)
+        #endif
         return still
     }
 
     private func store(_ still: Still) {
-        stills[still.owner] = still
+        #if PHANTOM_RUST
+        still.token = frames.store(still.owner, bytes: still.bytes, drawn: still.drawn, reduced: still.reduced)
+        #else
         loose.remove(still.owner)
+        #endif
+        stills[still.owner] = still
         fit()
     }
 
@@ -432,46 +517,91 @@ final class PageStills {
     /// The page went somewhere else, slept or closed: its still is no
     /// longer it, and a picture still on its way is not either.
     func forget(_ owner: UUID) {
-        asked[owner] = nil
-        drop(owner)
+        drop(owner, cancel: true)
     }
 
     func forgetAll() {
+        #if PHANTOM_RUST
+        frames.clear()
+        #else
         asked.removeAll()
-        stills.removeAll()
         loose.removeAll()
+        #endif
+        stills.removeAll()
     }
 
-    private func drop(_ owner: UUID) {
-        stills[owner] = nil
+    private func drop(_ owner: UUID, cancel: Bool = false) {
+        #if PHANTOM_RUST
+        frames.remove(owner, cancel: cancel)
+        #else
+        if cancel { asked[owner] = nil }
         loose.remove(owner)
+        #endif
+        stills[owner] = nil
     }
 
     /// The tabs a switch is likely to go to next (`Browser.stillsNear`).
     func keepNear(_ owners: Set<UUID>) {
+        #if PHANTOM_RUST
+        if owners != near { frames.near(owners) }
+        #endif
         near = owners
         fit()
     }
 
     /// Memory short: everything but the few most recent goes; out, all of it.
     func relieve(critical: Bool) {
+        #if PHANTOM_RUST
+        apply(critical ? PhantomFrameCritical : PhantomFrameWarning)
+        #else
         if critical { asked.removeAll() }
         let order = stills.values.sorted { $0.used > $1.used }
         for (index, still) in order.enumerated() where still.showing == 0 && (critical || index >= 2) {
             stills[still.owner] = nil
         }
         fit()
+        #endif
     }
+
+    #if PHANTOM_RUST
+    /// The Rust cache has already retired evictions and reserved reductions.
+    /// Acknowledge only transitions macOS actually carried out.
+    private func apply(_ mode: Int) {
+        let changes = frames.changes(mode, count: stills.count, budget: Self.budget, whole: Self.whole, kept: Self.kept)
+        for change in changes {
+            let owner = UUID(uuid: change.owner.bytes)
+            guard let still = stills[owner], still.token == change.token else { continue }
+            switch Int(change.action) {
+            case PhantomFrameDrop:
+                stills[owner] = nil
+            case PhantomFrameReduce:
+                reduce(owner)
+            case PhantomFrameHold:
+                _ = ready(still)
+            case PhantomFrameLoosen:
+                if still.surface.setPurgeable(Self.volatile, oldState: nil) == KERN_SUCCESS {
+                    frames.resident(still.token, held: false)
+                }
+            default:
+                assertionFailure("Unknown preview action")
+            }
+        }
+    }
+    #endif
 
     /// Within the budget: the most recent and the near ones whole, the
     /// rest halved, the oldest dropped.
     private func fit() {
+        #if PHANTOM_RUST
+        apply(PhantomFrameFit)
+        #else
         let plan = PageStills.plan(stills.values.map {
             Entry(owner: $0.owner, used: $0.used, bytes: $0.bytes, reduced: $0.reduced, near: near.contains($0.owner), showing: $0.showing > 0)
         }, budget: PageStills.budget, whole: PageStills.whole)
         for owner in plan.drop { stills[owner] = nil }
         for owner in plan.reduce { reduce(owner) }
         firm()
+        #endif
     }
 
     /// The most recently used stills stay out of the kernel's reach, up to
@@ -487,16 +617,7 @@ final class PageStills {
     /// not on a stage volatile; one the kernel took back meanwhile goes.
     private func firm() {
         #if PHANTOM_RUST
-        let frames = Array(stills.values)
-        let entries = frames.map { (used: $0.used, bytes: $0.bytes, busy: $0.showing != 0 || $0.halving) }
-        for plan in PhantomRuntime.residency(entries, minimum: PageStills.kept, budget: PageStills.budget / 2) where !plan.busy {
-            let frame = frames[plan.slot]
-            if plan.hold {
-                if !keep(frame.surface) { stills[frame.owner] = nil }
-            } else {
-                loosen(frame.surface)
-            }
-        }
+        apply(PhantomFrameFirm)
         #else
         var held = 0
         for (index, still) in stills.values.sorted(by: { $0.used > $1.used }).enumerated()
@@ -556,12 +677,16 @@ final class PageStills {
 
     private func reduce(_ owner: UUID) {
         guard let still = stills[owner], !still.reduced, still.showing == 0 else { return }
+        #if PHANTOM_RUST
+        guard ready(still) else { return }
+        #else
         // Marked now, so a second fit doesn't halve it again while this runs.
         still.reduced = true
         guard keep(still.surface) else {
             stills[owner] = nil
             return
         }
+        #endif
         let source = still.surface
         still.halving = true
         let pixels = CGSize(width: max(1, (still.pixels.width / 2).rounded()), height: max(1, (still.pixels.height / 2).rounded()))
@@ -570,6 +695,19 @@ final class PageStills {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     still.halving = false
+                    #if PHANTOM_RUST
+                    guard self.stills[still.owner] === still else { return }
+                    let accepted = self.frames.reduced(still.token, bytes: half?.allocationSize ?? 0)
+                    guard accepted, let half else {
+                        self.firm()
+                        return
+                    }
+                    still.reduced = true
+                    still.surface = half
+                    // The aligned allocation can exceed a quarter of the
+                    // source. Recheck the budget with the actual byte count.
+                    self.fit()
+                    #else
                     guard let half, self.stills[owner] === still, still.showing == 0 else {
                         // Shown meanwhile, or not halved: still whole.
                         still.reduced = false
@@ -578,6 +716,7 @@ final class PageStills {
                     }
                     still.surface = half
                     self.firm()
+                    #endif
                 }
             }
         }
@@ -591,6 +730,23 @@ final class PageStills {
     nonisolated static let volatile = IOSurfacePurgeabilityState(rawValue: 1)
     nonisolated static let empty = IOSurfacePurgeabilityState(rawValue: 2)
 
+    /// Always check the kernel when about to read a surface. A purged
+    /// image cannot become a cache hit on a later attempt.
+    private func ready(_ still: Still) -> Bool {
+        #if PHANTOM_RUST
+        var old = Self.nonVolatile
+        guard still.surface.setPurgeable(Self.nonVolatile, oldState: &old) == KERN_SUCCESS, old != Self.empty else {
+            drop(still.owner)
+            return false
+        }
+        frames.resident(still.token, held: true)
+        return true
+        #else
+        return keep(still.surface)
+        #endif
+    }
+
+    #if !PHANTOM_RUST
     /// Volatile while unseen: the kernel may take it back under pressure
     /// rather than squeeze pages for it, and it doesn't count against the
     /// app's footprint meanwhile.
@@ -604,6 +760,7 @@ final class PageStills {
         _ = surface.setPurgeable(PageStills.nonVolatile, oldState: &old)
         return old != PageStills.empty
     }
+    #endif
 
     nonisolated private static func make(_ pixels: CGSize) -> IOSurface? {
         let width = Int(pixels.width), height = Int(pixels.height)

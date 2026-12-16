@@ -325,6 +325,60 @@ struct PageStillsTests {
         #expect(!held(ida, a, on: scene.stage))
     }
 
+    #if PHANTOM_RUST
+    @Test func rehomingDuringReadPreservesTheStageAndRejectsTheOldTile() async throws {
+        let cache = PageStills.shared
+        let scene = Scene()
+        let enabled = PageStills.on
+        PageStills.on = true
+        cache.forgetAll()
+        defer { cache.forgetAll(); PageStills.on = enabled; scene.end() }
+        let page = scene.page("#20b060")
+        let owner = UUID(), moved = UUID()
+        scene.stage.show(page, of: owner)
+        try await loaded(page)
+        let key = PageStills.key(page, on: scene.stage)
+        cache.take(page, owner: owner, key: key, shy: true)
+        try await until { held(owner, page, on: scene.stage) }
+        let initial = try #require(cache.still(for: owner, matching: key))
+        cache.shown(initial)
+        let late: NSImage? = await withCheckedContinuation { continuation in
+            cache.picture(of: owner, width: 160) { continuation.resume(returning: $0) }
+            cache.rehome(owner, to: moved, loose: true)
+            cache.relieve(critical: true)
+        }
+        #expect(late == nil)
+        #expect(cache.kept(owner) == nil)
+        var changed = key
+        changed.url = nil
+        changed.y += 900
+        #expect(cache.still(for: moved, matching: changed) === initial)
+        cache.hidden(initial)
+        cache.relieve(critical: true)
+        #expect(cache.kept(moved) == nil)
+    }
+
+    @Test func aPurgedSurfaceCannotReturnAnEmptyFrameOnTheNextRead() async throws {
+        let cache = PageStills.shared
+        let scene = Scene()
+        let enabled = PageStills.on
+        PageStills.on = true
+        cache.forgetAll()
+        defer { cache.forgetAll(); PageStills.on = enabled; scene.end() }
+        let page = scene.page("#2040c0"), owner = UUID()
+        scene.stage.show(page, of: owner)
+        try await loaded(page)
+        let key = PageStills.key(page, on: scene.stage)
+        cache.take(page, owner: owner, key: key, shy: false)
+        try await until { held(owner, page, on: scene.stage) }
+        let initial = try #require(cache.kept(owner))
+        try #require(initial.surface.setPurgeable(PageStills.empty, oldState: nil) == KERN_SUCCESS)
+        #expect(cache.picture(of: owner) == nil)
+        #expect(cache.still(for: owner, matching: key) == nil)
+        #expect(!cache.has(owner, matching: key))
+    }
+    #endif
+
     /// Stills off (the bench's A/B): the page left stands in, as before.
     @Test func withStillsOffThePageLeftStandsIn() async throws {
         PageStills.on = false
@@ -337,7 +391,12 @@ struct PageStillsTests {
         try await loaded(a)
         scene.stage.show(b, of: idb)
         try await loaded(b)
-        try await Task.sleep(for: .milliseconds(400))
+        // A loaded document can still be waiting for its first painted
+        // frame. Switching back then exercises an interrupted transition.
+        let painted = try await Loaded.until(15) {
+            a.superview == nil && b.superview === scene.stage && b.layer?.opacity == 1
+        }
+        try #require(painted, "The departing page must be visible before switching back")
         scene.stage.show(a, of: ida)
         #expect(!scene.stage.showsStill)
         #expect(b.superview === scene.stage)
