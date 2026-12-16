@@ -102,6 +102,11 @@ struct ColumnPinWorkTests {
             #expect(page.hand.grip.heard["began"] == 1)
             #expect(page.hand.pinDragging == pins[0].id)
             let held = page.hand.drawn(first), neighbor = page.hand.drawn(second)
+            #if PHANTOM_RUST
+            let pass = try #require(page.hand.drawingPass())
+            #expect(page.hand.drawn(first, pass: pass).shift == held.shift)
+            #expect(page.hand.drawn(second, pass: pass).shift == neighbor.shift)
+            #endif
             #expect(held.shift == CGSize(width: end.x - start.x, height: end.y - start.y))
             #expect(neighbor.shift == CGSize(width: start.x - end.x, height: start.y - end.y))
             #expect(held.hold.lifted && held.front)
@@ -111,6 +116,9 @@ struct ColumnPinWorkTests {
             try send(.leftMouseDragged, CGPoint(x: start.x, y: ColumnLayout.lead(browser, pins: browser.pinCellCount) + 80))
             #expect(page.hand.pinDragging == pins[0].id)
             #expect(page.hand.shape.gap != nil)
+            #if PHANTOM_RUST
+            #expect(page.hand.drawingPass() == nil)
+            #endif
             #expect(page.hand.drawn(second).shift == .zero)
             page.hand.grip.state = .cancelled
             #expect(page.hand.pinDragging == nil)

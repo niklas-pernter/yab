@@ -1,7 +1,7 @@
 //! VT screen movement. Only Swift touches line objects and their attached
 //! selections, images and semantic marks. The ring holds one owning slot per
 //! line, including when a scroll region straddles the physical end.
-use super::cells::{seam, Cells};
+use super::cells::Cells;
 use super::motion::Screen;
 use super::{read, write};
 use std::{ffi::c_void, ptr};
@@ -207,48 +207,6 @@ pub unsafe extern "C" fn phantom_shift_columns(
     true
 }
 
-#[repr(C)]
-#[derive(Default)]
-pub struct Erased {
-    start: usize,
-    end: usize,
-    changes: usize,
-}
-
-/// # Safety
-/// Lend a writable page. Erase only runs of unprotected cells. Track the
-/// outer written range, seam repairs and row generation for SwiftTerm.
-#[no_mangle]
-pub unsafe extern "C" fn phantom_erase_protected(
-    page: Cells,
-    start: usize,
-    end: usize,
-    fill: u64,
-) -> Erased {
-    const PROTECTED: u64 = 1 << 44;
-    let row = unsafe { write(page.base, page.count) };
-    let end = end.min(row.len());
-    let mut i = start;
-    let mut result = Erased::default();
-    while i < end {
-        if row[i] & PROTECTED != 0 {
-            i += 1;
-            continue;
-        }
-        let first = i;
-        while i < end && row[i] & PROTECTED == 0 {
-            i += 1;
-        }
-        if result.changes == 0 {
-            result.start = first;
-        }
-        result.end = i;
-        result.changes += 1 + seam(row, first) as usize + seam(row, i) as usize;
-        row[first..i].fill(fill);
-    }
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -387,20 +345,5 @@ mod tests {
                 ]
             );
         }
-    }
-
-    #[test]
-    fn erase_repairs_cut_pairs_and_skips_protected_islands() {
-        use crate::grid::{TAIL, WIDE};
-        let marked = 1 << 44;
-        let mut row = [WIDE | 8, TAIL, marked | 12, 20, 24, marked | 4];
-        let page = Cells {
-            base: row.as_mut_ptr(),
-            count: row.len(),
-        };
-        let edit = unsafe { phantom_erase_protected(page, 1, 100, 16) };
-        assert_eq!((edit.start, edit.end, edit.changes), (1, 5, 3));
-        assert_eq!(row, [0, 16, marked | 12, 16, 16, marked | 4]);
-        assert_eq!(unsafe { phantom_erase_protected(page, 2, 3, 0) }.changes, 0);
     }
 }

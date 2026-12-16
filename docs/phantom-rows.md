@@ -50,6 +50,22 @@ Both live and pictured transitions use the same Rust decision about when
 to keep the Terminal heading visible. A slide within Terminal moves the
 workspace below the heading. A slide into another space moves the full page.
 
+## Moving between workspaces and dragging tabs
+
+The [gesture calculations](../Rust/PhantomTabs/src/paging.rs) use the
+same motion rules for a workspace swipe and its release. Rust computes
+edge resistance, recent speed, landing direction and spring position.
+Each wheel gesture has independent state. AppKit still supplies events,
+accessibility settings, drawing and animation timing. The Terminal
+heading keeps its existing boundary during a slide or reversal.
+
+For a tab drag, the [Rust planner](../Rust/PhantomTabs/src/drag.rs)
+counts the rows and folder headers above each possible landing. It
+keeps split partners together, ranks folder depth ties and computes
+the offsets for displaced rows and pins. During a draw, the column
+shares one set of shifts across the visible cells. That set expires
+when the synchronous drawing loop returns.
+
 ## Reproducing the checks
 
 Use the toolchain described in [the build guide](phantom.md). Run from the

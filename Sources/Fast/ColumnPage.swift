@@ -471,6 +471,7 @@ final class ColumnPage: NSView {
     /// The cells for what is in sight, each where its row stands.
     private func place(animate: Bool, curve: ColumnMotion.Curve, rebind: Bool) {
         guard let context else { return }
+        let dragPass = hand.drawingPass(pins: false)
         let visible = scroll.contentView.bounds
         // A row's worth past either end, so a scroll of a few points finds
         // its next row made.
@@ -507,7 +508,7 @@ final class ColumnPage: NSView {
             // the scroll callback, before the hand updates its translation.
             // If it needs a cell afresh, use that translated position too.
             let held = item.id == heldID
-            let follows = held && (had != nil || sighted(item.y + hand.drawn(item).shift.height, item.height))
+            let follows = held && (had != nil || sighted(item.y + hand.drawn(item, pass: dragPass).shift.height, item.height))
             guard shows || leaving || follows else { continue }
             wanted.insert(item.id)
             if let cell = had {
@@ -519,7 +520,7 @@ final class ColumnPage: NSView {
                     crossing = true
                 }
                 if cell.frame != frame { cell.frame = frame }
-                let drawn = hand.drawn(item)
+                let drawn = hand.drawn(item, pass: dragPass)
                 cell.bind(item, context, hold: drawn.hold, force: rebind)
                 if browser?.sideSizing == true, let layer = cell.layer {
                     for key in layer.animationKeys() ?? [] where key.hasPrefix("column.slide.") {
@@ -538,7 +539,7 @@ final class ColumnPage: NSView {
                 let cell = dequeue(ColumnCell.kind(of: item), id: item.id, in: document)
                 let again = cell.itemID == item.id
                 cell.frame = frame
-                cell.bind(item, context, hold: hand.drawn(item).hold, force: !again && !scrolling, scrolled: scrolling)
+                cell.bind(item, context, hold: hand.drawn(item, pass: dragPass).hold, force: !again && !scrolling, scrolled: scrolling)
                 cells[item.id] = cell
                 if edges, let was = laidBefore[item.id], abs(was - item.y) > 0.5, let layer = cell.layer {
                     // Coming into sight from where it stood past the edge.
@@ -601,6 +602,7 @@ final class ColumnPage: NSView {
     /// The pins and the name, where they stand over the rows.
     private func placeHead(animate: Bool, curve: ColumnMotion.Curve, rebind: Bool) {
         guard let context else { return }
+        let dragPass = hand.drawingPass(rows: false)
         if head.frame != bounds { head.frame = bounds }
         var wanted = Set<String>()
         for item in headItems {
@@ -610,7 +612,7 @@ final class ColumnPage: NSView {
                 let moved = cell.frame.origin != frame.origin
                 let before = cell.layer?.position ?? .zero
                 if cell.frame != frame { cell.frame = frame }
-                let drawn = hand.drawn(item)
+                let drawn = hand.drawn(item, pass: dragPass)
                 cell.bind(item, context, hold: drawn.hold, force: rebind)
                 if browser?.sideSizing == true, let layer = cell.layer {
                     for key in layer.animationKeys() ?? [] where key.hasPrefix("column.slide.") {
@@ -631,7 +633,7 @@ final class ColumnPage: NSView {
                 }
                 let cell = dequeue(ColumnCell.kind(of: item), in: parent)
                 cell.frame = frame
-                cell.bind(item, context, hold: hand.drawn(item).hold, force: true)
+                cell.bind(item, context, hold: hand.drawn(item, pass: dragPass).hold, force: true)
                 heads[item.id] = cell
                 // Coming: once the rows under it have made its room, or it
                 // shows over the first of them.
@@ -935,12 +937,13 @@ final class ColumnPage: NSView {
     /// animation for a row turning into a folder.
     func redraw(_ curve: ColumnMotion.Curve?, held: Tab.ID? = nil, nest: String? = nil, pin: Tab.ID? = nil, turning: Animation? = nil) {
         guard let context else { return }
+        let dragPass = hand.drawingPass()
         let live = !away && window != nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         var rowInFront = false
         for (id, cell) in cells {
             guard let index = byID[id] else { continue }
             let item = items[index]
-            let drawn = hand.drawn(item)
+            let drawn = hand.drawn(item, pass: dragPass)
             rowInFront = rowInFront || (drawn.front && drawn.opacity > 0)
             let follows = (held.map { item.tab?.id == $0 } ?? false) || (nest.map { item.folderKey == $0 } ?? false)
             cell.bind(item, context, hold: drawn.hold, force: false, animation: turning ?? Motion.settle)
@@ -963,7 +966,7 @@ final class ColumnPage: NSView {
         }
         for (id, cell) in heads {
             guard let item = headItems.first(where: { $0.id == id }) else { continue }
-            let drawn = hand.drawn(item)
+            let drawn = hand.drawn(item, pass: dragPass)
             let follows = pin.map { item.tab?.id == $0 } ?? false
             cell.bind(item, context, hold: drawn.hold, force: false)
             cell.move(to: drawn.shift, follows || !live ? nil : curve)

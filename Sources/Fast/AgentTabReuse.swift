@@ -57,6 +57,15 @@ extension Bench {
                   tab.unread == nil, tab.answer == nil, tab.pin == nil, !tab.kept, tab.guest == nil,
                   tab.handoff == nil, tab.permit == nil, !browser.onScreen(tab.id),
                   !tab.draft, !tab.typing, !tab.noisy, !tab.onCall, !tab.pictureInPicture else { return false }
+            #if PHANTOM_RUST
+            guard !tab.gone, !tab.holdsTerminal, tab.chatBusy == nil,
+                  !tab.documentPiP.showing, !tab.floating, browser.floating != tab.id else { return false }
+            if let page = tab.builtPage {
+                let capture = page.captureStatus
+                guard capture.camera == .none, capture.microphone == .none, capture.screen == .none,
+                      !browser.downloading.contains(where: { $0.page === page }) else { return false }
+            }
+            #endif
             return TabReuse.page(tab.address ?? tab.pending) == page
         }
     }

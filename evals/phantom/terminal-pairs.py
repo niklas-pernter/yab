@@ -16,6 +16,7 @@ def trial(process, name, iteration):
 
 def compare(previous, candidate, mode="--grid"):
     cases = {"--screen": ("linefeed", "lines", "columns", "protected"),
+             "--erase": ("progress", "panel", "rectangle"),
              "--scroll": ("stream", "footer"),
              "--resize": ("resize",),
              "--grid": ("ascii", "color", "mixed", "wide", "clusters", "resize")}[mode]

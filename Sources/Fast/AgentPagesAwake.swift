@@ -30,12 +30,17 @@ extension Browser {
     func keepAgentPagesFew(opened: Tab) {
         let now = Date()
         let awake = everyTab.filter { $0.bench && $0 !== opened && $0.builtPage != nil && !$0.asleep && !$0.gone }
+        #if PHANTOM_RUST
+        let selected = PhantomAgentCleanup.oldest(awake, now: now, limit: Self.agentPagesAwake, busy: Self.agentPageBusy)
+        #else
         let over = awake.count + 1 - Self.agentPagesAwake
         guard over > 0 else { return }
         let idle = awake
             .filter { now.timeIntervalSince($0.touched) > Self.agentPageBusy }
             .sorted { $0.touched < $1.touched }
-        for tab in idle.prefix(over) {
+        let selected = idle.prefix(over)
+        #endif
+        for tab in selected {
             // A bench tab and one still loading go too: a page that never
             // finishes loading is exactly one that grows.
             sleep(tab, waiving: ["a bench tab", "still loading"]) { said in

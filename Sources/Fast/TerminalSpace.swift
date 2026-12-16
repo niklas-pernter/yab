@@ -1,4 +1,7 @@
 import AppKit
+#if PHANTOM_RUST
+import PhantomTabs
+#endif
 import SwiftUI
 
 // Terminal: a space of its own, always there and always the last in the
@@ -337,18 +340,40 @@ struct TerminalWord: View {
     private func marks(_ spaces: [Space], small: Bool) -> some View {
         // A mark and the room to the next.
         let pitch: CGFloat = small ? 10 : 23
+        #if PHANTOM_RUST
+        // Locate the lifted mark once for the row, including the alternate
+        // compact rendering, and reuse the same shift for layout and motion.
+        let from = lifted.flatMap { id in spaces.firstIndex { $0.id == id } }
+        let plan = from.map { phantom_workspace_drag(spaces.count, $0, Double(lift), Double(pitch)) }
+        #endif
         return HStack(spacing: small ? 0 : 1) {
             ForEach(Array(spaces.enumerated()), id: \.element.id) { index, space in
+                #if PHANTOM_RUST
+                let distance = shift(index, from: from, plan: plan)
+                #else
+                let distance = shift(index, spaces, pitch)
+                #endif
                 WorkspaceMark(browser: browser, space: space, on: space.id == browser.spaceID, small: small)
                     .transition(.scale(scale: 0.4).combined(with: .opacity))
-                    .offset(x: shift(index, spaces, pitch))
+                    .offset(x: distance)
                     .zIndex(lifted == space.id ? 1 : 0)
-                    .animation(lifted == nil || lifted == space.id ? nil : Motion.settle, value: shift(index, spaces, pitch))
+                    .animation(lifted == nil || lifted == space.id ? nil : Motion.settle, value: distance)
                     .highPriorityGesture(drag(space, spaces, pitch))
             }
         }
     }
 
+    #if PHANTOM_RUST
+    private func landing(_ from: Int, _ count: Int, _ pitch: CGFloat) -> Int {
+        phantom_workspace_drag(count, from, Double(lift), Double(pitch)).slot
+    }
+
+    private func shift(_ index: Int, from: Int?, plan: PhantomWorkspaceDrag?) -> CGFloat {
+        guard let plan else { return 0 }
+        if index == from { return lift }
+        return (plan.first..<plan.end).contains(index) ? CGFloat(plan.shift) : 0
+    }
+    #else
     /// Where the workspace in the hand would land among the marks.
     private func landing(_ from: Int, _ count: Int, _ pitch: CGFloat) -> Int {
         min(max(from + Int((lift / pitch).rounded()), 0), count - 1)
@@ -364,6 +389,7 @@ struct TerminalWord: View {
         return 0
     }
 
+    #endif
     private func drag(_ space: Space, _ spaces: [Space], _ pitch: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 4)
             .updating($dragging) { _, on, _ in on = true }

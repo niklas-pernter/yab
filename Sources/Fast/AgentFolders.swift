@@ -1383,6 +1383,13 @@ final class Folders: ObservableObject {
             options = [Landing(index: only.index, slot: 0, out: task, kept: true, nest: only.nest)]
         }
 
+        #if PHANTOM_RUST
+        if let result = PhantomDrag.landing(options, rest: rest, held: held, task: task, joined: joined,
+                                            from: from, want: want, deep: deep, folders: self, emptyRows: emptyRows) {
+            return result
+        }
+        #endif
+
         // Where the held one would be drawn at each place depends only on
         // what is above it there: worked out once down the list, each place
         // then costs nothing (see `slots`, which this follows).

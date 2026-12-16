@@ -203,11 +203,18 @@ final class SpacePager {
     func follow(_ travel: CGFloat) {
         guard holding, let browser else { return }
         let back = home > 0, forward = home < order.count - 1
+        #if PHANTOM_RUST
+        let movement = phantom_paging_follow(Double(travel), Double(page), back, forward)
+        let x = CGFloat(movement.offset)
+        let toward = home + movement.toward
+        if movement.build { build(toward) }
+        #else
         let x = CGFloat(SpacePaging.offset(travel: Double(travel), page: Double(page), back: back, forward: forward))
         // The space it is going toward drawn beside it, its page woken.
         if x < 0, forward { build(home + 1) }
         if x > 0, back { build(home - 1) }
         let toward = x < 0 ? home + 1 : home - 1
+        #endif
         // Toward a space that shows the same pins they stand still, toward
         // one with others, or none, they go with their page; past the first
         // or the last space, where the row only gives, they stay.
@@ -216,7 +223,11 @@ final class SpacePager {
         pull(travel, browser)
         // The window takes on that space's color as far as the row has gone,
         // and a card's ground with it (SpaceWash's grounds).
+        #if PHANTOM_RUST
+        let share = Swift.Float(movement.opacity)
+        #else
         let share = Swift.Float(min(1, abs(x) / max(page, 1)))
+        #endif
         if x != 0, order.indices.contains(toward), let paint = paint(toward, browser) {
             browser.spaceWash.show(paint, opacity: share)
             wash = (toward, share)
@@ -271,11 +282,21 @@ final class SpacePager {
             TerminalPull.show(nil, in: browser)
         }
         let back = home > 0, forward = home < order.count - 1
+        #if PHANTOM_RUST
+        let release = phantom_paging_release(Double(offset), Double(speed), Double(page), back, forward)
+        let to = release.step
+        let target = CGFloat(release.target)
+        #else
         let to = SpacePaging.landing(offset: Double(offset), speed: Double(speed), page: Double(page), back: back, forward: forward)
         let target = -CGFloat(to) * page
+        #endif
         SpaceSwipe.note("release offset=\(Int(offset)) speed=\(Int(speed)) to=\(to)")
         // The row goes on as fast as it was going, toward where it lands.
+        #if PHANTOM_RUST
+        let velocity = CGFloat(release.velocity)
+        #else
         let velocity = speed * CGFloat(SpacePaging.follow)
+        #endif
         let showing = wash
         wash = nil
         if to == 0 {
@@ -292,8 +313,12 @@ final class SpacePager {
         let shown = showing?.opacity ?? 0
         // How fast the row sets off, of its whole way a second, as its
         // spring has it (PagerStage.land): the color sets off as fast.
+        #if PHANTOM_RUST
+        let pace = CGFloat(release.pace)
+        #else
         let delta = offset - target
         let pace = abs(delta) > 0.25 ? -velocity / delta : 0
+        #endif
         animate(to: target, velocity: velocity)
         // The color goes on with it, on its spring, from as far over as the
         // fingers took it: sent with the row, not after the switch, where it
@@ -393,11 +418,20 @@ final class SpacePager {
     /// or before it, is the same fingers.
     nonisolated static func parting(scroll: Bool, phase: NSEvent.Phase, momentum: NSEvent.Phase,
                                     at time: TimeInterval, heldSince: TimeInterval) -> Parting {
+        #if PHANTOM_RUST
+        switch phantom_paging_parting(scroll, phase == .began || phase == .mayBegin,
+                                      phase == .ended || phase == .cancelled, momentum != [], time, heldSince) {
+        case 0: return .now
+        case 1: return .afterSwipe
+        default: return .no
+        }
+        #else
         guard scroll else { return .now }
         guard time > heldSince else { return .no }
         if phase == .began || phase == .mayBegin { return .now }
         if phase == .ended || phase == .cancelled || momentum != [] { return .afterSwipe }
         return .no
+        #endif
     }
 
     /// Let go where it is, as fingers lifted still.
@@ -1841,9 +1875,16 @@ extension SpacePaging {
         let spring = CASpringAnimation(keyPath: keyPath)
         let response = landing ?? self.response
         spring.mass = 1
+        #if PHANTOM_RUST
+        let motion = phantom_paging_spring(response, Double(velocity), 0)
+        spring.stiffness = CGFloat(motion.stiffness)
+        spring.damping = CGFloat(motion.friction)
+        spring.initialVelocity = CGFloat(motion.velocity)
+        #else
         spring.stiffness = CGFloat(pow(2 * .pi / response, 2))
         spring.damping = CGFloat(4 * .pi * damping / response)
         spring.initialVelocity = velocity.isFinite ? velocity : 0
+        #endif
         spring.fromValue = from
         spring.toValue = to
         spring.duration = spring.settlingDuration

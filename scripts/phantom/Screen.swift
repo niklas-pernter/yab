@@ -31,15 +31,6 @@ extension BufferLine {
         noteWritten(from: from, upTo: through + 1)
         _generation &+= UInt64(steps)
     }
-
-    func eraseUnprotected(from: Int, to: Int, fill: PackedCell) -> PhantomErased {
-        let edit = phantom_erase_protected(storage.screenPage, from, to, fill.rawValue)
-        if edit.changes > 0 {
-            noteWritten(from: edit.start, upTo: edit.end)
-            _generation &+= UInt64(edit.changes)
-        }
-        return edit
-    }
 }
 
 // MARK: Terminal

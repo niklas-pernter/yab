@@ -110,6 +110,25 @@ shell prompt marks or hard continuation groups use SwiftTerm's stepwise
 copy so intermediate mark collisions still resolve in order. Selective
 erase skips protected cells and repairs wide glyphs at the boundaries.
 
+## Erasing and redrawing
+
+A terminal program can repaint a progress line by moving the cursor
+and clearing a span. [Rust](../Rust/PhantomTabs/src/erase.rs) handles
+the range, repairs both edges of wide characters and writes the fill
+in one call for EL and ECH. Selective erases skip protected runs.
+ECH always breaks the wrap into the next line, even if every cell was
+protected. Display erase lends up to 64 rows per call under the
+terminal lock. The [adapter](../scripts/phantom/Erase.swift) applies
+the returned changes to wrap, image, bidirectional and line generation
+metadata in the original order.
+
+Rectangular copies previously collected a temporary array of cells
+for each source row. Rust clips the rectangle and chooses the copy
+direction. Moving down over the source copies bottom up. Each row uses
+an overlap-safe move in the same arena. A selective rectangular erase
+keeps style, link and prompt fields. A row with a background color
+that needs a native style ID goes through SwiftTerm's conversion.
+
 ## Verification
 
 Use the [Phantom build setup](phantom-core.md#reproduce). Build the
@@ -122,6 +141,7 @@ scripts/phantom-rust test --scratch-path .build/dev-optimized -Xswiftc -O --no-p
 bash evals/phantom/terminal-buffer.sh
 bash evals/phantom/terminal-compare.sh --grid
 bash evals/phantom/terminal-compare.sh --screen
+bash evals/phantom/terminal-compare.sh --erase
 bash evals/phantom/terminal-compare.sh --scroll
 bash evals/phantom/terminal-compare.sh --resize
 python3 -B evals/phantom/terminals.py "build/Yab Phantom.app"
@@ -140,6 +160,8 @@ A further 28 frames cover character insertion and deletion inside margins,
 wide glyphs and resizes after hundreds of different styles and clusters.
 Another 96 screen snapshots exercise wrapped scrollback, the alternate
 screen, large shifts, narrow margins, protected cells and shell marks.
+Another 96 erase and rectangle cases cover protected runs, overlapping
+copies, edge wraps and dirty ranges on screens of five and 71 rows.
 The 1,152 scroll frames compare retained text, trim counts, viewport
 positions and both redraw ranges with and without a fixed footer.
 The hyperlink check verifies 165 links in history after collecting
@@ -151,6 +173,37 @@ prompt marks and an alternate character set.
 The Rust tests cover every valid scalar and a truncated prefix, malformed
 sequences, split input, packed fields, wide seams, partial writes and
 reflow over empty and short rows.
+
+## Terminal redraws on December 16, 2026
+
+The `--erase` comparison uses the pinned SwiftTerm screen methods
+as its reference. Both executables use Phantom's Rust parser and packed
+cell storage with the same Swift optimization flags. Each sample feeds
+2,048 repetitions in 4 KB chunks to a 100 by 24 terminal. The harness
+alternates which executable runs first and discards two warm-up pairs.
+The paired change is the median of the 24 individual thread CPU ratios.
+
+| Operation | Reference median | Phantom median | Paired CPU change | Faster pairs |
+| --- | ---: | ---: | ---: | ---: |
+| Rewrite a progress line and erase seven characters | 0.2462 ms | 0.2509 ms | +0.9% | 10 of 24 |
+| Erase from row six to the bottom and print mixed text | 1.3567 ms | 1.1263 ms | -17.3% | 24 of 24 |
+| Copy a 15 by 80 block down one row and right one column | 12.5081 ms | 0.6599 ms | -94.7% | 24 of 24 |
+
+The first version kept a local reference to the cursor row. The
+progress-line case took 2.9% more CPU in that run. The final version
+borrows the ring slot for the edit, with the result close to even.
+The largest savings apply to applications that issue rectangular
+copies. The measurement excludes drawing, PTY I/O and WebKit.
+
+Signed build `202612161305` produced the same 97,106 replay lines
+as the regular SwiftTerm object. In two disposable workspaces, four
+real shell jobs per run survived closing a neighboring workspace and
+96 web tabs with zero restarts. Under simulated memory pressure all
+four original jobs kept updating while three terminal backing pages
+were released. The command-label probe timed out on one tab-list
+request. It passed in isolation and after another workspace run,
+including all three synthetic agent labels and the return to the
+prompt. The cause of the timeout remains unknown.
 
 ## Continuous output on December 16, 2026
 

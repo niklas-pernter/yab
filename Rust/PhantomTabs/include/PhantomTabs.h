@@ -319,6 +319,30 @@ size_t phantom_column_layout(const PhantomColumnTab *, size_t count, const Phant
 typedef struct { size_t pair, mate; bool second, tucked; } PhantomColumnSide;
 void phantom_column_parked(const PhantomRowTab *, size_t count, size_t original, const PhantomPair *, size_t pairs,
                            PhantomColumnSide *);
+
+// Drag snapshots last one synchronous planning or drawing pass. Paths
+// contain local folder indices, with SIZE_MAX reserved for no folder.
+typedef struct {
+    size_t start, length, run, standing;
+    bool kept, shown, more, second, bare, trail;
+} PhantomDragRow;
+typedef struct { size_t index, depth, start, length; bool kept, same, nested; } PhantomDragOption;
+typedef struct { size_t from, line_rows; double want; intptr_t deep; } PhantomDragRequest;
+typedef struct { size_t choice, slot; } PhantomDragLanding;
+PhantomDragLanding phantom_drag_landing(const PhantomDragRow *, size_t count, const PhantomDragOption *, size_t options,
+                                        const size_t *paths, size_t length, const size_t *tails, size_t folders, PhantomDragRequest);
+typedef struct { intptr_t from, to; double delta; } PhantomDragShift;
+void phantom_drag_shifts(PhantomDragShift *, size_t count, intptr_t was_line, intptr_t will_line, double step, double shorter);
+typedef struct { double x, y; } PhantomDragDelta;
+void phantom_drag_pins(PhantomDragDelta *, size_t count, size_t from, size_t to, size_t columns,
+                       double width, double height, double gap, double top);
+double phantom_drag_scroll(double y, double top, double bottom);
+typedef struct { size_t rows, targets; bool line; } PhantomDragCell;
+typedef struct { size_t offset; bool staying; } PhantomDragTarget;
+typedef struct { size_t index, target; } PhantomDragHerd;
+PhantomDragHerd phantom_drag_herd(const PhantomDragCell *, size_t count, const PhantomDragTarget *, size_t targets,
+                                 intptr_t gap, double y, double step, double line_step);
+
 // Tidy lends only positions and current row flags. Runs begin as ranges
 // into numbers. Their folder field indexes the original list of names.
 // Validated runs refer to the compacted numbers, or to order after planning.
@@ -352,6 +376,32 @@ size_t phantom_spaces(const PhantomSpace *spaces, size_t count, PhantomNavigatio
 typedef struct { size_t first, last; bool hold_word, move_doors; } PhantomPageRoute;
 PhantomPageRoute phantom_page_route(size_t count, size_t home, ptrdiff_t from, ptrdiff_t toward,
                                     size_t terminal, size_t mail);
+
+// Column gestures use points and seconds. Step 1 means the following page.
+typedef struct {
+    double follow, give, still, recent, response, damping, notches, points, gather, quiet, hold;
+} PhantomPagingRules;
+PhantomPagingRules phantom_paging_rules(void);
+typedef struct { double offset, opacity; intptr_t toward; bool build; } PhantomPagingFollow;
+PhantomPagingFollow phantom_paging_follow(double travel, double page, bool back, bool forward);
+typedef struct { intptr_t step; double target, velocity, pace; } PhantomPagingRelease;
+PhantomPagingRelease phantom_paging_release(double offset, double speed, double page, bool back, bool forward);
+typedef struct { double time, delta; } PhantomPagingSample;
+double phantom_paging_speed(const PhantomPagingSample *, size_t count, double lifted);
+typedef struct { double stiffness, friction, velocity, value; } PhantomPagingSpring;
+PhantomPagingSpring phantom_paging_spring(double response, double velocity, double time);
+// 0 release now, 1 after the swipe, 2 remain held.
+uint8_t phantom_paging_parting(bool scroll, bool began, bool ended, bool momentum, double time, double held);
+// Zero initialize one wheel per event stream. A null wheel only classifies.
+// Across zero leaves the event to the rows. A zero step still takes the event.
+typedef struct { double sum, way, last, turned; bool repeating; } PhantomPagingWheel;
+typedef struct { double across; intptr_t step; } PhantomWheelResult;
+PhantomWheelResult phantom_paging_wheel(PhantomPagingWheel *, double dx, double dy,
+                                       bool precise, bool shift, double time);
+// Displaced workspace marks occupy [first,end). The dragged mark follows lift.
+typedef struct { size_t slot, first, end; double shift; } PhantomWorkspaceDrag;
+PhantomWorkspaceDrag phantom_workspace_drag(size_t count, size_t from, double lift, double pitch);
+
 // Saved slot, or count if no destination. For drops current marks the dragged workspace.
 size_t phantom_space_neighbor(const PhantomSpace *spaces, size_t count, size_t closing);
 size_t phantom_workspace_drop(const PhantomSpace *spaces, size_t count, size_t target);
@@ -704,6 +754,27 @@ typedef struct { PhantomID id; intptr_t attempt; bool pending; } PhantomHold;
 intptr_t phantom_hold(PhantomHold *, const PhantomID *);
 bool phantom_holds(const PhantomHold *, const PhantomID *, intptr_t attempt);
 
+// One scheduler per native cleanup owner. Identity is (tab, task generation).
+// The host keeps tabs, URLs and permission checks. Zero interval disables checks.
+typedef struct PhantomAgentCleanupState PhantomAgentCleanupState;
+typedef struct {
+    PhantomPair identity;
+    uint64_t request;
+    bool immediate, looked, blocked, loading;
+} PhantomAgentObservation;
+PhantomAgentCleanupState *phantom_agent_cleanup_new(void);
+void phantom_agent_cleanup_free(PhantomAgentCleanupState *);
+void phantom_agent_cleanup_scan(PhantomAgentCleanupState *, PhantomAgentObservation *, size_t count,
+                                double now, double interval, bool sweep);
+void phantom_agent_cleanup_reset(PhantomAgentCleanupState *, double now);
+bool phantom_agent_cleanup_acted(PhantomAgentCleanupState *, PhantomPair identity, double now);
+// Page answer: 0 unknown, 1 clear, 2 busy. Result: 0 keep, 1 close after
+// the interval, 2 immediate subagent close.
+uint8_t phantom_agent_cleanup_reply(PhantomAgentCleanupState *, PhantomPair identity, uint64_t request,
+                                     double now, double interval, bool valid, bool loading, uint8_t answer);
+typedef struct { double idle; size_t slot; bool protected_page; } PhantomAgentPage;
+size_t phantom_agent_awake(PhantomAgentPage *, size_t count, size_t limit, double busy);
+
 // Pick 0 ignores, 1 enters mail, 2 cancels the held switch, 3 tries
 // handoff before activation, 4 activates in this window.
 uint8_t phantom_page_pick(bool mail, bool current, bool pending, bool asleep);
@@ -835,8 +906,26 @@ bool phantom_rotate_lines(void **slots, size_t capacity, size_t head, size_t cou
                           size_t top, size_t bottom, intptr_t delta);
 bool phantom_shift_columns(const PhantomCells *rows, size_t count, size_t left, size_t width,
                            intptr_t delta, uint64_t fill);
-typedef struct { size_t start, end, changes; } PhantomErased;
-PhantomErased phantom_erase_protected(PhantomCells, size_t start, size_t end, uint64_t fill);
+typedef struct {
+    size_t start, end, changes;
+    bool edge, wrap, mode, following, refresh;
+} PhantomErased;
+typedef struct { PhantomCells page; PhantomErased edit; } PhantomEraseRow;
+typedef struct {
+    size_t first, end, x, y, cols, trim, base, shown;
+    uint8_t mode;
+    bool selective, reverse, detach;
+} PhantomDisplay;
+PhantomErased phantom_erase_line(PhantomCells, size_t cols, size_t x, uint8_t command, intptr_t parameter,
+                                 bool iso, bool dec, uint64_t fill);
+PhantomDisplay phantom_erase_plan(PhantomScreen, intptr_t parameter, bool iso, bool dec, size_t lines,
+                                  size_t base, size_t shown);
+bool phantom_erase_rows(PhantomDisplay, PhantomEraseRow *, size_t count, size_t first, uint64_t fill);
+typedef struct { size_t top, left, height, width, target_y, target_x; bool reverse; } PhantomRectangle;
+PhantomRectangle phantom_rectangle(PhantomScreen, intptr_t top, intptr_t left, intptr_t bottom, intptr_t right);
+PhantomRectangle phantom_rectangle_copy(PhantomScreen, const intptr_t *, size_t count);
+// SIZE_MAX changes requires native background color conversion for this row.
+PhantomErased phantom_rectangle_clear(PhantomCells, size_t left, size_t width, bool iso);
 PhantomPosition phantom_motion(PhantomScreen, uint8_t command, intptr_t p, intptr_t q);
 PhantomPosition phantom_wrap_back(PhantomScreen, intptr_t count, bool pending, bool extended, void *, PhantomWrapped);
 intptr_t phantom_tab_stop(const bool *flags, size_t size, intptr_t from, intptr_t edge, intptr_t count, bool forward);

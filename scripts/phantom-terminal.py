@@ -291,16 +291,33 @@ def screen(files, method, reference_scroll):
     method("cmdIndex", """cursorStartsNewGrapheme = true
         restrictCursor()
         advanceScreen(buffer, feed: false)""")
-    method("eraseUnprotectedInBufferLine", """let line = buffer.lines[buffer.yBase + y]
-        let edit = line.eraseUnprotected(from: max(0, start), to: max(0, min(cols, end)),
-                                         fill: currentEraseBlankCell)
-        if edit.changes > 0 {
-            buffer.clearTextOverwrittenImagesFromLine(line)
-            if edit.end >= cols { buffer.resetScreenEdgeWrap(after: buffer.yBase + y) }
-        }
-        updateRange(y)""")
+    method("cmdEraseInLine", 'eraseLine(_buffer, UInt8(ascii: "K"), pars, collect)')
+    method("cmdEraseChars", 'eraseLine(_buffer, UInt8(ascii: "X"), pars, collect)')
+    method("cmdEraseInDisplay", """buffer.pendingWrap = false
+        eraseDisplay(pars.isEmpty ? 0 : pars[0], iso: characterProtectionMode == .iso,
+                     dec: collect.count == 1 && collect[0] == 63, kitty: true)""")
+    method("eraseEntireDisplay", "eraseDisplay(2, iso: false, dec: false, kitty: false)")
+    method("cmdSelectiveEraseRectangularArea", "clearScreenArea(pars)")
+    method("csiCopyRectangularArea", "if collect == [36] { copyScreenArea(ipars) }")
+    method("resetBufferLine")
 
     text = files["Terminal.swift"]
+    i = text.index("    // Helper method to erase cells in a terminal row.")
+    j = text.index("    // CSI Ps L", i)
+    text = text[:i] + text[j:]
+    i = text.index("{", text.index("    final func getRectangleFromRequest"))
+    j = text.index("\n    }", i)
+    text = text[:i] + """{
+        let b = pars.startIndex
+        let area = phantom_rectangle(screen(buffer), pars.count > 0 ? pars[b] : 1,
+                                     pars.count > 1 ? pars[b + 1] : 1, pars.count > 2 ? pars[b + 2] : -1,
+                                     pars.count > 3 ? pars[b + 3] : -1)
+        guard area.height > 0 && area.width > 0 else { return nil }
+        return (area.top, area.left, area.top + area.height - 1, area.left + area.width - 1)""" + text[j:]
+    for name in ("csiX", "cmdDECERA"):
+        i = text.index("for col in left...right {", text.index("    func " + name + " "))
+        j = text.index("}", i) + 1
+        text = text[:i] + "line.paintRectangle(left, width: right - left + 1, fill: fillData)" + text[j:]
     start = text.index("    private func cmdLineFeedBasic (buffer: borrowing Buffer)")
     i = text.index("{", start)
     j = text.index("\n    }", i)
@@ -332,7 +349,7 @@ def screen(files, method, reference_scroll):
         let bottomSlot = getCyclicIndex(bottom)
 """ + text[j:]
 
-    names = ["Screen.swift"]
+    names = ["Screen.swift", "Erase.swift"]
     if not reference_scroll:
         scroll(files)
         names.append("Scroll.swift")

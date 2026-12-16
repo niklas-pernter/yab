@@ -17,6 +17,11 @@ elif [ "${1:-}" = --resize ]; then
     out="$out-resize"
     reference=--reference-resize
     measure=--resize
+elif [ "${1:-}" = --erase ]; then
+    shift
+    out="$out-erase"
+    reference=--reference-screen
+    measure=--erase
 elif [ "${1:-}" = --screen ]; then
     shift
     out="$out-screen"
@@ -66,7 +71,8 @@ if [ "${1:-}" != --skip-build ]; then
             expected="$expected _phantom_resize_rows _phantom_reflow_compact _phantom_reflow_insert _phantom_reflow_layout _phantom_reflow_seams"
         fi
         if [ "$mode" = after ] || { [ "$reference" != --reference-grid ] && [ "$reference" != --reference-screen ]; }; then
-            expected="$expected _phantom_advance_line _phantom_line_shift _phantom_rotate_lines _phantom_shift_columns _phantom_erase_protected"
+            expected="$expected _phantom_advance_line _phantom_line_shift _phantom_rotate_lines _phantom_shift_columns"
+            expected="$expected _phantom_erase_line _phantom_erase_plan _phantom_erase_rows _phantom_rectangle _phantom_rectangle_copy _phantom_rectangle_clear"
             if [ "$mode" = after ] || [ "$reference" != --reference-scroll ]; then
                 expected="$expected _phantom_scroll _phantom_scroll_feed _phantom_mark_payloads"
             fi

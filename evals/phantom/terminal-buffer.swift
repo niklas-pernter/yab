@@ -18,7 +18,8 @@ final class Sink: TerminalDelegate {
 }
 
 let sink = Sink()
-let measureScreen = CommandLine.arguments.contains("--screen")
+let measureErase = CommandLine.arguments.contains("--erase")
+let measureScreen = CommandLine.arguments.contains("--screen") || measureErase
 let measureResize = CommandLine.arguments.contains("--resize")
 let measureScroll = CommandLine.arguments.contains("--scroll")
 if measureScreen || measureResize || measureScroll || CommandLine.arguments.contains("--grid") {
@@ -76,6 +77,14 @@ if measureScreen || measureResize || measureScroll || CommandLine.arguments.cont
     }
     if measureScreen {
         let csi = "\u{1b}["
+        if measureErase {
+            // Redraw a progress line, repaint a panel, then move a block
+            // down and right across its source.
+            gridCost("progress", "\(csi)6;1H\(csi)2K\(code)\(csi)6;19H\(csi)7Xbuilding")
+            gridCost("panel", "\(csi)6;1H\(csi)0J\(mixed)")
+            gridCost("rectangle", "\(csi)5;1H\(code)\(csi)4;1;18;80;1;5;2;1$v")
+            exit(0)
+        }
         // Repeated interactive redraws in the middle of a TUI. Keep
         // ordinary line feeds as a control for per-print overhead.
         gridCost("linefeed", code)
@@ -488,6 +497,46 @@ for mode in 0..<4 {
     }
 }
 print("screens", screens)
+
+// Compare damage with a cleared baseline. Exercise both directions
+// across a 64-row batch boundary, then write another character to
+// expose any stale pending wrap.
+var erasures = 0
+for height in [5, 71] {
+    for alternate in [false, true] {
+        let session = Terminal(delegate: sink, options: TerminalOptions(cols: 18, rows: height, scrollback: 12))
+        if alternate { session.feed(text: "\(csi)?1049h") }
+        let commands = ["K", "1K", "2K", "9K", "?K", "?1K", "?2K", "X", "4X", "90X",
+                        "J", "1J", "2J", "3J", "?J", "?1J", "?2J", "?3J",
+                        "1;3;4;16$z", "1;3;4;16${", "87;1;3;4;16$x",
+                        "1;1;4;16;1;2;2;1$v", "2;2;5;16;1;1;1;1$v", "2;2;5;16;1;2;3;1$v"]
+        for (i, command) in commands.enumerated() {
+            session.feed(text: "\(csi)?6l\(csi)r\(csi)H\(csi)0m")
+            for y in 1...height {
+                session.feed(text: "\(csi)\(y);1H\(y)界\(csi)1\"qABC\(csi)0\"q-尾🙂-hello!")
+            }
+            if i % 3 == 0 { session.feed(text: "\(csi)2;\(height - 1)r\(csi)?6h") }
+            session.feed(text: "\(csi)2;\([1, 3, 18][i % 3])H\(csi)44m")
+            if i % 3 == 2 { session.feed(text: "x") }
+            session.clearUpdateRange()
+            session.feed(text: csi + command)
+            let delta = session.makeRenderSnapshot(scope: .dirty)
+            print("erase", erasures, delta.dirtyRange?.startY ?? -1, delta.dirtyRange?.endY ?? -1,
+                  delta.scrollDirtyRange?.startY ?? -1, delta.scrollDirtyRange?.endY ?? -1,
+                  session.getTopVisibleRow(), session.buffer.totalLinesTrimmed)
+            session.feed(text: "!")
+            let full = session.makeRenderSnapshot(scope: .full)
+            print(full.cursor.x, full.cursor.y, session.getBufferAsData(encoding: .utf8).base64EncodedString())
+            for row in full.lines {
+                print(row.isWrapped, row.wrapsToNext, row.cells.map {
+                    "\($0.widthState)\($0.attribute.sgrSequence)\($0.isProtected ? 1 : 0)"
+                }.joined(separator: "|"))
+            }
+            erasures += 1
+        }
+    }
+}
+print("erasures", erasures)
 
 // When output scrolls above a footer, full rings evict a row before
 // inserting the new one. Compare the retained text and both damage ranges

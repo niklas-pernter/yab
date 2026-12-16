@@ -51,6 +51,22 @@ that document awake so Back can return to the same terminal. The
 pressure test checks that the original jobs keep writing across both
 pressure and reselection.
 
+## Agent tab cleanup
+
+The [Rust scheduler](../Rust/PhantomTabs/src/agent_cleanup.rs) tracks the
+wait, loading grace period and pending inspection for each agent tab.
+A pass reads each window once and indexes its opener relationships.
+A tab listed in two windows during a transfer cannot be closed by that
+pass. Returning to the tab or changing the cleanup interval cancels its
+inspection and restarts the wait.
+
+The [native check](../Sources/Fast/AgentTabCleanup.swift) confirms the
+same owner, task generation, page, navigation and visit before applying
+a reply. A late callback cannot consume a newer request. Terminal tabs,
+active captures, chats and downloads stay protected. The separate limit
+on awake agent pages selects the oldest eligible excess pages before
+the browser checks whether they can sleep.
+
 ## Process monitoring
 
 The [process planner](../Rust/PhantomTabs/src/processes.rs) groups tabs

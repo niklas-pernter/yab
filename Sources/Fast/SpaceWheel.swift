@@ -1,4 +1,7 @@
 import AppKit
+#if PHANTOM_RUST
+import PhantomTabs
+#endif
 
 // A mouse's wheel sideways over the column goes to the next space or back,
 // as Arc's and Dia's sidebars do (feedback #282). Two fingers on a trackpad
@@ -29,6 +32,29 @@ struct SpaceWheel {
         var time: TimeInterval
     }
 
+    #if PHANTOM_RUST
+    enum Rule {
+        static let notches = SpacePaging.rules.notches
+        static let points = SpacePaging.rules.points
+        static let gather = SpacePaging.rules.gather
+        static let quiet = SpacePaging.rules.quiet
+        static let hold = SpacePaging.rules.hold
+    }
+
+    private var state = PhantomPagingWheel()
+
+    static func across(_ move: Move) -> Double? {
+        let result = phantom_paging_wheel(nil, move.dx, move.dy, move.precise, move.shift, move.time)
+        return result.across == 0 ? nil : result.across
+    }
+
+    mutating func take(_ move: Move) -> Int? {
+        let result = phantom_paging_wheel(&state, move.dx, move.dy, move.precise, move.shift, move.time)
+        return result.across == 0 ? nil : result.step
+    }
+
+    mutating func reset() { state = PhantomPagingWheel() }
+    #else
     /// The numbers, measured on Arc 1.167 (docs/space-switching.md, "A
     /// mouse's wheel"): one notch alone turned nothing there, two within
     /// 50 ms did, 80 ms apart they didn't; a smooth mouse's 10 points did.
@@ -108,6 +134,7 @@ struct SpaceWheel {
         last = -.infinity
         turned = nil
     }
+    #endif
 }
 
 extension SpaceWheel.Move {

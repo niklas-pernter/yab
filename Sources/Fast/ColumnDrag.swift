@@ -434,11 +434,28 @@ final class ColumnHand: NSObject {
         var front = false
     }
 
-    func drawn(_ item: ColumnItem) -> Drawn {
+    /// Only shared by cells inside one synchronous drawing loop. Never
+    /// stored on the hand, so the next row mutation gets a fresh snapshot.
+    struct DrawingPass {
+        let moving: Shifts?
+        let pins: [ObjectIdentifier: CGSize]
+    }
+
+    func drawingPass(rows: Bool = true, pins: Bool = true) -> DrawingPass? {
+        #if PHANTOM_RUST
+        if carrying != nil { return DrawingPass(moving: rows ? nestShifts : nil, pins: [:]) }
+        if pins, pinDragging != nil, carry == nil {
+            return DrawingPass(moving: nil, pins: PhantomDrag.pins(pinnedTabs, from: pinFrom, to: pinGoal, width: width, top: top))
+        }
+        #endif
+        return nil
+    }
+
+    func drawn(_ item: ColumnItem, pass: DrawingPass? = nil) -> Drawn {
         var out = Drawn()
         if item.id.hasPrefix("choice child ") { return out }
         let step = ColumnLayout.step
-        let moving = carrying != nil ? nestShifts : folderShifts
+        let moving = pass != nil ? pass?.moving : carrying != nil ? nestShifts : folderShifts
         switch item.kind {
         case .tab(let tab), .pair(let tab, _):
             let held = dragging == tab.id
@@ -509,7 +526,11 @@ final class ColumnHand: NSObject {
             out.hold.lifted = (held || resting == tab.id) && carry == nil
             out.hold.pressed = pressedPin == tab.id && !held
             out.front = held || resting == tab.id
-            out.shift = pinShift(tab, index: pinnedTabs.firstIndex { $0 === tab } ?? 0)
+            if let pass {
+                out.shift = held ? pinTravel : pass.pins[ObjectIdentifier(tab)] ?? .zero
+            } else {
+                out.shift = pinShift(tab, index: pinnedTabs.firstIndex { $0 === tab } ?? 0)
+            }
             if carry?.tab == tab.id || settling == tab.id { out.opacity = 0 }
             if decked == tab.id { out.opacity = 0.5 }
         default:
@@ -793,6 +814,9 @@ final class ColumnHand: NSObject {
     typealias Shifts = (tabs: [Tab.ID: CGFloat], folders: [String: CGFloat])
 
     private static func shifts(now: (tabs: [Tab.ID: Int], folders: [String: Int]), then: (tabs: [Tab.ID: Int], folders: [String: Int])) -> Shifts {
+        #if PHANTOM_RUST
+        return PhantomDrag.shifts(now: now, then: then)
+        #else
         let was = now.folders[Folders.line], will = then.folders[Folders.line]
         func move(_ from: Int, _ to: Int) -> CGFloat { ColumnLayout.y(Double(to), line: will) - ColumnLayout.y(Double(from), line: was) }
         var tabs: [Tab.ID: CGFloat] = [:]
@@ -800,6 +824,7 @@ final class ColumnHand: NSObject {
         var made: [String: CGFloat] = [:]
         for (key, slot) in now.folders { if let there = then.folders[key] { made[key] = move(slot, there) } }
         return (tabs, made)
+        #endif
     }
 
     private var folderShifts: Shifts? {
@@ -1071,7 +1096,8 @@ final class ColumnHand: NSObject {
         }
         let moved = Int((travel / step).rounded())
         if let current = aim {
-            let want = slot(at: slotY(fromSlot) + travel)
+            let line = lineSlot
+            let want = ColumnLayout.slot(ColumnLayout.y(Double(fromSlot), line: line) + travel, line: line)
             dwell(tab)
             if choice != nil {
                 page.redraw(nil, held: dragging)
@@ -1597,7 +1623,8 @@ final class ColumnHand: NSObject {
             page.redraw(nil, held: nil, nest: nest.key)
             return
         }
-        let want = slot(at: slotY(carried.fromSlot) + nestTravel)
+        let divider = lineSlot
+        let want = ColumnLayout.slot(ColumnLayout.y(Double(carried.fromSlot), line: divider) + nestTravel, line: divider)
         // Over the kept, above the line as drawn now, or among today's,
         // in another order.
         let slots = folders.slots(looseTabs, joined: !browser.pairs.isEmpty).folders
@@ -1771,9 +1798,14 @@ final class ColumnHand: NSObject {
             to = gap.slot > from ? gap.slot - rows : gap.slot
         } else if let id = carried.parent, let parent = folders.nest(id) {
             // At the end of that folder's run, where an empty one stands.
-            let ends = base.tabs.filter { tab, _ in looseTabs.first { $0.id == tab }?.nest?.within(parent) == true }.map(\.value)
-                + base.folders.filter { key, _ in key != carried.nest.key && folders.folder(key)?.nest?.within(parent) == true }.map(\.value)
-            guard let last = ends.max() else { return nil }
+            var end: Int?
+            for tab in looseTabs where tab.nest?.within(parent) == true {
+                if let slot = base.tabs[tab.id] { end = max(end ?? slot, slot) }
+            }
+            for folder in folders.folders where folder.id != carried.nest.key && folder.nest?.within(parent) == true {
+                if let slot = base.folders[folder.id] { end = max(end ?? slot, slot) }
+            }
+            guard let last = end else { return nil }
             to = last + 1 - (last + 1 > from ? rows : 0)
         } else if carried.emptyBlock == nil, carried.index >= looseTabs.prefix(while: \.kept).count {
             // At the kept's end, after the empty ones already there.
@@ -1846,11 +1878,14 @@ final class ColumnHand: NSObject {
             page.redraw(ColumnMotion.settle, held: nil, pin: tab.id)
             return
         }
-        let width = pinGeometry(count: browser.pinCellCount).width, height = pinGeometry(count: browser.pinCellCount).height
+        let grid = pinGeometry(count: browser.pinCellCount)
+        let width = grid.width, height = grid.height
         // Below the grid, among the rows: the pin is being let go of.
         let below = point.y > pinsLine + (carry == nil ? 6 : -6)
         if below {
-            let goal = min(max(0, Int(slot(at: point.y - rowsTop).rounded(.down))), ColumnLayout.rows(baseCells, folders: folders))
+            let cells = baseCells
+            let row = ColumnLayout.slot(point.y - rowsTop, line: ColumnLayout.lineSlot(in: cells, folders: folders))
+            let goal = min(max(0, Int(row.rounded(.down))), ColumnLayout.rows(cells, folders: folders))
             let spot = CGPoint(x: columnWidth / 2, y: point.y)
             if carry == nil {
                 let start = pinCenter(pinFrom, count: browser.pinCellCount)
@@ -1864,10 +1899,10 @@ final class ColumnHand: NSObject {
             return
         }
         if carry != nil { drop() }
-        let cols = pinGeometry(count: browser.pinCellCount).cols
+        let cols = grid.cols
         let stepX = width + SideBar.pinGap, stepY = height + SideBar.pinGap
         let moved = Int((pinTravel.height / stepY).rounded()) * cols + Int((pinTravel.width / stepX).rounded())
-        let goal = pinPlace(min(max(0, pinFrom + moved), max(0, pinnedTabs.count - 1)), shared: tab.everywhere != nil, moving: true)
+        let goal = pinPlace(min(max(0, pinFrom + moved), max(0, browser.pinCellCount - 1)), shared: tab.everywhere != nil, moving: true)
         if goal != pinGoal {
             tick()
             pinGoal = goal
@@ -2063,11 +2098,20 @@ final class ColumnHand: NSObject {
             self.herd?.pinAt = nil
             page.refresh(ColumnMotion.settle)
         }
+        let topY = point.y - herd.grip - SideBar.row / 2
+        #if PHANTOM_RUST
+        guard let landing = PhantomDrag.herd(baseCells, members: herd.members, gap: herd.index, y: topY - rowsTop,
+                                             staying: herd.into, folders: folders) else { return }
+        let index = landing.index
+        let destination = landing.nest
+        #else
         let base = baseCells.filter { cell in ColumnLayout.tab(cell).map { !herd.members.contains($0.id) } ?? true }
         let left = ColumnLayout.rows(base, folders: folders)
-        let topY = point.y - herd.grip - SideBar.row / 2
         let row = ColumnLayout.slot(topY - rowsTop, line: ColumnLayout.lineSlot(in: base, folders: folders))
-        if let nest = herdFolder(at: row, staying: herd.into) {
+        let index = min(max(0, Int(row.rounded())), left)
+        let destination = herdFolder(at: row, staying: herd.into)
+        #endif
+        if let nest = destination {
             if herd.into != nest.id {
                 level()
                 self.herd?.into = nest.id
@@ -2079,7 +2123,6 @@ final class ColumnHand: NSObject {
             self.herd?.into = nil
             page.refresh(ColumnMotion.settle)
         }
-        let index = min(max(0, Int(row.rounded())), left)
         if index != herd.index {
             tick()
             self.herd?.index = index

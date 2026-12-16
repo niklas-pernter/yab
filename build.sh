@@ -286,7 +286,14 @@ if [ "$PHANTOM" = 1 ]; then
     _phantom_arena_new _phantom_arena_snapshot _phantom_arena_free _phantom_arena_sync _phantom_arena_covers \
     _phantom_arena_style _phantom_arena_intern _phantom_arena_count _phantom_arena_cluster \
     _phantom_cells_new _phantom_cells_free _phantom_cells_fill _phantom_cells_copy _phantom_cells_any _phantom_cells_seam _phantom_cells_shift \
-    _phantom_advance_line _phantom_line_shift _phantom_rotate_lines _phantom_shift_columns _phantom_erase_protected \
+    _phantom_erase_line _phantom_erase_plan _phantom_erase_rows \
+    _phantom_rectangle _phantom_rectangle_copy _phantom_rectangle_clear \
+    _phantom_paging_follow _phantom_paging_release _phantom_paging_speed _phantom_paging_spring _phantom_paging_rules \
+    _phantom_paging_parting _phantom_paging_wheel _phantom_workspace_drag \
+    _phantom_drag_landing _phantom_drag_shifts _phantom_drag_pins _phantom_drag_scroll _phantom_drag_herd \
+    _phantom_agent_cleanup_new _phantom_agent_cleanup_free _phantom_agent_cleanup_scan _phantom_agent_cleanup_reset \
+    _phantom_agent_cleanup_acted _phantom_agent_cleanup_reply _phantom_agent_awake \
+    _phantom_advance_line _phantom_line_shift _phantom_rotate_lines _phantom_shift_columns \
     _phantom_core_picks _phantom_core_range _phantom_core_bulk _phantom_tidy_answer _phantom_tidy_plan \
     _phantom_watch _phantom_program _phantom_undo_row _phantom_undo_same_tabs _phantom_undo_pick \
     _phantom_put_away _phantom_reopen _phantom_refold _phantom_kept_spot \

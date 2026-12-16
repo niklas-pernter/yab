@@ -42,6 +42,7 @@ final class AgentTabCleanup {
         let generation = UUID()
         var looked: Date
         let immediate: Bool
+        #if !PHANTOM_RUST
         var since: [Tab.ID: TimeInterval] = [:]
         var deferred: Set<Tab.ID> = []
         var protected: Set<Tab.ID> = []
@@ -50,6 +51,7 @@ final class AgentTabCleanup {
         var loading: [Tab.ID: TimeInterval] = [:]
         /// Checks in a row that couldn't say: the next one closes.
         var unsure: [Tab.ID: Int] = [:]
+        #endif
     }
 
     private var entries: [String: Entry] = [:]
@@ -58,9 +60,13 @@ final class AgentTabCleanup {
     /// Yab's tidying from the person closing it. Written only on a close.
     /// `after` is the wait it used; nil when a subagent's end closed it.
     private var closed: [(id: UUID, url: URL?, after: TimeInterval?)] = []
-    private var checking: [Tab.ID: UUID] = [:]
     private var timer: Timer?
+    #if PHANTOM_RUST
+    private let scheduler = PhantomAgentCleanup()
+    #else
+    private var checking: [Tab.ID: UUID] = [:]
     private var revision = UUID()
+    #endif
     private let browsers: @MainActor () -> [Browser]
     private let session: @MainActor (String) -> Agents.Session?
     private let clock: @MainActor () -> TimeInterval
@@ -129,6 +135,9 @@ final class AgentTabCleanup {
     /// A changed interval gets a fresh wait, including Never → enabled.
     /// Pending page answers from the previous setting cannot close anything.
     func settingChanged() {
+        #if PHANTOM_RUST
+        scheduler.reset(now: clock())
+        #else
         revision = UUID()
         checking.removeAll()
         let now = clock()
@@ -137,6 +146,7 @@ final class AgentTabCleanup {
             for tab in Array(entry.since.keys) { entry.since[tab] = now; entry.deferred.insert(tab) }
             entries[id] = entry
         }
+        #endif
         stopClock()
         startClock()
     }
@@ -144,6 +154,9 @@ final class AgentTabCleanup {
     /// Called on tab and window changes even when there is nothing unread.
     /// Leaving a visible or otherwise protected tab starts a full wait.
     func lookAround() {
+        #if PHANTOM_RUST
+        observe(sweep: false)
+        #else
         let now = clock()
         let all = browsers()
         // An attached agent never ends while its client runs: its tabs are
@@ -186,19 +199,108 @@ final class AgentTabCleanup {
             entries[id] = entry
         }
         if entries.isEmpty { stopClock() } else { startClock() }
+        #endif
     }
+
+    #if PHANTOM_RUST
+    /// Snapshot each window once, including parked tabs. Resolve ownership
+    /// once per task and index scripted children once per window.
+    private func observe(sweep: Bool) {
+        let now = clock()
+        var current: [String: Entry] = [:]
+        var skipped: Set<String> = []
+        var candidates: [PhantomAgentCleanup.Candidate] = []
+        for browser in browsers() {
+            let tabs = browser.everyTab
+            lazy var children: [Tab.ID: [Tab]] = {
+                var groups: [Tab.ID: [Tab]] = [:]
+                for child in tabs { if let id = child.opener { groups[id, default: []].append(child) } }
+                for child in browser.outside { if let id = child.opener { groups[id, default: []].append(child) } }
+                return groups
+            }()
+            for tab in tabs where tab.bench && !tab.gone && tab.pin == nil && !tab.kept {
+                guard let id = tab.agent, !skipped.contains(id) else { continue }
+                if current[id] == nil {
+                    guard let task = session(id), let ended = over(task) else { skipped.insert(id); continue }
+                    if var entry = entries[id], entry.ended == ended {
+                        entry.looked = task.looked
+                        current[id] = entry
+                    } else if task.state == .attached {
+                        current[id] = Entry(ended: ended, looked: task.looked, immediate: false)
+                    } else {
+                        skipped.insert(id)
+                        continue
+                    }
+                }
+                guard let entry = current[id] else { continue }
+                let looked = entries[id].map { $0.generation == entry.generation && $0.looked != entry.looked } ?? false
+                candidates.append(.init(browser: browser, tab: tab, owner: id, generation: entry.generation,
+                                        immediate: entry.immediate, looked: looked,
+                                        blocked: blocked(tab, in: browser, children: children[tab.id] ?? [])))
+            }
+        }
+        entries = current
+        let due = scheduler.scan(candidates, now: now, interval: choice().seconds, sweep: sweep)
+        if entries.isEmpty { stopClock() } else { startClock() }
+        for (candidate, request) in due { check(candidate, request: request) }
+    }
+
+    private func check(_ candidate: PhantomAgentCleanup.Candidate, request: PhantomAgentCleanup.Request) {
+        let tab = candidate.tab, browser = candidate.browser
+        let owner = candidate.owner, generation = candidate.generation
+        let revision = tab.engineNavigationRevision, visits = tab.visits
+        let page = tab.builtPage.map { ObjectIdentifier($0) }
+        let reply: (Bool?) -> Void = { [weak self, weak browser, weak tab] busy in
+            guard let self else { return }
+            // An answer belongs to this exact task, tab, page and visit.
+            // Even an invalid answer must retire its own request token.
+            let valid: Bool
+            if let browser, let tab, tab.agent == owner, let entry = entries[owner],
+               entry.generation == generation, let task = session(owner), over(task) == entry.ended,
+               entry.looked == task.looked, tab.engineNavigationRevision == revision, tab.visits == visits,
+               tab.builtPage.map({ ObjectIdentifier($0) }) == page, browser.everyTab.contains(where: { $0 === tab }) {
+                valid = !blocked(tab, in: browser)
+            } else { valid = false }
+            let action = scheduler.answer(request, now: clock(), interval: choice().seconds, valid: valid,
+                                          loading: tab?.loading ?? false, busy: busy)
+            guard valid, action != .keep, let tab, let browser else { return }
+            let address = tab.shy ? nil : tab.address
+            browser.closeAgentTab(tab)
+            guard !browser.everyTab.contains(where: { $0 === tab }) else { return }
+            closed.append((tab.id, address, action == .immediate ? nil : request.interval))
+            if closed.count > 64 { closed.removeFirst(closed.count - 64) }
+        }
+        // An earlier synchronous close in the same batch may have brought
+        // this tab on screen or handed it to someone else.
+        guard tab.agent == owner, !blocked(tab, in: browser) else {
+            _ = scheduler.answer(request, now: clock(), interval: choice().seconds, valid: false,
+                                 loading: tab.loading, busy: nil)
+            return
+        }
+        inspect(tab, reply)
+    }
+    #endif
 
     /// An attached agent did something in its tab: that tab waits from now.
     func acted(_ tab: Tab) {
         guard tab.bench, let id = tab.agent, let task = session(id), task.state == .attached else { return }
+        #if PHANTOM_RUST
+        if let entry = entries[id], scheduler.acted(tab.id, generation: entry.generation, now: clock()) { return }
+        lookAround()
+        if let entry = entries[id] { _ = scheduler.acted(tab.id, generation: entry.generation, now: clock()) }
+        #else
         if entries[id] == nil { lookAround() }
         guard entries[id] != nil else { return }
         entries[id]?.since[tab.id] = clock()
         entries[id]?.deferred.insert(tab.id)
         checking[tab.id] = nil
+        #endif
     }
 
     func sweep() {
+        #if PHANTOM_RUST
+        observe(sweep: true)
+        #else
         lookAround()
         guard let interval = choice().seconds else { return }
         let now = clock(), setting = revision
@@ -237,6 +339,7 @@ final class AgentTabCleanup {
                 }
             }
         }
+        #endif
     }
 
     /// What an agent asking for a tab by `ref` (a prefix of its id, as
@@ -252,13 +355,19 @@ final class AgentTabCleanup {
         return "Yab closed tab “\(ref)”\(at), after \(wait) without a call there (Settings › Tabs › Close agent tabs): open it again"
     }
 
-    private func blocked(_ tab: Tab, in browser: Browser) -> Bool {
+    private func blocked(_ tab: Tab, in browser: Browser, children: [Tab]? = nil) -> Bool {
         if !tab.bench || tab.pin != nil || tab.kept || tab.handoff != nil || tab.permit != nil { return true }
+        #if PHANTOM_RUST
+        if tab.gone || tab.holdsTerminal || tab.answer != nil || tab.chatBusy != nil { return true }
+        #endif
         // A tick waits for you to come and see; one a run with nobody there
         // (`yab --no-person`, a watcher every few minutes) left never would.
         if let unread = tab.unread, session(unread.session)?.unattended != true { return true }
         if browser.onScreen(tab.id) || tab.floating || browser.floating == tab.id || tab.pictureInPicture || tab.documentPiP.showing { return true }
-        if (tab.loading && !stuck(tab)) || tab.noisy || tab.onCall || tab.typing || tab.draft { return true }
+        #if !PHANTOM_RUST
+        if tab.loading && !stuck(tab) { return true }
+        #endif
+        if tab.noisy || tab.onCall || tab.typing || tab.draft { return true }
         if let guest = tab.guest, session(guest)?.state.live == true { return true }
         if let page = tab.builtPage {
             // Unknown adapters have no activity contract. Only the native
@@ -266,16 +375,22 @@ final class AgentTabCleanup {
             guard page.webKit != nil || page is ChromiumPage else { return true }
             let capture = page.captureStatus
             if capture.camera != .none || capture.microphone != .none { return true }
+            #if PHANTOM_RUST
+            if capture.screen != .none { return true }
+            #endif
             if browser.downloading.contains(where: { $0.page === page }) { return true }
         }
         let opened: (Tab) -> Bool = { $0.opener == tab.id && $0.waits(for: tab) }
+        if let children { return children.contains(where: opened) }
         return browser.everyTab.contains(where: opened) || browser.outside.contains(where: opened)
     }
 
+    #if !PHANTOM_RUST
     private func stuck(_ tab: Tab) -> Bool {
         guard let id = tab.agent, let start = entries[id]?.loading[tab.id], let limit = choice().seconds else { return false }
         return clock() - start >= limit
     }
+    #endif
 
     private func startClock() {
         guard automatic, timer == nil, !entries.isEmpty, choice().seconds != nil else { return }

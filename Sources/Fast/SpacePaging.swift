@@ -1,4 +1,7 @@
 import Foundation
+#if PHANTOM_RUST
+import PhantomTabs
+#endif
 
 // How the column's spaces move, as Arc moves them (measured frame by frame,
 // docs/space-switching.md): the spaces stand side by side, one column wide,
@@ -65,6 +68,45 @@ enum SpacePaging {
         }
     }
 
+    #if PHANTOM_RUST
+    static let rules = phantom_paging_rules()
+    static let follow = rules.follow
+    static let response = rules.response
+    static let damping = rules.damping
+    static let give = rules.give
+    static let still = rules.still
+    static let recent = rules.recent
+    static var stiffness: Double { phantom_paging_spring(response, 0, 0).stiffness }
+    static var friction: Double { phantom_paging_spring(response, 0, 0).friction }
+
+    static func rubber(_ past: Double, page: Double) -> Double {
+        guard past > 0, page > 0 else { return 0 }
+        return phantom_paging_follow(past / follow, page, false, false).offset
+    }
+
+    static func offset(travel: Double, page: Double, back: Bool, forward: Bool) -> Double {
+        phantom_paging_follow(travel, page, back, forward).offset
+    }
+
+    static func landing(offset: Double, speed: Double, page: Double, back: Bool, forward: Bool) -> Int {
+        phantom_paging_release(offset, speed, page, back, forward).step
+    }
+
+    static func speed(_ moves: [(TimeInterval, Double)], liftedAt: TimeInterval) -> Double {
+        // A tuple has no C layout guarantee. Borrow one short buffer for
+        // the event samples and let Rust accumulate without filtering copies.
+        withUnsafeTemporaryAllocation(of: PhantomPagingSample.self, capacity: moves.count) { samples in
+            for (i, move) in moves.enumerated() {
+                samples.initializeElement(at: i, to: PhantomPagingSample(time: move.0, delta: move.1))
+            }
+            return phantom_paging_speed(samples.baseAddress, samples.count, liftedAt)
+        }
+    }
+
+    static func spring(_ time: Double, velocity: Double = 0) -> Double {
+        phantom_paging_spring(response, velocity, time).value
+    }
+    #else
     /// How far the row goes for each point the fingers go.
     static let follow: Double = 0.5
     /// The spring every landing is on: its response, in seconds, and its
@@ -151,4 +193,5 @@ enum SpacePaging {
         let c2 = (-velocity - s1) / (s2 - s1)
         return (1 - c2) * exp(s1 * t) + c2 * exp(s2 * t)
     }
+    #endif
 }
