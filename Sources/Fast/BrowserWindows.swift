@@ -531,6 +531,9 @@ final class BrowserWindows: ObservableObject {
     /// shared pin: every window has its own already (SharedPins.swift).
     /// By hand, ⌘Z in the window it went to sends it back (WindowUndo.swift).
     func move(_ tab: Tab, from source: Browser, to destination: Browser, announce: Bool = true, selecting: Bool = true, undoable: Bool = true) -> Bool {
+        #if PHANTOM_RUST
+        guard PhantomHandoff.transfer(tab, from: source, to: destination, selecting: selecting) else { return false }
+        #else
         guard source !== destination, destination.windowPurpose == .normal, source.tabs.contains(where: { $0 === tab }),
               source.spaceID == destination.spaceID, tab.everywhere == nil,
               !tab.shy, !tab.onCall, source.partner(of: tab) == nil else { return false }
@@ -547,6 +550,7 @@ final class BrowserWindows: ObservableObject {
             source.moveOut(tab)
             destination.moveIn(tab, selecting: selecting)
         }
+        #endif
         show(destination)
         let back = { [weak self, weak source, weak destination, weak tab] in
             guard let self, let source, let destination, let tab else { return }
@@ -577,6 +581,9 @@ final class BrowserWindows: ObservableObject {
     /// and lost a half-written reply (feedback #667). Never an agent's page
     /// or half of a pair.
     func handOff(_ mine: Tab, to destination: Browser) -> Bool {
+        #if PHANTOM_RUST
+        return PhantomHandoff.handOff(mine, to: destination, windows: handOffWindows ?? normalBrowsers)
+        #else
         guard Self.handingOff == 0, destination.windowPurpose == .normal, mine.asleep, !mine.shy,
               destination.tabs.contains(where: { $0 === mine }), destination.partner(of: mine) == nil else { return false }
         let every = mine.everywhere
@@ -605,12 +612,17 @@ final class BrowserWindows: ObservableObject {
             return true
         }
         return false
+        #endif
     }
 
     @discardableResult
     func moveToNewWindow(_ tab: Tab, from source: Browser) -> Bool {
+        #if PHANTOM_RUST
+        guard PhantomHandoff.route(tab, in: source) != .deny else { return false }
+        #else
         guard source.tabs.contains(where: { $0 === tab }), !tab.shy, !tab.onCall, tab.everywhere == nil,
               source.partner(of: tab) == nil else { return false }
+        #endif
         let destination = newWindow(from: source)
         return move(tab, from: source, to: destination)
     }

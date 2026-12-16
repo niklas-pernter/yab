@@ -165,6 +165,28 @@ typedef struct { size_t slot, first, second; } PhantomCheckpointPair;
 typedef struct { size_t pairs; intptr_t front; } PhantomCheckpointPositions;
 PhantomCheckpointPositions phantom_checkpoint_positions(const PhantomID *, size_t count,
     const PhantomPair *, size_t pairs, PhantomID active, bool selected, PhantomCheckpointPair *out);
+// Folder keys are dense and one-based. Zero denotes no folder. Path
+// validation clears discarded steps without shifting the source indices.
+void phantom_restore_path(size_t *path, size_t count, size_t own, size_t depth);
+typedef struct {
+    size_t folder, start, count;
+    bool valid, mail, pin, kept, today, ordinary, search, linked, live;
+    bool include, keyed, shared;
+} PhantomRestoreTab;
+// source indexes either steps or entries. marks and live index entries.
+// All three are one-based with zero for absent.
+typedef struct {
+    size_t source, parent, marks, live;
+    bool step, search, linked, ordinary, fleeting;
+} PhantomRestoreFolder;
+typedef struct {
+    size_t keyed, depth;
+    intptr_t active;
+    bool selected, fresh, mail, shared;
+} PhantomRestoreOptions;
+typedef struct { intptr_t active, shared; bool fresh; } PhantomRestoreSelection;
+PhantomRestoreSelection phantom_restore_rows(PhantomRestoreTab *tabs, size_t count, size_t *path, size_t steps,
+    PhantomRestoreFolder *folders, size_t keys, PhantomRestoreOptions options);
 typedef struct { size_t order, more; bool kept, shown, listed; } PhantomMember;
 size_t phantom_folder(PhantomMember *row, size_t count, size_t limit, bool open, bool sealed, bool carried, bool folding);
 typedef struct { PhantomPair pair; double share; size_t slot; } PhantomSplit;
@@ -485,6 +507,24 @@ PhantomCompiled *phantom_compile_filters(const uint8_t *, size_t, const PhantomF
                                          size_t per_list, size_t cap, PhantomIsSkip, PhantomFilterResult *);
 void phantom_filters_free(PhantomCompiled *);
 
+// Trusted top-document urlskip. Spans address the caller's ASCII rule.
+typedef struct { PhantomText name, value; } PhantomSkipOption;
+typedef struct { PhantomText pattern; size_t count; bool exception; } PhantomSkipLine;
+PhantomSkipLine phantom_skip_parts(const uint8_t *, size_t, PhantomSkipOption *, size_t capacity);
+// Kinds: hash, https, base64, safe base64, URI component, blocked,
+// positional parameter, native regular expression, named parameter.
+typedef struct { PhantomText value; size_t position; uint8_t kind; } PhantomSkipStep;
+size_t phantom_skip_steps(const uint8_t *, size_t, PhantomSkipStep *, size_t capacity);
+typedef struct { size_t slot, end; bool excluded; } PhantomSkipDomain;
+typedef struct PhantomSkipIndex PhantomSkipIndex;
+// An immutable index owns its domains. Candidates retain source order.
+PhantomSkipIndex *phantom_skip_index(const uint8_t *, size_t, const PhantomSkipDomain *, size_t, size_t rules);
+void phantom_skip_free(PhantomSkipIndex *);
+size_t phantom_skip_candidates(const PhantomSkipIndex *, const uint8_t *, size_t, size_t *out, size_t capacity);
+// Returns bytes written, -1 for a failed step or -2 for native handling.
+intptr_t phantom_skip_transform(uint8_t kind, size_t position, const uint8_t *name, size_t name_size,
+                               const uint8_t *input, size_t size, uint8_t *out, size_t capacity);
+
 typedef struct {
     PhantomText url, title, pin, name, id, home, home_title, engine;
     size_t detail; // one-based index, zero for a plain tab
@@ -667,6 +707,33 @@ bool phantom_holds(const PhantomHold *, const PhantomID *, intptr_t attempt);
 // Pick 0 ignores, 1 enters mail, 2 cancels the held switch, 3 tries
 // handoff before activation, 4 activates in this window.
 uint8_t phantom_page_pick(bool mail, bool current, bool pending, bool asleep);
+
+// Cross-window moves return 0 reject, 1 direct, 2 local, 3 shared pin.
+typedef struct {
+    bool automatic, blocked, normal, same_space, shared, private_tab, split, call, asleep, listed, terminal;
+} PhantomWindowMove;
+uint8_t phantom_window_move(PhantomWindowMove request);
+// Candidates already share a key. Results 0 skip, 1 stop this window,
+// 2 make a local copy, 3 make a shared pin.
+typedef struct {
+    bool shared, same_space, same_store, listed, call, asleep, built, private_tab, bench, guest, split, terminal;
+} PhantomHandoffCandidate;
+uint8_t phantom_handoff_match(bool automatic, bool pin, PhantomHandoffCandidate candidate);
+// Slots are queried synchronously only until a match. Count means show
+// the field. SIZE_MAX preserves selection.
+typedef bool (*PhantomHandoffAvailable)(const void *, size_t);
+size_t phantom_handoff_landing(size_t count, size_t departed, bool stand, bool active,
+                               const void *context, PhantomHandoffAvailable available);
+typedef struct {
+    size_t count, replacement;
+    bool normal, private_tab, selecting, replacing, front, blank, protected_tab;
+} PhantomWindowArrival;
+// Placement 0 deny, 1 append, 2 clear blank, 3 replace, 4 replace front.
+uint8_t phantom_window_arrival(PhantomWindowArrival arrival);
+// Focus 0 background, 1 restage, 2 select.
+uint8_t phantom_window_focus(bool selecting, bool has_active, bool current);
+
+
 typedef struct { double timeout; bool webkit, chromium, capture; } PhantomPageFrame;
 PhantomPageFrame phantom_page_frame(bool early, bool deferred);
 double phantom_spare_schedule(bool initial, bool fast, bool custom, double delay);
@@ -830,6 +897,23 @@ PhantomExtensionEvents phantom_ext_drain(PhantomExtensionIndex *, const PhantomI
 
 // One synchronized queue per browser window. Workers may only offer
 // samples. Registration, retirement and delivery run on the main actor.
+// The main actor owns the payloads, continuations and one deadline timer.
+// Target zero denotes broadcast. Worker zero denotes a page.
+typedef struct PhantomDelivery PhantomDelivery;
+typedef struct { uint64_t seq; size_t slot; bool flush; } PhantomPublished;
+typedef struct { uint64_t token, after, target; } PhantomQuestion;
+typedef struct { uint64_t wake, deadline; size_t count; } PhantomReplies;
+PhantomDelivery *phantom_delivery_new(size_t capacity);
+void phantom_delivery_free(PhantomDelivery *);
+PhantomPublished phantom_delivery_emit(PhantomDelivery *, uint64_t target);
+PhantomQuestion phantom_delivery_poll(PhantomDelivery *, uint64_t now, uint64_t target, uint64_t worker,
+                                      uint64_t after, bool has_after, bool naming);
+uint64_t phantom_delivery_deadline(const PhantomDelivery *);
+PhantomReplies phantom_delivery_tick(PhantomDelivery *, uint64_t now, bool listeners, PhantomQuestion *, size_t capacity);
+size_t phantom_delivery_slots(const PhantomDelivery *, PhantomQuestion, size_t *, size_t capacity);
+bool phantom_delivery_wake(PhantomDelivery *, uint64_t worker, uint64_t through);
+void phantom_delivery_forget(PhantomDelivery *, uint64_t worker);
+
 typedef struct PhantomDownloads PhantomDownloads;
 typedef struct { uint64_t token; int64_t got, total; double fraction; bool known; } PhantomDownloadSample;
 PhantomDownloads *phantom_downloads_new(void);

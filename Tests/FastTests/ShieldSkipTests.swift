@@ -149,6 +149,35 @@ import Testing
         #expect(skipper.destination("https://t.cfjump.com/50000/t/1?Url=https%3A%2F%2Fexample.com") == "https://example.com")
     }
 
+    @Test func cachedRulesRespectDomainBoundariesAndStepSpecificExceptions() throws {
+        let rules = [
+            Filters.Skip(pattern: ".*", to: ["example.test", "go.example.test"], notTo: ["private.example.test"], steps: "?u"),
+            Filters.Skip(pattern: ".*", to: ["example.test"], steps: "?next"),
+            Filters.Skip(pattern: "/except", to: ["example.test"], steps: "?u", exception: true),
+        ]
+        let data = try JSONEncoder().encode(rules)
+        let cached = Filters.Skipper(try JSONDecoder().decode([Filters.Skip].self, from: data))
+        let query = "?u=https%3A%2F%2Ffirst.test&next=https%3A%2F%2Fsecond.test"
+        #expect(cached.count == 2)
+        #expect(cached.destination("https://go.example.test/out" + query) == "https://first.test")
+        #expect(cached.destination("https://go.example.test/except" + query) == "https://second.test")
+        #expect(cached.destination("https://deep.private.example.test/out" + query) == "https://second.test")
+        #expect(cached.destination("https://notexample.test/out" + query) == nil)
+        #expect(cached.destination("https://go.example.test/out" + query + String(repeating: "a", count: 8192)) == nil)
+    }
+
+    @Test func unicodeQueriesAndFailedTransformsPreserveNativeURLChecks() throws {
+        func run(_ url: String, _ text: String) throws -> String? {
+            Filters.Skipper.run(url, try #require(Filters.Skipper.steps(text)))
+        }
+        #expect(try run("https://t.test/?caf%C3%A9=https%3A%2F%2Fx.test%2Fcaf%C3%A9", "?cafe\u{301}") == "https://x.test/café")
+        #expect(try run("https://t.test/?u=https%3A%2F%2Fx.test%2Fcaf%C3%A9", "?u") == "https://x.test/café")
+        #expect(try run("https://t.test/?u=https://x.test/a+b%2Bc&u=https://y.test", "?u") == "https://x.test/a%20b+c")
+        #expect(try run("https://t.test/?u=data%3Atext%2Fplain%2Ctest", "?u") == nil)
+        #expect(try run("https://t.test/?u=http%3A%2F%2F", "?u") == nil)
+        #expect(try run("https://t.test/#https%3A%2F%2Fx.test%2F%zz", "# -uricomponent") == nil)
+    }
+
     @Test func stepsAsUBlockOriginRunsThem() throws {
         func run(_ url: String, _ steps: String) throws -> String? {
             Filters.Skipper.run(url, try #require(Filters.Skipper.steps(steps)))

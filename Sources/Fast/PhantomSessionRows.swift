@@ -8,24 +8,30 @@ enum PhantomSessionRows {
     struct Restored {
         let url: URL
         var id: UUID
+        let key: UUID?
+    }
+
+    @MainActor static func returning(_ entries: [Session.Entry], keyed: Int, mail: Bool) -> [Restored?] {
+        PhantomRestore(entries, keyed: keyed, mail: mail).returning
     }
 
     /// Use one snapshot of live IDs. An invalid or suppressed row cannot
     /// claim an ID, and a shared entry gets a window-local ID as usual.
-    @MainActor static func returning(_ entries: [Session.Entry], keyed: Int, mail: Bool) -> [Restored?] {
+    @MainActor static func identify(_ entries: [Session.Entry], urls: [URL?], plan: [PhantomRestoreTab]) -> [Restored?] {
         guard !entries.isEmpty else { return [] }
         var ids = Tab.every.compactMap { $0.gone ? nil : $0.id }
         let live = ids.count
         var rows = [Restored?]()
         rows.reserveCapacity(entries.count)
         for (i, entry) in entries.enumerated() {
-            guard let url = URL(string: entry.url), !MailPage.isMail(url) || (mail && entry.pin != nil) else {
+            guard plan[i].include, let url = urls[i] else {
                 rows.append(nil)
                 continue
             }
-            let id = i < keyed ? UUID() : (entry.id.flatMap(UUID.init(uuidString:)) ?? UUID())
+            let saved = entry.id.flatMap(UUID.init(uuidString:))
+            let id = plan[i].keyed ? UUID() : (saved ?? UUID())
             ids.append(id)
-            rows.append(Restored(url: url, id: id))
+            rows.append(Restored(url: url, id: id, key: plan[i].keyed ? saved ?? UUID() : saved))
         }
         let first = PhantomWorkspace.positions(ids, of: Array(ids.dropFirst(live)))
         var candidate = 0

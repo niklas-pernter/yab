@@ -226,11 +226,19 @@ extension Nest {
             return
         }
         var above: Nest?
+        #if PHANTOM_RUST
+        let ancestors = PhantomRestore.path(path, of: self, in: nests)
+        #else
+        let ancestors = path.suffix(Nest.deepest - 1)
         var seen: [Nest] = [self]
-        for step in path.suffix(Nest.deepest - 1) {
+        #endif
+        for step in ancestors {
             let made = nests[step.id] == nil
             let nest = nests[step.id] ?? Nest(id: UUID(uuidString: step.id) ?? UUID(), name: step.name, open: step.open ?? true)
+            #if !PHANTOM_RUST
             guard !seen.contains(where: { $0 === nest }) else { continue }
+            seen.append(nest)
+            #endif
             if made || update {
                 nest.name = step.name
                 if let open = step.open { nest.open = open }
@@ -239,7 +247,6 @@ extension Nest {
             }
             nests[step.id] = nest
             nest.parent = above
-            seen.append(nest)
             above = nest
         }
         parent = above

@@ -23,9 +23,15 @@ fail, Yab preserves the unreadable file using its existing quarantine
 path. The Rust reader never returns a partially decoded row. The same
 reader is used for space index recovery and local sync snapshots.
 
-During a restore, Swift first checks which URLs and Mail entries are
-eligible. The browser used to enumerate every live tab for each saved
-ID. Rust now indexes a single snapshot of live IDs followed by eligible
+During a restore, Swift parses URLs and assigns a number to each folder
+key using native string equality. The [Rust row planner](../Rust/PhantomTabs/src/restore_rows.rs)
+checks Mail eligibility, pin and kept status, selection and folder
+membership in saved order. It resolves duplicate ancestors and the depth
+limit before Swift creates the folders. A folder can first appear as an
+ancestor and later supply its own color, mark or live source. Split
+partners still use their original saved positions.
+
+Rust indexes a single snapshot of live IDs followed by eligible
 candidates. The first available occurrence keeps its ID. A conflict, a
 missing ID or an entry shared with another window gets a new local ID.
 WebKit still creates and wakes pages in the appropriate profile.

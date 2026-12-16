@@ -48,6 +48,9 @@ extension Filters {
     /// its pattern, and its options as uBlock Origin splits them, a comma
     /// inside a value ("[mst]{0,2}") staying in it. Nil for anything else.
     static func skipParts(_ line: String) -> (exception: Bool, pattern: Substring, options: [(name: String, value: Substring?)])? {
+        #if PHANTOM_RUST
+        if PhantomSkip.supports(line) { return PhantomSkip.parts(line) }
+        #endif
         var body = Substring(line)
         let exception = body.hasPrefix("@@")
         if exception { body = body.dropFirst(2) }
@@ -166,6 +169,9 @@ extension Filters {
 
         private let skips: [Ready]
         private let exceptions: [Ready]
+        #if PHANTOM_RUST
+        private let gate: PhantomSkip.Gate?
+        #endif
         var count: Int { skips.count }
 
         init(_ all: [Skip]) {
@@ -176,11 +182,17 @@ extension Filters {
             }
             skips = ready.filter { !$0.skip.exception }
             exceptions = ready.filter(\.skip.exception)
+            #if PHANTOM_RUST
+            gate = PhantomSkip.Gate((exceptions + skips).map(\.skip))
+            #endif
         }
 
         /// The steps of a rule, or nil if one of them is none uBlock Origin
         /// knows, which would end every attempt (urlskip.js).
         static func steps(_ text: String) -> [Step]? {
+            #if PHANTOM_RUST
+            if PhantomSkip.supports(text) { return PhantomSkip.steps(text) }
+            #endif
             var steps: [Step] = []
             for step in text.split(separator: " ") {
                 if step == "#" { steps.append(.hash) }
@@ -213,6 +225,24 @@ extension Filters {
             guard url.utf8.count <= 8192, !skips.isEmpty else { return nil }
             let host = URL(string: url)?.host()?.lowercased() ?? ""
             let whole = NSRange(url.startIndex..., in: url)
+            #if PHANTOM_RUST
+            if let candidates = gate?.candidates(host) {
+                // Exceptions precede the ordinary rules in the index.
+                // A match disables only rules with the same step text.
+                var off = Set<String>()
+                for slot in candidates {
+                    let exception = slot < exceptions.count
+                    let ready = exception ? exceptions[slot] : skips[slot - exceptions.count]
+                    guard !off.contains(ready.skip.steps), ready.pattern.firstMatch(in: url, range: whole) != nil else { continue }
+                    if exception {
+                        off.insert(ready.skip.steps)
+                    } else if let out = Skipper.run(url, ready.steps), out != url {
+                        return out
+                    }
+                }
+                return nil
+            }
+            #endif
             func matches(_ ready: Ready) -> Bool {
                 let skip = ready.skip
                 if !skip.to.isEmpty, !skip.to.contains(where: { Skipper.on(host, $0) }) { return false }
@@ -238,6 +268,15 @@ extension Filters {
             var out = url
             for step in steps {
                 let input = out
+                #if PHANTOM_RUST
+                switch PhantomSkip.transform(step, input: input, address: address) {
+                case .native: break
+                case .failed: return nil
+                case .value(let value):
+                    out = value
+                    continue
+                }
+                #endif
                 switch step {
                 case .hash:
                     out = input.firstIndex(of: "#").map { String(input[input.index(after: $0)...]) } ?? ""

@@ -26,6 +26,14 @@ to wait for a frame and when to warm or drop a spare page. The
 identity, native view ownership and extension compatibility with the
 browser. A page borrowing a spare WebKit process must use HTTP or HTTPS.
 
+For a [window handoff](../Rust/PhantomTabs/src/handoff.rs), Rust checks
+the tab's role and destination and chooses where focus lands in both
+windows. Swift checks object identity and data store identity. Picking a
+sleeping copy can bring over the existing page, including an ongoing
+call. An explicit move that would replace a live document, call or shell
+is declined before either window changes. A terminal moves as its original
+tab and cannot serve as a sleeping copy.
+
 For a [space transfer](../Rust/PhantomTabs/src/transitions.rs), Swift
 provides the current access decisions and folder identities. Rust expands
 the selection by split partner, checks which subtrees are moving in full

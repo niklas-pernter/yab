@@ -21,8 +21,15 @@ Only Shield assigns trust, using the built-in subscription names.
    hiding in separate lists and observes WebKit's universal action limit.
    An unrepresentable plan leaves the previous working lists installed.
 5. Swift copies the lists, site names and trusted navigation candidates
-   before releasing the Rust allocation. Shield keeps its existing parser
-   for navigation skips. WebKit compiles and enforces the JSON.
+   before releasing the Rust allocation. WebKit compiles and enforces the JSON.
+
+The [navigation skip parser](../Rust/PhantomTabs/src/skip.rs) splits ASCII
+rule options and steps. It indexes allowed and excluded host suffixes for
+fresh and cached rules and returns candidate slots in rule order.
+Exceptions disable only the matching step text. Rust handles query
+extraction, decoding, fragments and HTTPS transforms. Swift handles
+Unicode fallback, regular expressions, source trust and the final check
+for an HTTP or HTTPS destination with a host.
 
 Phantom sends the smallest JSON parts to WebKit first. Once WebKit has
 read a part, Swift releases its string. Each compiled list goes back in

@@ -296,6 +296,11 @@ if [ "$PHANTOM" = 1 ]; then
     _phantom_process_limit _phantom_process_order _phantom_process_groups _phantom_process_memory _phantom_process_budget \
     _phantom_page_pick _phantom_page_frame _phantom_spare_schedule _phantom_spare_renew _phantom_wake_related \
     _phantom_offer_actions _phantom_offer_places _phantom_offer_routes _phantom_offer_order \
+    _phantom_delivery_new _phantom_delivery_free _phantom_delivery_emit _phantom_delivery_poll _phantom_delivery_deadline \
+    _phantom_delivery_tick _phantom_delivery_slots _phantom_delivery_wake _phantom_delivery_forget \
+    _phantom_window_move _phantom_handoff_match _phantom_handoff_landing _phantom_window_arrival _phantom_window_focus \
+    _phantom_restore_rows _phantom_restore_path \
+    _phantom_skip_parts _phantom_skip_steps _phantom_skip_index _phantom_skip_free _phantom_skip_candidates _phantom_skip_transform \
     _phantom_checkpoint_routes _phantom_checkpoint_row _phantom_checkpoint_positions \
     _phantom_navigation _phantom_numbered _phantom_drag_target _phantom_trim_ghosts \
     _phantom_column_layout _phantom_column_parked _phantom_park_space _phantom_space_turn \

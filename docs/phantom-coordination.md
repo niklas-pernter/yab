@@ -60,12 +60,31 @@ cancellation and resume data, temporary files, exclusive publication and
 the native views. Rust receives numeric counts, fractions, attempt tokens
 and an opaque numeric key for each reporting window.
 
+## Download notifications
+
+One [Rust event queue](../Rust/PhantomTabs/src/delivery.rs) indexes the last
+400 download notifications. A burst posts one delivery to the main queue.
+A page starts at the current sequence. A worker acknowledges an answer
+when it asks again from that sequence, so it can replay events after
+going to sleep mid-delivery. The queue tracks each controller separately
+and limits filename requests to the controller that owns them. Swift uses
+weak controller keys with IDs that stay unique after a controller closes.
+
+The queue gives Swift the earliest deadline across 25-second requests
+and three-second worker checks. Swift arms one timer and keeps the
+JavaScript values and waiting continuations. When the timer fires, Rust
+returns the due requests and checks which workers still need to wake.
+A request that started after the last event can remain pending when an
+older request gets an answer.
+
 ## Reproducing the checks
 
 Use the [Phantom build setup](phantom.md) with full Xcode selected. Keep
 the test window visible. The [live check](../evals/phantom/coordination.py)
-uses a new test profile, a temporary extension with the tabs permission,
-256 sleeping tabs, four local downloads and a temporary destination.
+uses a new test profile, a temporary extension with the tabs and downloads
+permissions, 256 sleeping tabs, four local downloads and a temporary
+destination. The extension checks each ID from creation through completion
+or cancellation.
 
 ```sh
 swift test --no-parallel --filter 'ExtensionWindowsTests|ExtensionMovedTabIdentityTests|DownloadPipelineTests|DockProgressTests'
@@ -75,6 +94,19 @@ python3 -B evals/phantom/coordination.py "build/Yab Phantom.app"
 python3 -B evals/phantom/coordination.py "build/Yab Phantom.app" --burst
 python3 -B evals/phantom/verify.py "build/Yab Phantom.app"
 ```
+
+## Signed app check on December 16, 2026
+
+Build `202612161223` ran the burst fixture. The extension saw four
+creations, three completions and one interruption with `USER_CANCELED`.
+Every ID kept its own event order. All 256 sleeping tabs retained their
+IDs. The three files matched the source across 3,145,728 bytes, and the
+Dock bar cleared after cancellation.
+
+The queue test sends 500 notifications in one burst with two pending
+workers. The previous code posted a main queue callback for every
+notification. Rust requested one flush and one wake deadline. Only
+the worker that had yet to acknowledge its answer needed a wake.
 
 ## Local checks on December 15, 2026
 

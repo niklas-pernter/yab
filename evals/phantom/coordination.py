@@ -63,10 +63,10 @@ def fixture(done, burst):
     return ThreadingHTTPServer(("127.0.0.1", 0), Handler), blobs
 
 
-def extension(folder, base, count):
+def extension(folder, base, count, destination, blobs, done):
     ask = workday.ask
     name = "Phantom local tab observer"
-    manifest = dict(manifest_version=3, name=name, version="1.0", permissions=["tabs"])
+    manifest = dict(manifest_version=3, name=name, version="1.0", permissions=["tabs", "downloads"])
     (folder / "manifest.json").write_text(json.dumps(manifest))
     (folder / "observer.html").write_text('<title>Observer</title><script src="observer.js"></script>')
     (folder / "observer.js").write_text("""
@@ -76,6 +76,11 @@ browser.tabs.onUpdated.addListener((id, changes) => seen.updated.push([id, Objec
 browser.tabs.onActivated.addListener(info => seen.activated.push(info.tabId));
 browser.tabs.onRemoved.addListener(id => seen.removed.push(id));
 window.events = seen;
+window.transfers = [];
+chrome.downloads.onCreated.addListener(item => transfers.push([item.id, 'created', item.url]));
+chrome.downloads.onChanged.addListener(change => {
+    if (change.state) transfers.push([change.id, change.state.current, change.error?.current || '']);
+});
 """)
     ask({"do": "ext-folder", "path": str(folder), "yes": True})
 
@@ -138,7 +143,21 @@ window.events = seen;
             active = [t["url"] for t in ask({"do": "tabs"})["tabs"] if t["active"]]
             raise RuntimeError(f"Unexpected tab state: {len(set(initial) - set(final))} missing IDs, "
                                f"{len(sleeping - asleep)} woke, active={active}")
-        return dict(sleeping_ids=count, opened=1, activated=True, title_updated=True, closed=1)
+        print(json.dumps(dict(sleeping_ids=count, opened=1, activated=True, title_updated=True, closed=1)), flush=True)
+        result = downloads(destination, base, blobs, done)
+        changes = wait_for(lambda: json.loads(evaluate("JSON.stringify(window.transfers)")),
+                           lambda rows: len(rows) >= 2 * (len(blobs) + 1), "Download event stream incomplete")
+        expected = {base + path: ["complete", ""] for path in blobs}
+        expected[base + "/cancel.bin"] = ["interrupted", "USER_CANCELED"]
+        by_id = {}
+        for index, state, detail in changes:
+            by_id.setdefault(index, []).append([state, detail])
+        for stream in by_id.values():
+            if len(stream) != 2 or stream[0][0] != "created" or expected.pop(stream[0][1], None) != stream[1]:
+                raise RuntimeError(f"Unexpected download notification sequence: {stream}")
+        if expected:
+            raise RuntimeError(f"Missing download notifications for {list(expected)}")
+        return dict(result, extension_events=len(changes))
     finally:
         ask({"do": "close", "id": observer})
         ask({"do": "ext-remove", "id": key})
@@ -203,8 +222,7 @@ def main():
         pid = workday.start_app(args.app.resolve(strict=True), "/usr/bin/false", False, None)
         Thread(target=server.serve_forever, daemon=True).start()
         try:
-            print(json.dumps(extension(add_on, base, args.sleeping)), flush=True)
-            print(json.dumps(downloads(destination, base, blobs, done)), flush=True)
+            print(json.dumps(extension(add_on, base, args.sleeping, destination, blobs, done)), flush=True)
         finally:
             done.set()
             server.shutdown()

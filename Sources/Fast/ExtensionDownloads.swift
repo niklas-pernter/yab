@@ -77,6 +77,14 @@ enum ExtensionDownloads {
 
     // MARK: - what happened, for the shim
 
+    #if PHANTOM_RUST
+    private static let delivery = PhantomDownloadEvents(listeners: { listeners }) { id in
+        guard let owner = reach else { return }
+        guard let context = owner.contexts[id] else { owner.wake(id); return }
+        owner.trace(id, "downloads woke the worker")
+        context.loadBackgroundContent { _ in }
+    }
+    #else
     private struct Event { let seq: Int; let name: String; let value: Any; let target: ObjectIdentifier? }
     private static var log: [Event] = []
     private static var seq = 0
@@ -87,6 +95,7 @@ enum ExtensionDownloads {
     private static var heard: [String: Int] = [:]
     private struct ListenerKey: Hashable { let owner: ObjectIdentifier; let id: String }
     private static var contextHeard: [ListenerKey: Int] = [:]
+    #endif
     /// Workers that listen, kept between launches, so one asleep is woken.
     private static var listeners: Set<String> = Set(Store.settings.stringArray(forKey: "extensions.downloadListeners") ?? [])
     /// Set by the first call from an extension; before it, only a worker
@@ -432,13 +441,18 @@ enum ExtensionDownloads {
 
     private static func emit(_ name: String, _ value: Any, target: Extensions? = nil) {
         guard let owner = target ?? reach, !owner.contexts.isEmpty || !listeners.isEmpty else { return }
+        #if PHANTOM_RUST
+        delivery.emit(name, value, target: target)
+        #else
         seq += 1
         log.append(Event(seq: seq, name: name, value: value, target: target.map(ObjectIdentifier.init)))
         if log.count > 400 { log.removeFirst(log.count - 400) }
         let current = seq
         DispatchQueue.main.async { flush(upTo: current) }
+        #endif
     }
 
+    #if !PHANTOM_RUST
     /// Answers every waiting question with what came since. A worker's
     /// answer counts as heard only once the worker asks again from it: a
     /// question can outlive the worker that asked, unloaded asleep, and its
@@ -468,6 +482,7 @@ enum ExtensionDownloads {
         let events = log.filter { $0.seq > after && ($0.target == nil || $0.target == target) }.map { ["name": $0.name, "value": $0.value] as [String: Any] }
         return ["seq": seq, "events": events]
     }
+    #endif
 
     /// downloads.events: what happened after `after`, waiting up to 25 s
     /// for something to. Without `after`, a worker hears what it missed
@@ -477,6 +492,10 @@ enum ExtensionDownloads {
             listeners.insert(id)
             Store.settings.set(Array(listeners).sorted(), forKey: "extensions.downloadListeners")
         }
+        #if PHANTOM_RUST
+        return await delivery.events(after: after, worker: worker ? id : nil, owner: owner,
+                                     naming: filenameListeners.contains(id))
+        #else
         if after == nil && !worker { return ["seq": seq, "events": []] }
         let target = owner.map(ObjectIdentifier.init)
         let listenerKey = target.map { ListenerKey(owner: $0, id: id) }
@@ -493,16 +512,25 @@ enum ExtensionDownloads {
                 waiter.resume(["seq": seq, "events": []])
             }
         }
+        #endif
     }
 
     /// Where things stand, for a context about to start a download and
     /// listen for it.
+    #if PHANTOM_RUST
+    static var now: [String: Any] { delivery.mark }
+    #else
     static var now: [String: Any] { ["seq": seq, "events": []] }
+    #endif
 
     /// The worker stopped listening: nothing is kept for it any more.
     static func unheard(_ id: String) {
         guard listeners.remove(id) != nil else { return }
+        #if PHANTOM_RUST
+        delivery.forget(id)
+        #else
         heard[id] = nil
+        #endif
         Store.settings.set(Array(listeners).sorted(), forKey: "extensions.downloadListeners")
     }
 }

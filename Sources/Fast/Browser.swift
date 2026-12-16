@@ -3395,7 +3395,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // A new window: the space's kept and pins asleep, the field over
         // them, none in front (KeptEverywhere.swift).
         // Left with none in front, or on a tab gone since: none now either.
-        activeID = row.fresh ? nil : row.active.flatMap { id in tabs.contains { $0.id == id } ? id : nil }
+        activeID = row.fresh ? nil : tab(id: row.active)?.id
         if activeID == nil {
             warmSpare()
             askNew()
@@ -3437,13 +3437,17 @@ final class Browser: NSObject, ObservableObject, Relaying {
         }
         var row: [Tab] = []
         var made: [Int: Tab.ID] = [:]
-        var nests: [String: Nest] = [:]
         #if PHANTOM_RUST
-        let restored = PhantomSessionRows.returning(saved.tabs, keyed: keyed, mail: prefs.usesMail)
+        let restored = PhantomRestore(saved.tabs, keyed: keyed, mail: prefs.usesMail, shared: shared,
+                                      front: saved.front, fresh: fresh)
+        row.reserveCapacity(saved.tabs.count)
+        made.reserveCapacity(saved.tabs.count)
+        #else
+        var nests: [String: Nest] = [:]
         #endif
         for (index, entry) in saved.tabs.enumerated() {
             #if PHANTOM_RUST
-            guard let returning = restored[index] else { continue }
+            guard let returning = restored.returning[index] else { continue }
             let (url, id) = (returning.url, returning.id)
             #else
             guard let url = URL(string: entry.url) else { continue }
@@ -3457,10 +3461,17 @@ final class Browser: NSObject, ObservableObject, Relaying {
                 : Startup.flag("LAZY_CONFIG")
                 ? Tab(id: id, later: Spaces.store(for: space), engine: entry.restoredEngine)
                 : Tab(id: id, configuration: Web.configuration(store: Spaces.store(for: space)), engine: entry.restoredEngine)
+            #if PHANTOM_RUST
+            if let key = restored.keptKey(at: index) { tab.keptKey = key }
+            #else
             if index < keyed { tab.keptKey = entry.id.flatMap(UUID.init(uuidString:)) ?? UUID() }
+            #endif
             made[index] = tab.id
             prepare(tab)
             tab.restore(url: url, title: entry.title)
+            #if PHANTOM_RUST
+            restored.apply(entry, at: index, to: tab)
+            #else
             tab.pin = shared ? entry.pin ?? tab.monogram : entry.pin
             if shared { tab.everywhere = entry.id.flatMap(UUID.init(uuidString:)) ?? tab.id }
             tab.customMark = entry.customMark
@@ -3501,6 +3512,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             }
             tab.nest?.customMark = entry.folderMark
             tab.nest?.color = entry.folderColor
+            #endif
             tab.takeHome(entry)
             row.append(tab)
         }
@@ -3535,6 +3547,9 @@ final class Browser: NSObject, ObservableObject, Relaying {
                 }
             }
         }
+        #if PHANTOM_RUST
+        return restored.parked(row, pairs: pairs, made: made)
+        #else
         // Below zero: left on one of the shared pins, found once they lead
         // the row (Browser.joinShared).
         if let at = saved.front, at < 0 { return Parked(tabs: row, active: nil, pairs: pairs, sharedFront: -1 - at) }
@@ -3542,6 +3557,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // again, as in Arc, never the first pin or folder tab instead.
         let here = saved.front.flatMap { made[$0] }
         return Parked(tabs: row, active: fresh ? nil : here, pairs: pairs, fresh: fresh)
+        #endif
     }
 
     /// The blocker switched on or off for a site, from Settings or the
@@ -9799,7 +9815,11 @@ extension Browser {
     /// `standIn`: a kept tab's or a pin's own tab here, asleep, takes its
     /// place (KeptEverywhere.swift), and is not landed on.
     func moveOut(_ tab: Tab, leaving standIn: Tab? = nil) {
+        #if PHANTOM_RUST
+        guard let index = browserCore.index(of: tab, in: tabs) else { return }
+        #else
         guard let index = tabs.firstIndex(where: { $0 === tab }) else { return }
+        #endif
         tab.documentPiP.close()
         dropPeek(of: tab)
         if floating == tab.id { land() }
@@ -9809,6 +9829,15 @@ extension Browser {
         calls.set(tab.id, live: false)
         calls.over[tab.id] = nil
         if let standIn { tabs[index] = standIn } else { tabs.remove(at: index) }
+        #if PHANTOM_RUST
+        switch PhantomHandoff.landing(tabs, at: index, stand: standIn != nil, active: wasActive) {
+        case .select(let next): select(next)
+        case .field:
+            activeID = nil
+            askNew()
+        case .stay: break
+        }
+        #else
         if wasActive, let next = nearestOpen(to: index, in: tabs.filter { $0 !== standIn }, where: { $0.pin == nil && !$0.kept }) {
             select(next)
         } else if wasActive || tabs.isEmpty {
@@ -9817,6 +9846,7 @@ extension Browser {
             activeID = nil
             askNew()
         }
+        #endif
         writeSession(now: true)
     }
 
@@ -9828,6 +9858,34 @@ extension Browser {
     /// asleep, whose place it takes, in this window's folder
     /// (KeptEverywhere.swift).
     func moveIn(_ tab: Tab, selecting: Bool = true, replacing mine: Tab? = nil) {
+        #if PHANTOM_RUST
+        let (placement, at) = PhantomHandoff.placement(tab, in: self, selecting: selecting, replacing: mine)
+        guard placement != .deny else { return }
+        if placement == .clearBlank, let empty = tabs.first {
+            tabs = []
+            empty.close()
+        }
+        prepare(tab)
+        calls.set(tab.id, live: tab.onCall)
+        if placement == .replace || placement == .replaceFront,
+           let mine, tabs.indices.contains(at), tabs[at] === mine {
+            tab.nest = mine.nest
+            tabs[at] = tab
+            if placement == .replaceFront { activeID = tab.id }
+            AgentPage.forget(mine)
+            mine.close()
+        } else {
+            tabs.append(tab)
+        }
+        switch PhantomHandoff.focus(tab, in: self, selecting: selecting) {
+        case .background: break
+        case .restage:
+            tab.wake()
+            editing = false
+            restage()
+        case .select: select(tab)
+        }
+        #else
         guard windowPurpose == .normal || tab.shy else { return }
         if mine == nil, tabs.count == 1, tabs[0].isBlank, let empty = tabs.first, selecting {
             tabs = []
@@ -9852,6 +9910,7 @@ extension Browser {
             if activeID == tab.id { tab.wake(); editing = false; restage() }
             else { select(tab) }
         }
+        #endif
         writeSession(now: true)
     }
 

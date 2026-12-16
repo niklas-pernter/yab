@@ -186,6 +186,41 @@ struct PhantomCoordinationTests {
         #expect(core.drain(order: []).events.isEmpty)
     }
 
+    @Test func scopedDownloadEventsSurviveRingWrapAndReplay() async throws {
+        let queue = PhantomDownloadEvents(capacity: 3, listeners: { [] }, wake: { _ in Issue.record("Unexpected wake") })
+        let owner = NSObject(), other = NSObject()
+        queue.emit("onCreated", 1, target: nil)
+        queue.emit("onChanged", 2, target: nil)
+        queue.emit("onDeterminingFilename", 3, target: owner)
+        queue.emit("onErased", 4, target: nil)
+        let page = await queue.events(after: nil, worker: nil, owner: owner, naming: false)
+        #expect(page["seq"] as? Int == 4)
+        #expect((page["events"] as? [Any])?.isEmpty == true)
+        func values(_ answer: [String: Any]) throws -> [Int] {
+            let rows = try #require(answer["events"] as? [[String: Any]])
+            return rows.compactMap { $0["value"] as? Int }
+        }
+        let result = await queue.events(after: nil, worker: "reader", owner: owner, naming: true)
+        let otherResult = await queue.events(after: 1, worker: "reader", owner: other, naming: false)
+        #expect(try values(result) == [2, 3, 4])
+        #expect(try values(otherResult) == [2, 4])
+        let replay = await queue.events(after: nil, worker: "reader", owner: owner, naming: false)
+        #expect(try values(replay) == [2, 3, 4])
+        queue.forget("reader")
+    }
+
+    @Test func waitingPageGetsTheWholeBurstInOneReply() async throws {
+        let queue = PhantomDownloadEvents(listeners: { [] }, wake: { _ in Issue.record("Unexpected wake") })
+        DispatchQueue.main.async {
+            queue.emit("onCreated", 1, target: nil)
+            queue.emit("onChanged", 2, target: nil)
+        }
+        let reply = await queue.events(after: 0, worker: nil, owner: nil, naming: false)
+        let events = try #require(reply["events"] as? [[String: Any]])
+        #expect(events.compactMap { $0["name"] as? String } == ["onCreated", "onChanged"])
+        #expect(reply["seq"] as? Int == 2)
+    }
+
     @Test func aRetryCannotReceiveAnOldProgressSample() {
         let queue = PhantomDownloadQueue()
         let item = NSObject()
