@@ -482,6 +482,12 @@ final class PhantomBrowserCore {
         return tabs.indices.contains(at) && tabs[at].id == id ? at : nil
     }
 
+    func removalSlot(_ id: UUID, in tabs: [Tab]) -> Int? {
+        guard current != nil else { return nil }
+        let at = phantom_core_remove_slot(core, PhantomID(bytes: id.uuid), tabs.count)
+        return tabs.indices.contains(at) && tabs[at].id == id ? at : nil
+    }
+
     func owner(of page: AnyObject, in tabs: [Tab]) -> Tab? {
         if indexed(tabs) {
             let hit = phantom_core_page(core, false, UInt(bitPattern: ObjectIdentifier(page)))

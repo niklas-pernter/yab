@@ -20,7 +20,7 @@ for mode in regular phantom; do
             _phantom_resize_rows _phantom_reflow_compact _phantom_reflow_insert _phantom_reflow_layout _phantom_reflow_seams \
             _phantom_paint_spans _phantom_row_utf8 \
             _phantom_arena_new _phantom_arena_snapshot _phantom_arena_free _phantom_arena_sync _phantom_arena_covers \
-            _phantom_arena_style _phantom_style_runs _phantom_arena_intern _phantom_arena_count _phantom_arena_cluster \
+            _phantom_arena_style _phantom_style_runs _phantom_styled_row _phantom_arena_intern _phantom_arena_count _phantom_arena_cluster \
             _phantom_cells_new _phantom_cells_free _phantom_cells_fill _phantom_cells_copy _phantom_cells_any _phantom_cells_seam _phantom_cells_shift \
             _phantom_scroll _phantom_scroll_feed _phantom_mark_payloads _phantom_advance_line _phantom_line_shift _phantom_rotate_lines _phantom_shift_columns \
             _phantom_erase_line _phantom_erase_plan _phantom_erase_rows _phantom_rectangle _phantom_rectangle_copy _phantom_rectangle_clear; do

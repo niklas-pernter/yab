@@ -6,11 +6,11 @@ use super::{arena::Arena, read, rendition::cached_key, stream::print_span, vt::c
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug)]
 pub struct StyledRun {
-    end: usize,
-    length: usize,
-    ascii: usize,
-    colons: u64,
-    style: u16,
+    pub(super) end: usize,
+    pub(super) length: usize,
+    pub(super) ascii: usize,
+    pub(super) colons: u64,
+    pub(super) style: u16,
 }
 
 fn plan(

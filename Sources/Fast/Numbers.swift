@@ -160,7 +160,7 @@ final class KeyNumbers: ObservableObject {
         let digits = Set((1...9).filter { number in
             Shortcut.numbered("tab", number).flatMap { Keymap.shared.keys($0) } == Hotkey(String(number), .command)
         })
-        for (at, number) in Self.numbers(among: browser.numberable(), count: tabs.count, digits: digits) {
+        for (at, number) in Self.numbers(among: browser.numberedDestinations(), count: tabs.count, digits: digits) {
             numbers[tabs[at].id] = number
         }
         if shared.shown { shared.counted[key] = numbers }

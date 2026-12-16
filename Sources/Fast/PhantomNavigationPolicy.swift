@@ -2,8 +2,8 @@
 import Foundation
 import PhantomTabs
 
-/// One snapshot supplies both the keyboard walk and the numbers shown
-/// while Command is down. It holds no page, shell or folder handles.
+/// Rust requests small ranges for a shortcut. Each range uses the same
+/// visibility rules as a complete snapshot and keeps no live handles.
 @MainActor
 struct PhantomNavigationPolicy {
     private let row: [PhantomNavigationTab]
@@ -25,17 +25,42 @@ struct PhantomNavigationPolicy {
         self.paths = paths
     }
 
-    init(_ tabs: [Tab], folders: Folders) {
-        // Match Folders.isOpen's first folder, including a stale key with
-        // only a remembered open state. Avoid a folder scan per ancestor.
-        let open = folders.open
+    static func targets(_ tabs: [Tab], folders: Folders, from: Int = 0,
+                        direction: Int = 0, limit: Int = 1) -> [Int] {
+        // Many steps reach an ordinary tab immediately. Only index folders
+        // when we reach one, once for all the batches of this key press.
         var states: [String: Bool] = [:]
-        for folder in folders.folders where states[folder.id] == nil {
-            states[folder.id] = Folders.isOpen(folder, among: open)
+        var indexed = false
+        func open(_ id: String) -> Bool {
+            if !indexed {
+                let opened = folders.open
+                for folder in folders.folders where states[folder.id] == nil {
+                    states[folder.id] = Folders.isOpen(folder, among: opened)
+                }
+                indexed = true
+            }
+            return states[id] ?? folders.open.contains(id)
         }
         let agents = Agents.shared
-        self.init(count: tabs.count, place: { folders.place(of: tabs[$0]) },
-                  sealed: { agents.sealed(tabs[$0]) }, open: { states[$0] ?? open.contains($0) })
+        return targets(count: tabs.count, from: from, direction: direction, limit: limit,
+                       place: { folders.place(of: tabs[$0]) }, sealed: { agents.sealed(tabs[$0]) }, open: open)
+    }
+
+    static func targets(count: Int, from: Int = 0, direction: Int = 0, limit: Int = 1,
+                        place: (Int) -> Folders.Place?, sealed: (Int) -> Bool, open: (String) -> Bool) -> [Int] {
+        guard count > 0, limit >= 0, from >= 0 else { return [] }
+        var walk = phantom_key_walk(count, from, direction, limit)
+        let capacity = walk.target
+        var result = [Int](repeating: 0, count: capacity)
+        while walk.length > 0 {
+            let start = walk.start
+            let batch = Self(count: walk.length, place: { place(start + $0) },
+                             sealed: { sealed(start + $0) }, open: open)
+            phantom_key_feed(&walk, batch.row, batch.row.count, batch.paths, batch.paths.count,
+                             &result, capacity)
+        }
+        result.removeLast(capacity - walk.filled)
+        return result
     }
 
     func passed() -> [Bool] {

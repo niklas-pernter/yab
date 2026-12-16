@@ -65,6 +65,18 @@ restores history and opens the address separately only if needed.
 
 ## Repeated updates
 
+- [Keyboard navigation](../Rust/PhantomTabs/src/navigation.rs) checks the
+  adjacent tab first. If it is hidden, Rust requests larger ranges up to
+  32 tabs, wrapping once. Number badges need the first eight reachable
+  tabs and the last one. Swift checks current folder and agent state
+  on each key press.
+- The [parked sidebar](../Rust/PhantomTabs/src/parked_pages.rs) compares
+  the row prepared before a swipe with the row about to appear. It checks
+  complete IDs, object identity, split order and which tabs travelled
+  between spaces. Swift compares the labels and workspace appearance.
+- A page can close another tab during its own close callback. After the
+  callback, Rust looks up the current slot again. An unindexed row or a
+  transfer with duplicate IDs uses the existing removal by ID.
 - When focus moves, a [visit](../Rust/PhantomTabs/src/browser.rs) updates
   the recency and awake-time indexes directly. The tab keeps its page,
   opener and shell associations. A shifted tab can reuse its registration

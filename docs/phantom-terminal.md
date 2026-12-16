@@ -56,10 +56,14 @@ SwiftTerm continues to update the scrollback and shell prompt marks.
 For colored output, the [style planner](../Rust/PhantomTabs/src/styled.rs)
 looks ahead through up to 32 consecutive SGR commands and their text.
 It resolves existing style IDs in the live arena. A new style, a changed
-background or a different control returns to ordinary dispatch. The
-[host](../scripts/phantom/Styles.swift) advances the input offset one
-run at a time. If a callback changes the style or replaces the arena,
-parsing resumes at the first unconsumed byte.
+background or a different control returns to ordinary dispatch. For ASCII
+text that fits on one line, the [row writer](../Rust/PhantomTabs/src/styled_row.rs)
+commits several cached styles during one exclusive borrow. It preserves
+wide character boundaries and counts each nonempty write. A wrap, an
+image, a hyperlink or a partial scalar uses the regular printer. The
+[host](../scripts/phantom/Styles.swift) advances only past committed runs.
+If a callback changes the style or replaces the arena, parsing resumes
+at the first unconsumed byte.
 
 ## Partial strings
 

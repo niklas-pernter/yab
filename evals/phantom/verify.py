@@ -20,8 +20,10 @@ def check_bundle(app):
             raise RuntimeError(f"Unexpected Chromium payload: {child}")
     subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
     symbols = subprocess.check_output(["nm", "-gU", contents / "MacOS/yab"], text=True)
+    # Full-row navigation, step and contender helpers now serve the reference
+    # tests. Optimized builds use the key walk and idle sweep entry points.
     expected_functions = {"_phantom_" + name for name in
-                          ("index", "lookup", "step", "switch", "back", "idle", "relief", "previews",
+                          ("index", "lookup", "switch", "back", "idle", "relief", "previews",
                            "lifecycle", "inactive", "sleep_width", "landing", "positions", "folder",
                            "repair", "move", "arrange", "close", "nests", "gather", "layout", "foreground", "lead",
                            "watch", "program", "undo_row", "undo_same_tabs", "undo_pick",
@@ -31,7 +33,7 @@ def check_bundle(app):
                            "frame_match", "frames_new", "frames_free", "frames_begin", "frames_reply", "frames_store",
                            "frames_move", "frames_loose", "frames_remove", "frames_clear", "frames_near",
                            "frames_touch", "frames_busy", "frames_resident", "frames_reduced", "frames_plan",
-                           "core_due", "core_child", "contenders", "core_enqueue", "core_take", "core_complete", "core_cancel",
+                           "core_due", "core_child", "core_enqueue", "core_take", "core_complete", "core_cancel",
                            "core_find", "core_recent", "core_back", "core_gather", "core_near",
                            "residency", "pressure", "moves", "gauge", "partition", "scan", "ring",
                            "encode", "bytes_free", "decode", "decoded_free", "reconcile", "word_score", "bookmarks", "poll",
@@ -46,7 +48,7 @@ def check_bundle(app):
                            "sleep_guard", "sleep_visit", "sleep_reply", "file_tabs", "filing_anchor",
                            "core_pin_grid", "core_pin_target", "pin_place", "pin_copies", "pin_members",
                            "arena_new", "arena_snapshot", "arena_free", "arena_sync", "arena_covers",
-                           "arena_style", "style_runs", "arena_intern", "arena_count", "arena_cluster",
+                           "arena_style", "style_runs", "styled_row", "arena_intern", "arena_count", "arena_cluster",
                            "cells_new", "cells_free", "cells_fill", "cells_copy", "cells_any", "cells_seam", "cells_shift",
                            "erase_line", "erase_plan", "erase_rows",
                            "rectangle", "rectangle_copy", "rectangle_clear",
@@ -94,7 +96,8 @@ def check_bundle(app):
                            "ext_group_order", "ext_group_moves", "ext_regrouped", "ext_group_place",
                            "strip_widths", "strip_layout", "strip_items", "strip_points", "strip_slot",
                            "checkpoint_routes", "checkpoint_row", "checkpoint_positions",
-                           "navigation", "numbered", "drag_target", "trim_ghosts",
+                           "key_walk", "key_feed", "core_remove_slot", "parked_probe", "parked_free", "idle_sweep",
+                           "numbered", "drag_target", "trim_ghosts",
                            "column_layout", "column_parked", "park_space", "space_turn",
                            "space_slots", "session_files", "session_name", "profile_owners",
                            "follow_kept", "keep_own_today", "kept_marks",

@@ -64,6 +64,12 @@ final class ColumnPages: NSView {
 
     private(set) weak var browser: Browser?
     private(set) var pages: [UUID: ColumnPage] = [:]
+    #if PHANTOM_RUST
+    typealias LaidKey = PhantomParkedKey
+    private let parkedPages = PhantomParkedPages()
+    #else
+    typealias LaidKey = String
+    #endif
     /// The spaces, the latest last, the one on screen among them.
     private var order: [UUID] = []
     private var frame_ = Frame(lead: 0, footRoom: 0, top: 0, foot: true)
@@ -488,7 +494,7 @@ final class ColumnPages: NSView {
         if !kept || id != browser.spaceID, let row, let space = browser.spaces.first(where: { $0.id == id }) {
             // Laid as it stood: only when made now, or its row changed since
             // it was laid ahead.
-            let key = laidKey(row, travelling: travelling, space: space)
+            let key = laidKey(row, travelling: travelling, space: space, in: browser, previous: page.laidKey)
             if !kept || page.laidKey != key {
                 let laid = ColumnLayout.parked(browser, row: row, travelling: travelling, space: space)
                 if !kept || page.stale(laid.items, head: laid.head) {
@@ -507,7 +513,7 @@ final class ColumnPages: NSView {
     /// was laid now, false when the one kept still shows it.
     func ready(_ id: UUID, row: Parked, travelling: [Tab]) -> Bool {
         guard let browser, slide == nil, id != browser.spaceID, let space = browser.spaces.first(where: { $0.id == id }) else { return false }
-        let key = laidKey(row, travelling: travelling, space: space)
+        let key = laidKey(row, travelling: travelling, space: space, in: browser, previous: pages[id]?.laidKey)
         if let page = pages[id], page.laidKey == key { return false }
         let laid = ColumnLayout.parked(browser, row: row, travelling: travelling, space: space)
         if let page = pages[id], !page.stale(laid.items, head: laid.head) {
@@ -558,8 +564,10 @@ final class ColumnPages: NSView {
 
     /// What a parked row's page shows, as far as laying it goes: its tabs,
     /// pinned, kept, filed, the one in front, the folders, the look.
-    private func laidKey(_ row: Parked, travelling: [Tab], space: Space) -> String {
-        guard let browser else { return "" }
+    private func laidKey(_ row: Parked, travelling: [Tab], space: Space, in browser: Browser, previous: LaidKey?) -> LaidKey {
+        #if PHANTOM_RUST
+        return parkedPages.key(row, travelling: travelling, space: space, browser: browser, look: look(of: space), previous: previous)
+        #else
         var key = "\(space.id) \(space.name) \(space.icon) \(row.active?.uuidString ?? "-") \(row.pairs.count) \(browser.folderBook.version)"
         key += " \(browser.folderBook.open.count) \(browser.prefs.sideWidth) \(Density.current) \(browser.namesSpaces) \(browser.sidePlated)"
         key += " extensions:\(SidePlate.extensionPlate(in: browser, space: space.id, tab: (row.tabs + travelling).first { $0.id == row.active }, shown: browser.sidePlated(row)))"
@@ -568,6 +576,7 @@ final class ColumnPages: NSView {
             key += "|\(tab.id.uuidString.prefix(8))\(tab.pin ?? "")\(tab.kept ? "k" : "")\(tab.nest.map { "\($0.id.uuidString.prefix(6))\($0.open)" } ?? "")"
         }
         return key
+        #endif
     }
 
     /// A space's look before it is on screen: its own color's words, as

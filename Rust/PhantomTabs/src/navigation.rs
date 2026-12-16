@@ -71,6 +71,123 @@ pub unsafe extern "C" fn phantom_navigation(
     }
 }
 
+// One keyboard command. The host answers only the requested contiguous
+// ranges, in row order. The first range is as small as the requested rank.
+const WINDOW: usize = 32;
+
+#[repr(C)]
+#[derive(Default)]
+pub struct KeyWalk {
+    total: usize,
+    start: usize,
+    length: usize,
+    remaining: usize,
+    target: usize,
+    filled: usize,
+    reverse: bool,
+}
+
+impl KeyWalk {
+    fn request(&mut self, from: usize, width: usize) {
+        let room = if self.reverse {
+            from + 1
+        } else {
+            self.total - from
+        };
+        self.length = room.min(self.remaining).min(width).min(WINDOW);
+        self.start = if self.reverse {
+            from + 1 - self.length
+        } else {
+            from
+        };
+    }
+
+    fn consume(&mut self, rows: &[NavigationTab], paths: &[bool], out: &mut [usize]) {
+        if self.length == 0
+            || self.length > WINDOW
+            || rows.len() != self.length
+            || self.remaining < self.length
+            || self.target > out.len()
+            || self.filled >= self.target
+            || self.start >= self.total
+            || self.length > self.total - self.start
+        {
+            self.length = 0;
+            return;
+        }
+        let mut slots = [0; WINDOW];
+        let n = navigation(rows, paths, None, Some(&mut slots));
+        for i in 0..n {
+            let offset = slots[if self.reverse { n - i - 1 } else { i }];
+            out[self.filled] = self.start + offset;
+            self.filled += 1;
+            if self.filled == self.target {
+                self.length = 0;
+                return;
+            }
+        }
+        self.remaining -= self.length;
+        let next = if self.reverse {
+            self.start.checked_sub(1).unwrap_or(self.total - 1)
+        } else if self.start + self.length == self.total {
+            0
+        } else {
+            self.start + self.length
+        };
+        // A folded group may hide many consecutive tabs. Grow the batch
+        // after a miss, without crossing either end or revisiting the origin.
+        self.request(next, (self.length * 2).max(4));
+    }
+}
+
+// A nonzero direction steps from the active tab, with one wrap. Otherwise
+// request the first limit visible tabs, or the last visible tab for zero.
+#[no_mangle]
+pub extern "C" fn phantom_key_walk(
+    count: usize,
+    from: usize,
+    direction: isize,
+    limit: usize,
+) -> KeyWalk {
+    if count == 0 || (direction != 0 && (from >= count || count == 1)) {
+        return KeyWalk::default();
+    }
+    let (first, target) = if direction < 0 {
+        (from.checked_sub(1).unwrap_or(count - 1), 1)
+    } else if direction > 0 {
+        (if from + 1 == count { 0 } else { from + 1 }, 1)
+    } else if limit == 0 {
+        (count - 1, 1)
+    } else {
+        (0, limit.min(count))
+    };
+    let mut walk = KeyWalk {
+        total: count,
+        remaining: count - usize::from(direction != 0),
+        target,
+        reverse: direction < 0 || (direction == 0 && limit == 0),
+        ..KeyWalk::default()
+    };
+    walk.request(first, target);
+    walk
+}
+
+/// # Safety
+/// Exclusively borrow a walk and its capacity-element output across this
+/// call. Supply the current requested rows and their local ancestor flags.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_key_feed(
+    walk: &mut KeyWalk,
+    rows: *const NavigationTab,
+    count: usize,
+    paths: *const bool,
+    npaths: usize,
+    out: *mut usize,
+    capacity: usize,
+) {
+    unsafe { walk.consume(read(rows, count), read(paths, npaths), write(out, capacity)) }
+}
+
 /// # Safety
 /// Lend nslots visible positions. The last raw index means the last visible
 /// tab, even when many tabs after it are hidden. Count denotes no match.
@@ -189,6 +306,68 @@ pub unsafe extern "C" fn phantom_trim_ghosts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn walk(
+        row: &[NavigationTab],
+        from: usize,
+        direction: isize,
+        limit: usize,
+    ) -> (Vec<usize>, usize) {
+        let mut cursor = phantom_key_walk(row.len(), from, direction, limit);
+        let mut out = vec![usize::MAX; cursor.target];
+        let mut examined = 0;
+        while cursor.length > 0 {
+            let batch = &row[cursor.start..cursor.start + cursor.length];
+            examined += batch.len();
+            assert!(examined <= row.len());
+            cursor.consume(batch, &[], &mut out);
+        }
+        out.truncate(cursor.filled);
+        (out, examined)
+    }
+
+    #[test]
+    fn adjacent_steps_and_digits_borrow_only_the_required_slots() {
+        let row = [NavigationTab {
+            open: true,
+            ..Default::default()
+        }; 512];
+        assert_eq!(walk(&row, 250, 1, 0), (vec![251], 1));
+        assert_eq!(walk(&row, 0, -1, 0), (vec![511], 1));
+        assert_eq!(walk(&row, 511, 1, 0), (vec![0], 1));
+        assert_eq!(walk(&row, 0, 0, 0), (vec![511], 1));
+        assert_eq!(walk(&row, 0, 0, 4), (vec![0, 1, 2, 3], 4));
+    }
+
+    #[test]
+    fn keyboard_ranges_follow_the_same_order_as_a_full_scan() {
+        let mut row = vec![NavigationTab::default(); 205];
+        for i in [1, 78, 79, 181, 185, 198] {
+            row[i].open = true;
+        }
+        row[79].sealed = true;
+        for from in 0..row.len() {
+            for direction in [-1, 1] {
+                let hits = walk(&row, from, direction, 0).0;
+                let expected = (1..row.len())
+                    .map(|delta| {
+                        if direction > 0 {
+                            (from + delta) % row.len()
+                        } else {
+                            (from + row.len() - delta) % row.len()
+                        }
+                    })
+                    .find(|&i| row[i].open && !row[i].sealed);
+                assert_eq!(hits.first().copied(), expected);
+            }
+        }
+        assert_eq!(walk(&row, 0, 0, 0).0, [198]);
+        assert_eq!(walk(&row, 0, 0, 8).0, [1, 78, 181, 185, 198]);
+        row.fill(NavigationTab::default());
+        row[87].open = true;
+        assert_eq!(walk(&row, 87, 1, 0), (vec![], row.len() - 1));
+        assert_eq!(walk(&row, 87, -1, 0), (vec![], row.len() - 1));
+    }
 
     #[test]
     fn walk_and_number_keys_agree_on_reachable_places() {

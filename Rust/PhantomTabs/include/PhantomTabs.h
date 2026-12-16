@@ -27,6 +27,22 @@ typedef struct {
     bool revisited, last_resort;
 } PhantomSleeper;
 
+// A synchronous sweep only. Status 0 unprobed, 1 eligible, 2 last resort,
+// 3 protected. Live activity is never cached between sweeps.
+typedef struct {
+    PhantomID id;
+    double idle;
+    uint8_t status;
+    bool revisited, bench, pin, kept, placed, shell, refused, chromium;
+} PhantomSweepPage;
+typedef struct { size_t count, local; bool probe; } PhantomSweepPlan;
+// Mode 0 idle in source order, 1 idle by engine, 2 critical pressure.
+// Output holds count entries. When probe is true, check those slots and
+// repeat. Otherwise the first local slots precede the Chromium queue.
+PhantomSweepPlan phantom_idle_sweep(const PhantomSweepPage *, size_t count, const PhantomID *recent,
+                                    size_t nrecent, uint8_t mode, PhantomSleeper *out);
+
+
 size_t phantom_idle(PhantomSleeper *tabs, size_t count, double wait);
 size_t phantom_relief(const PhantomSleeper *eligible, size_t count);
 
@@ -270,6 +286,15 @@ size_t phantom_reopen(const PhantomGhost *ghosts, size_t count, PhantomID batch,
 typedef struct { size_t end; bool sealed, bare, shown, open; } PhantomNavigationTab;
 size_t phantom_navigation(const PhantomNavigationTab *row, size_t count, const bool *paths,
                           size_t npaths, bool *skip, size_t *slots);
+// Feed the requested range in ascending order until length is zero.
+// Each range has local ancestor offsets. Keep the same output between calls.
+typedef struct {
+    size_t total, start, length, remaining, target, filled;
+    bool reverse;
+} PhantomKeyWalk;
+PhantomKeyWalk phantom_key_walk(size_t count, size_t from, intptr_t direction, size_t limit);
+void phantom_key_feed(PhantomKeyWalk *, const PhantomNavigationTab *row, size_t count,
+                      const bool *paths, size_t npaths, size_t *out, size_t capacity);
 // Both destinations return count if there is no target. No mate uses count.
 size_t phantom_numbered(intptr_t index, const size_t *slots, size_t nslots, size_t count);
 size_t phantom_drag_target(size_t count, size_t pinned, size_t from, size_t mate,
@@ -494,6 +519,24 @@ bool phantom_core_patch(PhantomCore *, bool parked, size_t offset, PhantomRecord
 bool phantom_core_touch(PhantomCore *, bool parked, size_t offset, size_t space, size_t slot,
                         PhantomID id, double touched, double awake);
 void phantom_core_focus(PhantomCore *, const PhantomID *);
+// Count requests a full ID removal.
+size_t phantom_core_remove_slot(const PhantomCore *, PhantomID id, size_t count);
+
+typedef struct PhantomParkedPage PhantomParkedPage;
+typedef struct {
+    PhantomID id, nest;
+    uintptr_t object, folder;
+    bool pinned, kept, open;
+} PhantomParkedCell;
+typedef struct {
+    PhantomParkedPage *replacement;
+    size_t front;
+} PhantomParkedProbe;
+PhantomParkedProbe phantom_parked_probe(const PhantomParkedPage *previous,
+    const PhantomParkedCell *cells, size_t count, size_t resident,
+    const PhantomPair *pairs, size_t pair_count, PhantomID active, bool selected);
+void phantom_parked_free(PhantomParkedPage *page);
+
 size_t phantom_core_find(const PhantomCore *, PhantomID id);
 // Page keys are transient identity tokens, zero when a tab has no page.
 // Resolve ambiguous transfers against the live window in dictionary order.
@@ -566,6 +609,13 @@ typedef struct { size_t end, length, ascii; uint64_t colons; uint16_t style; } P
 size_t phantom_style_runs(const PhantomArena *, uint16_t style, const intptr_t *parameters, size_t count,
                           uint64_t colons, const uint8_t *input, size_t size, size_t position,
                           PhantomStyledRun *runs, size_t capacity);
+
+// Commit a whole prefix of cached SGR runs without crossing a row boundary.
+typedef struct { size_t runs, columns, writes; } PhantomStyledEdit;
+PhantomStyledEdit phantom_styled_row(uint64_t *row, size_t width, size_t x, size_t room,
+                                     uint8_t semantic, const uint8_t *input, size_t size,
+                                     const PhantomStyledRun *runs, size_t count);
+
 uint32_t phantom_arena_intern(PhantomArena *, const uint32_t *, size_t count);
 size_t phantom_arena_count(const PhantomArena *);
 // Borrow until the arena is released.

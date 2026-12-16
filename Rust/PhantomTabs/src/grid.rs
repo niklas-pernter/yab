@@ -292,10 +292,15 @@ pub unsafe extern "C" fn phantom_ascii_cells(
     if n == 0 || x >= width || n > width - x {
         return;
     }
-    let row = write(row, width);
+    ascii_cells(write(row, width), x, read(data, n), style);
+}
+
+/// A nonempty printable run that fits on this row.
+#[inline]
+pub(super) fn ascii_cells(row: &mut [u64], x: usize, bytes: &[u8], style: u64) {
+    let n = bytes.len();
     repair(row, x, x + n);
     let cells = &mut row[x..][..n];
-    let bytes = read(data, n);
     // Short styled fragments are common in CLI prompts. Keep them out
     // of the vector loop's alignment checks and remainder handling.
     if n <= 8 {

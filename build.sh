@@ -284,7 +284,7 @@ if [ "$PHANTOM" = 1 ]; then
     _phantom_sleep_guard _phantom_sleep_visit _phantom_sleep_reply _phantom_file_tabs _phantom_filing_anchor \
     _phantom_core_pin_grid _phantom_core_pin_target _phantom_pin_place _phantom_pin_copies _phantom_pin_members \
     _phantom_arena_new _phantom_arena_snapshot _phantom_arena_free _phantom_arena_sync _phantom_arena_covers \
-    _phantom_arena_style _phantom_style_runs _phantom_arena_intern _phantom_arena_count _phantom_arena_cluster \
+    _phantom_arena_style _phantom_style_runs _phantom_styled_row _phantom_arena_intern _phantom_arena_count _phantom_arena_cluster \
     _phantom_cells_new _phantom_cells_free _phantom_cells_fill _phantom_cells_copy _phantom_cells_any _phantom_cells_seam _phantom_cells_shift \
     _phantom_erase_line _phantom_erase_plan _phantom_erase_rows \
     _phantom_rectangle _phantom_rectangle_copy _phantom_rectangle_clear \
@@ -334,7 +334,8 @@ if [ "$PHANTOM" = 1 ]; then
     _phantom_ext_group_order _phantom_ext_group_moves _phantom_ext_regrouped _phantom_ext_group_place \
     _phantom_strip_widths _phantom_strip_layout _phantom_strip_items _phantom_strip_points _phantom_strip_slot \
     _phantom_checkpoint_routes _phantom_checkpoint_row _phantom_checkpoint_positions \
-    _phantom_navigation _phantom_numbered _phantom_drag_target _phantom_trim_ghosts \
+    _phantom_key_walk _phantom_key_feed _phantom_core_remove_slot _phantom_parked_probe _phantom_parked_free _phantom_idle_sweep \
+    _phantom_numbered _phantom_drag_target _phantom_trim_ghosts \
     _phantom_column_layout _phantom_column_parked _phantom_park_space _phantom_space_turn \
     _phantom_space_slots _phantom_session_files _phantom_session_name _phantom_profile_owners \
     _phantom_follow_kept _phantom_keep_own_today _phantom_kept_marks \
@@ -342,7 +343,7 @@ if [ "$PHANTOM" = 1 ]; then
     _phantom_frame_match _phantom_frames_new _phantom_frames_free _phantom_frames_begin _phantom_frames_reply \
     _phantom_frames_store _phantom_frames_move _phantom_frames_loose _phantom_frames_remove _phantom_frames_clear \
     _phantom_frames_near _phantom_frames_touch _phantom_frames_busy _phantom_frames_resident _phantom_frames_reduced _phantom_frames_plan \
-    _phantom_core_due _phantom_core_child _phantom_contenders _phantom_core_enqueue _phantom_core_take _phantom_core_complete _phantom_core_cancel \
+    _phantom_core_due _phantom_core_child _phantom_core_enqueue _phantom_core_take _phantom_core_complete _phantom_core_cancel \
     _phantom_ext_new _phantom_ext_free _phantom_ext_release _phantom_ext_place _phantom_ext_close _phantom_ext_home _phantom_ext_tabs \
     _phantom_ext_row _phantom_ext_activate _phantom_ext_changed _phantom_ext_drain \
     _phantom_downloads_new _phantom_downloads_free _phantom_downloads_start _phantom_downloads_stop _phantom_downloads_offer \

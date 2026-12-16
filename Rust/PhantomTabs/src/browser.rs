@@ -773,6 +773,18 @@ pub unsafe extern "C" fn phantom_core_find(core: *const Browser, id: IdWrapper) 
         .unwrap_or(c.front.records.len())
 }
 
+// A closing page can synchronously remove or move another tab. Consult the
+// current row. During a transfer with duplicate IDs the caller must still
+// remove all occurrences by ID.
+#[no_mangle]
+pub extern "C" fn phantom_core_remove_slot(core: &Browser, id: IdWrapper, count: usize) -> usize {
+    let front = &core.front;
+    if front.records.len() != count || front.first.len() != count {
+        return count;
+    }
+    front.first.get(&id.bytes).copied().unwrap_or(count)
+}
+
 #[repr(C)]
 pub struct IdWrapper {
     pub(super) bytes: Id,

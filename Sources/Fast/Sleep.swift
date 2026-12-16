@@ -291,7 +291,6 @@ extension Browser {
         #if PHANTOM_RUST
         let due = browserCore.due(in: self, now: now, wait: Self.seenGrace, pressure: true, excluding: [])
             ?? (tabs + parkedTabs).filter { !$0.asleep && $0.idle(at: now) >= Self.seenGrace }
-        let able = passedOver.isEmpty ? due : due.filter { !passedOver.contains($0.id) }
         #else
         let able = (tabs + parkedTabs).filter { !passedOver.contains($0.id) && $0.idle(at: now) >= Self.seenGrace }
         #endif
@@ -308,7 +307,7 @@ extension Browser {
             tab.builtPage.flatMap { shares?[ObjectIdentifier($0)] } ?? tab.weight
         }
         #if PHANTOM_RUST
-        return PhantomTabPolicy.relief(able, recent: used, now: now,
+        return PhantomIdleSweep.relief(due, recent: used, refused: passedOver, now: now,
                                        reason: { PhantomSleepPolicy.reason(in: self, tab: $0, sweep: true) }, weight: weight)
         #else
         let older = able.filter { !used.contains($0.id) }
@@ -333,17 +332,31 @@ extension Browser {
     /// left longest first.
     func sleepIdle(within given: TimeInterval? = nil) {
         guard prefs.sleepsTabs else { return }
-        let idle = idleTabs(within: given ?? Browser.sleepAfter, now: AwakeClock.now)
         #if PHANTOM_RUST
-        idleQueue.schedule(idle.filter { $0.builtPage?.engine != .chromium }, in: self)
+        let idle = idleSweep(within: given ?? Browser.sleepAfter, now: AwakeClock.now, split: true)
+        idleQueue.schedule(idle.local, in: self)
+        let remote = idle.chromium
         #else
+        let idle = idleTabs(within: given ?? Browser.sleepAfter, now: AwakeClock.now)
         for tab in idle where tab.builtPage?.engine != .chromium { self.sleep(tab, reason: .idle) }
+        let remote = idle.filter { $0.builtPage?.engine == .chromium }
         #endif
         // Chromium pages answer the draft probe through one helper: 130 at
         // once all missed `pageAnswer` and none slept ("not answering").
         // A few at a time, each batch after the last has answered.
-        sleepInTurn(idle.filter { $0.builtPage?.engine == .chromium })
+        sleepInTurn(remote)
     }
+
+    #if PHANTOM_RUST
+    private func idleSweep(within wait: TimeInterval, now: TimeInterval, split: Bool) -> (local: [Tab], chromium: [Tab]) {
+        let used = recentlyUsed()
+        let due = browserCore.due(in: self, now: now, wait: wait, pressure: false, excluding: used)
+            ?? PhantomTabPolicy.idle(tabs + parkedTabs, recent: used, wait: wait, now: now)
+        return PhantomIdleSweep.idle(due, split: split) {
+            PhantomSleepPolicy.reason(in: self, tab: $0, sweep: true)
+        }
+    }
+    #endif
 
     private func sleepInTurn(_ tabs: [Tab], width: Int = 6) {
         guard !tabs.isEmpty else { return }
@@ -361,12 +374,10 @@ extension Browser {
     /// you keep coming back to. `now` on the awake clock, so a Mac asleep
     /// counts for nothing.
     func idleTabs(within wait: TimeInterval, now: TimeInterval) -> [Tab] {
-        let used = recentlyUsed()
         #if PHANTOM_RUST
-        let due = browserCore.due(in: self, now: now, wait: wait, pressure: false, excluding: used)
-            ?? PhantomTabPolicy.idle(tabs + parkedTabs, recent: used, wait: wait, now: now)
-        return due.filter { PhantomSleepPolicy.reason(in: self, tab: $0, sweep: true) == nil }
+        return idleSweep(within: wait, now: now, split: false).local
         #else
+        let used = recentlyUsed()
         return (tabs + parkedTabs)
             .filter { $0.idle(at: now) >= wait && !$0.revisited && !used.contains($0.id) && awake(because: $0) == nil }
             .sorted { $0.idle(at: now) > $1.idle(at: now) }

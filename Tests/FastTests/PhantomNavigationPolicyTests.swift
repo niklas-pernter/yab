@@ -6,6 +6,33 @@ import WebKit
 
 @MainActor @Suite(.serialized)
 struct PhantomNavigationPolicyTests {
+    @Test func keyboardRequestsStopAtTheFirstReachableTabAndRecheckTheNextPress() {
+        var inspected: [Int] = []
+        var sealed = Set<Int>()
+        var folded = false
+        func key(_ origin: Int, _ direction: Int, limit: Int = 1) -> [Int] {
+            inspected.removeAll(keepingCapacity: true)
+            return PhantomNavigationPolicy.targets(count: 400, from: origin, direction: direction, limit: limit,
+                place: { slot in
+                    guard (2...80).contains(slot) else { return nil }
+                    return Folders.Place(folder: "child", chain: ["parent"], shown: true, order: 0)
+                }, sealed: { slot in
+                    inspected.append(slot)
+                    return sealed.contains(slot)
+                }, open: { $0 != "parent" || !folded })
+        }
+        #expect(key(1, 1) == [2])
+        #expect(inspected == [2])
+        folded = true
+        sealed = [0, 81, 399]
+        #expect(key(1, 1) == [82])
+        #expect(key(82, -1) == [1])
+        #expect(key(1, -1) == [398])
+        #expect(key(0, 0, limit: 0) == [398])
+        #expect(key(0, 0, limit: 3) == [1, 82, 83])
+        folded = false
+        #expect(key(1, 1) == [2])
+    }
     @Test func numberedDestinationsAndSteppingAgreeThroughClosedAncestors() {
         let places: [Folders.Place?] = [
             nil,

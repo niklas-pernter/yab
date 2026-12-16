@@ -1164,7 +1164,7 @@ final class ColumnPage: NSView {
     /// nothing animated, nothing said to the window about where its rows
     /// are, scrolled to the top.
     /// What it was last laid from while away (ColumnPages.laidKey).
-    var laidKey: String?
+    var laidKey: ColumnPages.LaidKey?
 
     func still(_ next: [ColumnItem], head nextHead: [ColumnItem], frame: ColumnPages.Frame, look: ColumnPages.Look, top: Bool = true,
                active: Tab.ID? = nil) {

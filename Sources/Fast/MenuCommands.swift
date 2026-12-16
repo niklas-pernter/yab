@@ -324,7 +324,7 @@ enum MenuCommands {
             add(command, number == 9 ? "Go to Last Tab" : "Go to Tab \(number)",
                 [number == 9 ? "last tab" : "tab \(number)"], symbol: "rectangle",
                 key: Shortcut.numbered("tab", number), opens: true,
-                when: { $0.numberable().count >= (number == 9 ? 1 : number) }) {
+                when: { $0.hasNumberableTabs(number == 9 ? 1 : number) }) {
                 $0.select(index: number == 9 ? $0.tabs.count - 1 : number - 1)
             }
         }

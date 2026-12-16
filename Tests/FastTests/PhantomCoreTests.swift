@@ -17,6 +17,23 @@ struct PhantomCoreTests {
         }
     }
 
+    @Test func closingUsesTheLiveSlotAfterAShiftAndRejectsDuplicateIDs() {
+        let browser = Browser(windowID: UUID())
+        defer { browser.letGo() }
+        let row = makeTabs(40)
+        let core = browser.browserCore
+        browser.lay(row)
+        _ = core.place(in: row)
+        let target = row[23]
+        #expect(core.removalSlot(target.id, in: browser.tabs) == 23)
+        browser.lay(Array(row.dropFirst(5)))
+        #expect(core.removalSlot(target.id, in: browser.tabs) == 18)
+        let copy = Tab(id: target.id, later: WKWebsiteDataStore.nonPersistent(), factory: .webKitOnly)
+        browser.lay(browser.tabs + [copy])
+        _ = core.place(in: browser.tabs)
+        #expect(core.removalSlot(target.id, in: browser.tabs) == nil)
+    }
+
     @Test func pageCallbacksFollowSplicesDiscardsAndReplacements() throws {
         let browser = Browser(windowID: UUID())
         defer { browser.letGo() }

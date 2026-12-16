@@ -2164,7 +2164,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             if showsShared(spaceID), Browser.sharable(tab) { tab.everywhere = tab.id }
             // Pinned tabs live at the head of the row, in the order they were
             // pinned, so their letters never move under your hand.
-            if let here = tabs.firstIndex(where: { $0.id == tab.id }) {
+            if let here = tabIndex(tab.id) {
                 let home = max(0, pinnedCount - 1)
                 if here != home {
                     tabs.move(
@@ -2271,7 +2271,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         defer { writeSession(now: true) }
         // Back out of the pinned block, to the head of today's tabs, under
         // the kept.
-        if let here = tabs.firstIndex(where: { $0.id == tab.id }) {
+        if let here = tabIndex(tab.id) {
             let home = keptEnd
             if here != home {
                 tabs.move(fromOffsets: IndexSet(integer: here), toOffset: home > here ? home + 1 : home)
@@ -4768,10 +4768,14 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // closes the tabs it kept; the switch was dropped, and the window
         // stood on the empty field with the list behind it (feedback #156).
         if activeID == tab.id, let pending = switchPending, pending != tab.id,
-           let next = tabs.first(where: { $0.id == pending }) {
+           let next = self.tab(id: pending) {
             finishSelect(next)
         }
-        guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
+        #if PHANTOM_RUST
+        guard tabIndex(tab.id) != nil else { return }
+        #else
+        guard let index = tabIndex(tab.id) else { return }
+        #endif
         if tab.pin == nil, !tab.kept, !tab.bench, let born = tab.linkBorn, Date().timeIntervalSince(born) < Teach.glance {
             Teach.shared.shutSoon(in: self)
         }
@@ -4860,13 +4864,13 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // you land.
         if let pair = pair(of: tab.id), stagePair == pair, let other = partner(of: tab) {
             leave(pair, keeping: other.id) { [self] in
-                guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
+                guard let index = tabIndex(tab.id) else { return }
                 remember(tab, at: index)
                 tab.close()
                 // Closing the page can run the page's own close handlers and
                 // another tab's with them, so the row may have shifted:
                 // looked up again, not removed at the index from before.
-                tabs.removeAll { $0.id == tab.id }
+                removeClosedTab(tab.id)
             }
             return
         }
@@ -4921,10 +4925,10 @@ final class Browser: NSObject, ObservableObject, Relaying {
             // The last page closes as any other, into Recently Closed
             // (⌘⇧T), and the field stands on the window's own ground:
             // Escape hides the field; another ⌘W closes the empty window.
-            guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
+            guard let index = tabIndex(tab.id) else { return }
             remember(tab, at: index)
             tab.close()
-            tabs.removeAll { $0.id == tab.id }
+            removeClosedTab(tab.id)
             activeID = nil
             askNew()
             rememberSession()
@@ -4954,14 +4958,14 @@ final class Browser: NSObject, ObservableObject, Relaying {
             marks?.shown()
         }
         // Page callbacks above may have changed its place in the row.
-        guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
+        guard let index = tabIndex(tab.id) else { return }
         remember(tab, at: index)
         marks?.begin("teardown")
         tab.close()
         marks?.end("teardown")
         // The row may have shifted while the page closed (crash #225,
         // Array.remove out of range): removed by identity.
-        tabs.removeAll { $0.id == tab.id }
+        removeClosedTab(tab.id)
         // select() wakes the next one if needed.
         if let next {
             marks?.begin("select")
@@ -4971,6 +4975,16 @@ final class Browser: NSObject, ObservableObject, Relaying {
         }
         rememberSession()
         marks?.done()
+    }
+
+    private func removeClosedTab(_ id: Tab.ID) {
+        #if PHANTOM_RUST
+        if let slot = browserCore.removalSlot(id, in: tabs) {
+            tabs.remove(at: slot)
+            return
+        }
+        #endif
+        tabs.removeAll { $0.id == id }
     }
 
     /// ⌘W timed, in a test world only, for the bench's `pace close`: when
@@ -5916,8 +5930,14 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// to walk into. A sealed one's always, its folder made yet or not.
     func step(_ direction: Int) {
         guard tabs.count > 1, let here = tabIndex(activeID) else { return }
+        #if PHANTOM_RUST
+        guard direction != 0, let next = PhantomNavigationPolicy.targets(
+            tabs, folders: folderBook, from: here, direction: direction
+        ).first else { return }
+        #else
         let shut = passed()
         guard let next = Browser.stepped(from: here, by: direction, skipping: shut) else { return }
+        #endif
         select(tabs[next])
     }
 
@@ -5936,15 +5956,13 @@ final class Browser: NSObject, ObservableObject, Relaying {
         #endif
     }
 
+    #if !PHANTOM_RUST
     private func passed() -> [Bool] {
-        #if PHANTOM_RUST
-        return PhantomNavigationPolicy(tabs, folders: folderBook).passed()
-        #else
         let folders = folderBook
         let agents = Agents.shared
         return Browser.passed(tabs.map { folders.place(of: $0) }, sealed: tabs.map { agents.sealed($0) }, open: { folders.isOpen($0) })
-        #endif
     }
+    #endif
 
     /// Where a step from `here` lands, round the ends, passing every index
     /// `skipping` marks; nil when there is nowhere else to go.
@@ -5967,15 +5985,45 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// ⌘1 to ⌘8 by place among the tabs you can reach: tabs under a shut
     /// folder and sealed tasks are not counted. ⌘9 is the last.
     func select(index: Int) {
+        #if PHANTOM_RUST
+        guard tabs.indices.contains(index) else { return }
+        let limit = index == tabs.count - 1 ? 0 : index + 1
+        let reached = PhantomNavigationPolicy.targets(tabs, folders: folderBook, limit: limit)
+        guard reached.count >= limit, let at = reached.last else { return }
+        #else
         guard let at = Browser.numbered(index, among: numberable(), count: tabs.count) else { return }
+        #endif
         select(tabs[at])
+    }
+
+    func hasNumberableTabs(_ minimum: Int) -> Bool {
+        #if PHANTOM_RUST
+        guard tabs.count >= minimum else { return false }
+        return PhantomNavigationPolicy.targets(tabs, folders: folderBook, limit: minimum).count >= minimum
+        #else
+        return numberable().count >= minimum
+        #endif
+    }
+
+    /// The number badges only use the first eight destinations and the last.
+    func numberedDestinations() -> [Int] {
+        #if PHANTOM_RUST
+        let row = tabs
+        var first = PhantomNavigationPolicy.targets(row, folders: folderBook, limit: 8)
+        if first.count == 8, first.last != row.count - 1,
+           let last = PhantomNavigationPolicy.targets(row, folders: folderBook, limit: 0).first,
+           last != first.last { first.append(last) }
+        return first
+        #else
+        return numberable()
+        #endif
     }
 
     /// The places in the row ⌘ and a digit count among: the tabs you can
     /// reach, as `select(index:)` and the numbers ⌘ held shows (KeyNumbers).
     func numberable() -> [Int] {
         #if PHANTOM_RUST
-        return PhantomNavigationPolicy(tabs, folders: folderBook).numberable()
+        return PhantomNavigationPolicy.targets(tabs, folders: folderBook, limit: tabs.count)
         #else
         let shut = passed()
         return tabs.indices.filter { !shut[$0] }

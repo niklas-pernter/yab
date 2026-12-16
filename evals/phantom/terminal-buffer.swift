@@ -205,6 +205,40 @@ for command in commands {
 }
 print("frames", runs)
 
+// Warm the style cache, then compare a single redraw with the same bytes
+// fed one at a time. The last SGR changes style without writing a cell.
+do {
+    let esc = "\u{1b}["
+    let warm = "\(esc)31m\(esc)32m\(esc)0m"
+    let text = "\(esc)31mab\(esc)0m.\(esc)32mgo\(esc)0m\(esc)31m"
+    for setup in ["", "\(esc)?7l", "\(esc)?69h\(esc)2;6s", "\(esc)4h", "\(esc)1\"q"] {
+        func redraw(_ chunked: Bool) -> [String] {
+            let term = Terminal(delegate: sink, options: TerminalOptions(cols: 12, rows: 4))
+            term.feed(text: warm + "東京東京東京" + setup + "\(esc)1;2H\u{1b}]133;A\u{7}")
+            if chunked {
+                let bytes = Array(text.utf8)
+                for i in bytes.indices { term.feed(buffer: bytes[i...i]) }
+            } else {
+                term.feed(text: text)
+            }
+            let style = term.currentAttribute.sgrSequence
+            term.feed(text: "!\(esc)0m漢\(esc)32mX\(esc)0m?")
+            let frame = term.makeRenderSnapshot(scope: .full)
+            var result = ["\(style) \(frame.cursor.x) \(frame.cursor.y)"]
+            for line in frame.lines {
+                result.append("\(line.isWrapped) \(line.wrapsToNext)")
+                for cell in line.cells {
+                    result.append("\(cell.text) \(cell.attribute.sgrSequence) \(cell.widthState) \(cell.semanticContent) \(cell.isProtected)")
+                }
+            }
+            return result
+        }
+        let full = redraw(false)
+        precondition(full == redraw(true))
+        print("colored row", full)
+    }
+}
+
 // Real cursor setters clear pending wrap and can update dirty rows.
 // Exercise both reverse wrapping modes, scrolling regions and tab stops.
 do {

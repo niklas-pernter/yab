@@ -60,6 +60,29 @@ extension Terminal {
 
 // MARK: Buffer
 extension Buffer {
+    /// A borrow of the current row must end before a wrap or a scroll
+    /// callback. The regular inserter handles those and protected text.
+    func insertStyledRow(_ input: UnsafeBufferPointer<UInt8>,
+                         runs: UnsafeBufferPointer<PhantomStyledRun>) -> Int {
+        guard allowsBulkInsert, !pendingWrap else { return 0 }
+        let x = _x
+        let right = marginMode && x <= _marginRight ? _marginRight : _cols - 1
+        let room = right - x + 1
+        guard x >= 0, runs[0].length <= room else { return 0 }
+        let semantic = CellArena.semanticContentCode(for: semanticContent)
+        let edit = _lines.withLine(_y + _yBase) { row in
+            row.writeStyledRow(input, runs: runs, at: x, room: room, semantic: semantic)
+        }
+        guard edit.columns > 0 else { return 0 }
+        if edit.columns == room {
+            _x = right
+            pendingWrap = true
+        } else {
+            _x = x + edit.columns
+        }
+        return edit.runs
+    }
+
     /// Cursor changes and scroll callbacks remain on the terminal's
     /// parser thread. Rust fits a complete run to each destination row.
     func insertPhantomCells(_ cells: UnsafeBufferPointer<UInt64>) -> Int {
@@ -120,6 +143,19 @@ extension Buffer {
 
 // MARK: BufferLine
 extension BufferLine {
+    func writeStyledRow(_ input: UnsafeBufferPointer<UInt8>, runs: UnsafeBufferPointer<PhantomStyledRun>,
+                        at x: Int, room: Int, semantic: UInt8) -> PhantomStyledEdit {
+        // Clearing an image also updates its owner's counters. Leave that
+        // operation and any object releases to SwiftTerm's existing path.
+        guard images == nil else { return PhantomStyledEdit() }
+        let edit = storage.writeStyledRow(input, runs: runs, at: x, room: room, semantic: semantic)
+        if edit.columns > 0 {
+            noteWritten(from: x, upTo: x + edit.columns)
+            _generation &+= UInt64(edit.writes)
+        }
+        return edit
+    }
+
     func phantomPrefix(_ length: Int) -> PhantomGridRow {
         storage.phantomPrefix(length)
     }
@@ -136,6 +172,14 @@ extension BufferLine {
 
 // MARK: CellStorage
 extension CellStoragePage {
+    func writeStyledRow(_ input: UnsafeBufferPointer<UInt8>, runs: UnsafeBufferPointer<PhantomStyledRun>,
+                        at x: Int, room: Int, semantic: UInt8) -> PhantomStyledEdit {
+        withExtendedLifetime(self) {
+            phantom_styled_row(cells.base, count, x, room, semantic, input.baseAddress, input.count,
+                               runs.baseAddress, runs.count)
+        }
+    }
+
     // These pages use allocated buffers whose addresses remain stable for
     // their lifetime. The reflow caller lends the lines for a single call.
     func phantomPrefix(_ length: Int) -> PhantomGridRow {

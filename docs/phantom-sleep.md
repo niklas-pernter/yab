@@ -36,10 +36,15 @@ window is still checked directly.
    Each reply releases its own Rust attempt token. Stopping the watcher
    invalidates tokens, including replies that arrive after cancellation.
 
-Critical pressure is separate from the idle queue. Rust first excludes
-sleeping pages and pages inside the ten-minute grace period. Swift removes
-recently refused candidates and queries live protections. Rust keeps only
-the best available priority tier. A single candidate or a decision by
+The [sweep planner](../Rust/PhantomTabs/src/idle_sweep.rs) skips tabs
+that own a terminal session, including a shell behind a web page.
+The idle timer preserves idle order within each engine's queue.
+
+Critical pressure is separate from the idle queue. Rust excludes
+sleeping pages, recently refused candidates and pages inside the ten-minute
+grace period. It requests live checks for the highest priority candidates
+first. If none qualify or a notification permission lowers their priority,
+it reevaluates which pages to check next. A single candidate or a decision by
 recency alone skips the WebKit process census. For a contested tier, Swift
 reads process shares once and Rust compares weights, then idle time and
 row order. Relief still acts on one page at a time.
