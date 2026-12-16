@@ -2,6 +2,19 @@
 //! boundary and never stores the slice or interprets command contents.
 use super::read;
 
+// Both ordinary text and cached SGR changes must give the host the same
+// complete slice and ASCII prefix, even for partial UTF-8 at a read boundary.
+#[inline]
+pub(super) fn print_span(bytes: &[u8]) -> (usize, usize) {
+    let ascii = scan::<3>(bytes, 0);
+    let length = if matches!(bytes.get(ascii), Some(128..)) {
+        ascii + 1 + scan::<0>(&bytes[ascii + 1..], 0)
+    } else {
+        ascii
+    };
+    (length, ascii)
+}
+
 pub(super) fn scan<const MODE: u8>(bytes: &[u8], value: u8) -> usize {
     const ONES: u64 = 0x0101010101010101;
     const HIGH: u64 = 0x8080808080808080;

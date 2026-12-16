@@ -2,7 +2,7 @@
 //! or one command. No input pointer survives the call, and Swift can dispatch
 //! synchronously without a Rust call on the stack during a nested feed.
 mod body;
-use super::{read, stream::scan, vt::csi};
+use super::{read, stream::print_span, vt::csi};
 use body::{Body, MAX_STRING};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -177,12 +177,7 @@ impl Parser {
         let start = *pos;
         for run in &mut self.runs {
             let tail = &input[*pos..];
-            let ascii = scan::<3>(tail, 0);
-            let length = if matches!(tail.get(ascii), Some(128..)) {
-                ascii + 1 + scan::<0>(&tail[ascii + 1..], 0)
-            } else {
-                ascii
-            };
+            let (length, ascii) = print_span(tail);
             let ending = match &tail[length..] {
                 [b'\n', ..] => 1,
                 [b'\r', b'\n', ..] => 2,

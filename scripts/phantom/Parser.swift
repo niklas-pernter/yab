@@ -4,6 +4,7 @@ final class EscapeSequenceParser {
     // without mutating the outer command's borrowed parameters.
     private final class Stream {
         let raw: OpaquePointer
+        var styles: [PhantomStyledRun] = []
         init(limit: Int) { raw = phantom_parser_new(limit)! }
         deinit { phantom_parser_free(raw) }
     }
@@ -64,6 +65,11 @@ final class EscapeSequenceParser {
                     dispatchEsc(collect: copy(event), code: UInt8(event.code), terminal)
                 case PhantomControl:
                     if event.code == 0x6d { _parsColonMask = event.colons }
+                    if event.code == 0x6d && event.length == 0,
+                       terminal.printStyled(data, input: input, position: &position, first: event,
+                                            runs: &stream.styles, activeBuffer: &activeBuffer) {
+                        break
+                    }
                     let parameters = CsiParameters(base: event.parameters!, count: event.count)
                     dispatchCsi(code: UInt8(event.code), pars: parameters, collect: copy(event), terminal)
                 case PhantomHook:

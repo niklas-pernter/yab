@@ -53,6 +53,14 @@ use the existing decoding paths. Rust accounts for a carriage return
 before checking whether the cursor is inside the scrolling margins.
 SwiftTerm continues to update the scrollback and shell prompt marks.
 
+For colored output, the [style planner](../Rust/PhantomTabs/src/styled.rs)
+looks ahead through up to 32 consecutive SGR commands and their text.
+It resolves existing style IDs in the live arena. A new style, a changed
+background or a different control returns to ordinary dispatch. The
+[host](../scripts/phantom/Styles.swift) advances the input offset one
+run at a time. If a callback changes the style or replaces the arena,
+parsing resumes at the first unconsumed byte.
+
 ## Partial strings
 
 The [string parser](../Rust/PhantomTabs/src/parser/body.rs) keeps partial

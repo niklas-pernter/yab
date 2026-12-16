@@ -13,8 +13,14 @@ use Apple's reference date. The last visit time uses seconds since 1970.
 The [Swift bridge](../Sources/Fast/PhantomStorage.swift) borrows the
 decoded row only while constructing the application's value types.
 Rust owns the buffers until the bridge releases them. Swift keeps the
-existing file locations, write queue and atomic replacement. The Rust
-crate still builds offline without external dependencies.
+existing file locations, serial disk queue and atomic replacement.
+
+The [Rust save queue](../Rust/PhantomTabs/src/save_queue.rs) groups pending
+requests by destination before encoding. Reads see the newest pending
+row. The writer tries that row first and falls back to earlier rows in
+the batch if it fails. Recovery copies, blocking writes and removal of
+a space keep separate batches so writes cannot cross those operations.
+An earlier batch finishing cannot retire a newer request for the same file.
 
 Unknown fields, duplicate keys, unsupported representations and malformed
 data go through the original whole-file Codable reader. This also covers

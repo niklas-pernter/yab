@@ -1,9 +1,10 @@
 //! The command field. Swift supplies eligible tabs and Foundation-normalized
 //! names. These indexes never hold a browser object, query or history entry.
 use super::{read, search::score, write};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{collections::BTreeMap, ptr, str};
 
-fn tokens(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+pub(super) fn tokens(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
     bytes
         .split(|c| !c.is_ascii_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -12,13 +13,17 @@ fn tokens(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
 // The tab owns one record until its displayed name, page title, saved title
 // or address changes. Keep word boundaries, even for a long terminal title.
 pub struct PageName {
+    pub(super) revision: u64,
     text: Vec<u8>,
     starts: Vec<usize>,
     pretty: String,
 }
 
 impl PageName {
-    fn new(text: &[u8], pretty: &str) -> Self {
+    pub(super) fn new(text: &[u8], pretty: &str) -> Self {
+        // Both a tab UUID and an allocation address can be reused while
+        // the field stays open. Identify this immutable name record only.
+        static NEXT: AtomicU64 = AtomicU64::new(1);
         // A query word contains only letters and numbers, so it can
         // never cross a delimiter. Only the start positions are needed.
         let starts = (0..text.len())
@@ -27,19 +32,24 @@ impl PageName {
             })
             .collect();
         Self {
+            revision: NEXT.fetch_add(1, Ordering::Relaxed),
             text: text.to_vec(),
             starts,
             pretty: pretty.to_owned(),
         }
     }
 
-    fn named(&self, query: &[&[u8]]) -> bool {
+    pub(super) fn named(&self, query: &[&[u8]]) -> bool {
         !query.is_empty()
             && query.iter().all(|q| {
                 self.starts
                     .iter()
                     .any(|&start| self.text[start..].starts_with(q))
             })
+    }
+
+    pub(super) fn contains(&self, query: &str) -> bool {
+        self.pretty.contains(query)
     }
 }
 
@@ -69,17 +79,17 @@ pub unsafe extern "C" fn phantom_page_name_free(name: *mut PageName) {
 
 #[repr(C)]
 pub struct OpenPage {
-    name: *const PageName,
-    touched: f64,
-    here: bool,
-    loose: bool,
+    pub(super) name: *const PageName,
+    pub(super) touched: f64,
+    pub(super) here: bool,
+    pub(super) loose: bool,
 }
 
 #[repr(C)]
 #[derive(Default)]
 pub struct PageMatches {
-    count: usize,
-    named: bool,
+    pub(super) count: usize,
+    pub(super) named: bool,
 }
 
 #[derive(Default)]
@@ -121,6 +131,19 @@ pub unsafe extern "C" fn phantom_open_pages(
         return PageMatches::default();
     }
     let words: Vec<_> = tokens(query.as_bytes()).collect();
+    rank_pages(rows, write(out, 6), |_, page, loose| {
+        let named = page.named(&words);
+        (named || loose || page.contains(query), named)
+    })
+}
+
+/// # Safety
+/// All non-null name records must stay live for this ranking pass.
+pub(super) unsafe fn rank_pages(
+    rows: &[OpenPage],
+    out: &mut [usize],
+    mut classify: impl FnMut(usize, &PageName, bool) -> (bool, bool),
+) -> PageMatches {
     let mut here = Recent::default();
     let mut elsewhere = Recent::default();
     let mut result = PageMatches::default();
@@ -130,14 +153,13 @@ pub unsafe extern "C" fn phantom_open_pages(
         };
         // Even a seventh match can suppress inline completion. URL path
         // substrings alone must never suppress it.
-        let named = page.named(&words);
+        let (matched, named) = classify(slot, page, row.loose);
         result.named |= named;
-        if named || row.loose || page.pretty.contains(query) {
+        if matched {
             let group = if row.here { &mut here } else { &mut elsewhere };
             group.insert(rows, slot);
         }
     }
-    let out = write(out, 6);
     for group in [here, elsewhere] {
         out[result.count..result.count + group.len].copy_from_slice(&group.slots[..group.len]);
         result.count += group.len;

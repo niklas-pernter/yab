@@ -539,6 +539,14 @@ def prepare(scratch, reference_store=False, reference_grid=False, reference_scre
     if not reference_grid:
         files.update(grid(root, reference_resize))
     commands(root, files, reference_screen, reference_scroll)
+    if reference_grid:
+        # The upstream grid has no Rust arena for resolving cached styles.
+        source = files["EscapeSequenceParser.swift"]
+        start = source.index("                    if event.code == 0x6d && event.length == 0,")
+        end = source.index("                    let parameters = CsiParameters(", start)
+        files["EscapeSequenceParser.swift"] = source[:start] + source[end:]
+    else:
+        files["Terminal.swift"] += "\n" + (Path(__file__).parent / "phantom/Styles.swift").read_text()
     if not reference_grid and not reference_paint:
         paint(root, files)
     digest = hashlib.sha256("".join(files.values()).encode()).hexdigest()[:20]

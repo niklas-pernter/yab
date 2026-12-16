@@ -27,6 +27,9 @@ extension Tone {
     static func settle(_ row: NSBitmapImageRep) -> NSColor? {
         guard let pixels = sRGB(row) else { return nil }
         let (bytes, width, height) = pixels
+        #if PHANTOM_RUST
+        return PhantomPageUpdates.tone(bytes, width: width, height: height)
+        #else
         let rows = min(3, height), across = 48
         var colors: [NSColor] = []
         for y in 0..<rows {
@@ -51,6 +54,7 @@ extension Tone {
         return NSColor(srgbRed: best.reduce(0) { $0 + $1.redComponent } / n,
                        green: best.reduce(0) { $0 + $1.greenComponent } / n,
                        blue: best.reduce(0) { $0 + $1.blueComponent } / n, alpha: 1)
+        #endif
     }
 
     /// The row's pixels as sRGB RGBA bytes, top row first. Drawn by

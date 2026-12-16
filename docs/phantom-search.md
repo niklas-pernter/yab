@@ -26,6 +26,12 @@ keys, scores and flags, and returns positions in the original lists.
   three elsewhere, retaining input order on ties. A name match outside
   those six still suppresses inline completion. A URL substring alone
   does not.
+* During an ASCII edit, the [open tab matcher](../Rust/PhantomTabs/src/query_walk.rs)
+  remembers which names and addresses failed to match. Extending a word
+  skips those checks on unchanged records. Each pass still ranks the
+  current tabs by space and last use. Editing an earlier character,
+  switching privacy modes or closing the field releases this state.
+  The matcher retains neither the query text nor a reference to any tab.
 * The first bookmark query builds a sorted map from words to positions
   in the tree. Rust intersects the matching prefix ranges. Swift walks
   only the matching positions and keeps the first match per address.

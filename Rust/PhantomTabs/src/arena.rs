@@ -17,9 +17,17 @@ struct Slot {
 #[derive(Default)]
 struct Index {
     styles: HashMap<Key, u16>,
+    // Reverse lookup for cached rendition changes. Not copied into snapshots.
+    keys: Vec<Key>,
     clusters: HashMap<Cluster, u32>,
     // Allocate only when the terminal first uses a nondefault style.
     cache: Option<Box<[Slot; SLOTS]>>,
+}
+
+fn cache_slot(key: Key) -> usize {
+    let mixed =
+        (key[0] ^ key[1].wrapping_mul(0x9e37_79b9_7f4a_7c15)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    (mixed >> (64 - SLOTS.trailing_zeros())) as usize
 }
 
 pub struct Arena {
@@ -76,17 +84,34 @@ impl Arena {
         true
     }
 
+    pub(super) fn key(&self, id: u16) -> Option<Key> {
+        if id == 0 {
+            return Some([0; 2]);
+        }
+        self.index.as_ref()?.keys.get(usize::from(id) - 1).copied()
+    }
+
+    pub(super) fn existing_style(&self, key: Key) -> Option<u16> {
+        if key == [0; 2] {
+            return Some(0);
+        }
+        let index = self.index.as_ref()?;
+        let slot = index.cache.as_ref()?[cache_slot(key)];
+        if slot.key == key {
+            return Some(slot.id);
+        }
+        index.styles.get(&key).copied()
+    }
+
     fn style(&mut self, key: Key) -> Option<u16> {
         if key == [0, 0] {
             return Some(0);
         }
         let index = self.index.as_mut()?;
-        let mixed = (key[0] ^ key[1].wrapping_mul(0x9e37_79b9_7f4a_7c15))
-            .wrapping_mul(0xbf58_476d_1ce4_e5b9);
         let cache = index
             .cache
             .get_or_insert_with(|| Box::new([Slot::default(); SLOTS]));
-        let slot = &mut cache[(mixed >> (64 - SLOTS.trailing_zeros())) as usize];
+        let slot = &mut cache[cache_slot(key)];
         if slot.key == key {
             return Some(slot.id);
         }
@@ -99,6 +124,7 @@ impl Arena {
             self.styles += 1;
             let id = self.styles as u16;
             index.styles.insert(key, id);
+            index.keys.push(key);
             id
         };
         *slot = Slot { key, id };

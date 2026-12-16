@@ -284,7 +284,7 @@ if [ "$PHANTOM" = 1 ]; then
     _phantom_sleep_guard _phantom_sleep_visit _phantom_sleep_reply _phantom_file_tabs _phantom_filing_anchor \
     _phantom_core_pin_grid _phantom_core_pin_target _phantom_pin_place _phantom_pin_copies _phantom_pin_members \
     _phantom_arena_new _phantom_arena_snapshot _phantom_arena_free _phantom_arena_sync _phantom_arena_covers \
-    _phantom_arena_style _phantom_arena_intern _phantom_arena_count _phantom_arena_cluster \
+    _phantom_arena_style _phantom_style_runs _phantom_arena_intern _phantom_arena_count _phantom_arena_cluster \
     _phantom_cells_new _phantom_cells_free _phantom_cells_fill _phantom_cells_copy _phantom_cells_any _phantom_cells_seam _phantom_cells_shift \
     _phantom_erase_line _phantom_erase_plan _phantom_erase_rows \
     _phantom_rectangle _phantom_rectangle_copy _phantom_rectangle_clear \
@@ -316,6 +316,9 @@ if [ "$PHANTOM" = 1 ]; then
     _phantom_link_routes_new _phantom_link_routes_free _phantom_link_routes_best \
     _phantom_media_tick _phantom_media_read _phantom_media_settle \
     _phantom_media_tracks _phantom_media_reset \
+    _phantom_query_walk_new _phantom_query_walk_free _phantom_query_walk_match \
+    _phantom_page_update _phantom_page_lightness _phantom_page_tone \
+    _phantom_saves_new _phantom_saves_free _phantom_saves_offer _phantom_saves_pending _phantom_saves_seal _phantom_saves_count _phantom_saves_take _phantom_saves_finished \
     _phantom_folder_settle _phantom_switch_walk_new _phantom_switch_walk_free \
     _phantom_switch_walk_open _phantom_switch_walk_drop _phantom_switch_walk_page \
     _phantom_switch_walk_request _phantom_switch_walk_settle _phantom_target_search \

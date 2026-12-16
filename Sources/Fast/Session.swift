@@ -128,6 +128,11 @@ enum Session {
         }
     }
 
+    #if PHANTOM_RUST
+    private static func queued(_ file: URL) -> Shape? {
+        writes.pending(file)
+    }
+    #else
     /// The last shape asked to be written to each file whose write has not
     /// landed yet, and how many of its writes are still queued.
     private static let pendingLock = NSLock()
@@ -148,6 +153,7 @@ enum Session {
         guard let entry = pending[file] else { return }
         pending[file] = entry.count > 1 ? (entry.shape, entry.count - 1) : nil
     }
+    #endif
 
     static func decoded(_ data: Data) throws -> Shape {
         #if PHANTOM_RUST
@@ -178,7 +184,11 @@ enum Session {
     /// queue, and a session handed to one on the way out may never reach
     /// the disk, so what is written inside `land` (the way out) is on disk
     /// before it returns, with everything queued before it.
+    #if PHANTOM_RUST
+    private static let writes = PhantomSaveQueue()
+    #else
     private static let writes = DispatchQueue(label: "yab.session", qos: .utility)
+    #endif
 
     /// Inside `land`: writes asked for with `now` wait for the disk.
     /// Touched on the main thread only.
@@ -225,33 +235,42 @@ enum Session {
     static func write(now: Bool = false, space: UUID? = nil, window: UUID? = nil, clearing source: UUID? = nil, _ shape: Shape) {
         let file = Session.file(space, window: window)
         let old = source.map { Session.file($0) }.flatMap { $0 == file ? nil : $0 }
-        let empty = Shape(tabs: [], active: 0)
-        asked(file, shape)
-        let put = { MainBudget.chunk("session.write") {
-            defer { landed(file) }
-            guard let data = try? encoded(shape) else { return }
+        let persist = { (row: Shape) -> Bool in MainBudget.chunk("session.write") {
+            guard let data = try? encoded(row) else { return false }
             guard (try? FileManager.default.createDirectory(
                 at: file.deletingLastPathComponent(), withIntermediateDirectories: true
-            )) != nil, (try? data.write(to: file, options: .atomic)) != nil else { return }
+            )) != nil, (try? data.write(to: file, options: .atomic)) != nil else { return false }
             // Do not publish an empty pending source. Until the copy has
             // landed it is still readable, and a newer queued source write
             // must keep its own pending value rather than be masked here.
-            if let old, let bytes = try? encoded(empty),
+            if let old, let bytes = try? encoded(Shape(tabs: [], active: 0)),
                (try? bytes.write(to: old, options: .atomic)) != nil, let source {
                 DispatchQueue.main.async { NotificationCenter.default.post(name: written, object: source) }
             }
             if window == nil {
                 DispatchQueue.main.async { NotificationCenter.default.post(name: written, object: space ?? Space.firstID) }
             }
+            return true
         } }
         // One after another, in the order they were asked for: a later write
         // never lands under an earlier one, however long each takes. `now`
         // means no debounce; it waits for the disk only on the way out.
-        if waits(now: now, main: Thread.isMainThread, landing: landing) {
+        let main = Thread.isMainThread
+        let wait = waits(now: now, main: main, landing: main ? landing : 0)
+        #if PHANTOM_RUST
+        writes.submit(file: file, shape: shape, recovery: old != nil, wait: wait, put: persist)
+        #else
+        asked(file, shape)
+        let put = {
+            defer { landed(file) }
+            _ = persist(shape)
+        }
+        if wait {
             writes.sync(execute: put)
         } else {
             writes.async(execute: put)
         }
+        #endif
     }
 
     /// A deleted space's, gone with it.

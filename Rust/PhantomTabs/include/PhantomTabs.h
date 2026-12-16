@@ -556,6 +556,12 @@ void phantom_arena_free(PhantomArena *);
 bool phantom_arena_sync(PhantomArena *, const PhantomArena *source);
 bool phantom_arena_covers(const PhantomArena *, const PhantomArena *source);
 intptr_t phantom_arena_style(PhantomArena *, uint64_t first, uint64_t second);
+// Start after a plain CSI m. Each end is an absolute input offset, including
+// any text printed with that style. Zero leaves dispatch to the caller.
+typedef struct { size_t end, length, ascii; uint64_t colons; uint16_t style; } PhantomStyledRun;
+size_t phantom_style_runs(const PhantomArena *, uint16_t style, const intptr_t *parameters, size_t count,
+                          uint64_t colons, const uint8_t *input, size_t size, size_t position,
+                          PhantomStyledRun *runs, size_t capacity);
 uint32_t phantom_arena_intern(PhantomArena *, const uint32_t *, size_t count);
 size_t phantom_arena_count(const PhantomArena *);
 // Borrow until the arena is released.
@@ -783,6 +789,46 @@ typedef struct { const PhantomPageName *name; double touched; bool here, loose; 
 typedef struct { size_t count; bool named; } PhantomPageMatches;
 // Output has six slots, three for this space and three for elsewhere.
 PhantomPageMatches phantom_open_pages(const PhantomOpenPage *, size_t, const uint8_t *, size_t, size_t *);
+
+// One append-only ASCII field edit. A replacement, deletion or change of
+// privacy scope starts a new walk. No tab pointer or query text is kept.
+typedef struct PhantomQueryWalk PhantomQueryWalk;
+PhantomQueryWalk *phantom_query_walk_new(void);
+void phantom_query_walk_free(PhantomQueryWalk *);
+PhantomPageMatches phantom_query_walk_match(PhantomQueryWalk *, const PhantomOpenPage *, size_t count,
+                                            const uint8_t *query, size_t length, size_t *six_slots);
+
+// One zero-initialized presentation clock per page, using media time.
+// 0 wake, 1 WebKit arrival, 2 Chromium arrival, 3 scroll,
+// 4 confirm color, 5 supersede confirmation.
+typedef struct {
+    double arrived, still, last_scroll, scroll_check, confirmation;
+    uint8_t step;
+    bool chromium;
+} PhantomPageUpdateState;
+typedef struct { double deadline; bool arrival, scroll, confirm; } PhantomPageUpdate;
+PhantomPageUpdate phantom_page_update(PhantomPageUpdateState *, uint8_t event, double now);
+// Premultiplied sRGB RGBA, sampled synchronously. NaN means no shade.
+double phantom_page_lightness(const uint8_t *rgba, size_t bytes);
+typedef struct { double red, green, blue; bool valid; } PhantomPageRGB;
+PhantomPageRGB phantom_page_tone(const uint8_t *rgba, size_t bytes, size_t width, size_t height);
+
+// Requests borrow the exact destination file key. The caller serializes all
+// access and retains the native row for each ticket through its batch.
+typedef struct PhantomSaves PhantomSaves;
+typedef struct { uint64_t ticket; bool schedule; } PhantomSaveOffer;
+typedef struct { uint64_t ticket; bool first; } PhantomSaveStep;
+PhantomSaves *phantom_saves_new(void);
+void phantom_saves_free(PhantomSaves *);
+PhantomSaveOffer phantom_saves_offer(PhantomSaves *, const uint8_t *key, size_t size, bool isolated);
+uint64_t phantom_saves_pending(const PhantomSaves *, const uint8_t *key, size_t size);
+void phantom_saves_seal(PhantomSaves *);
+// Take one batch per scheduled callback. Each first step starts a file.
+// Remaining steps for that file are used only if its newer writes fail.
+size_t phantom_saves_count(const PhantomSaves *);
+size_t phantom_saves_take(PhantomSaves *, PhantomSaveStep *, size_t capacity);
+void phantom_saves_finished(PhantomSaves *, const uint8_t *key, size_t size, uint64_t ticket);
+
 typedef struct PhantomSavedNames PhantomSavedNames;
 PhantomSavedNames *phantom_saved_names(const uint8_t *, size_t, const size_t *ends, size_t count);
 void phantom_saved_names_free(PhantomSavedNames *);

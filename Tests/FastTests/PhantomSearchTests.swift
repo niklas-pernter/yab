@@ -83,6 +83,71 @@ struct PhantomSearchTests {
         #expect(!PhantomTabName.matches("project", in: browser, pool: [(browser, replacement, nil)]).named)
     }
 
+    @Test func fieldReusesOnlyAppendOnlyQueriesAndUsesTheCurrentRowEveryTime() {
+        let browser = window()
+        defer { close(browser) }
+        var entries = pool(browser, count: 48)
+        let query = browser.query
+        func check(_ text: String) {
+            query.typed = text
+            let needle = text.trimmingCharacters(in: .whitespaces).lowercased()
+            let walk = query.openPageWalk(privately: false)
+            walk.begin(capacity: entries.count)
+            for entry in entries {
+                walk.append(entry.tab, space: entry.space, here: entry.space == nil, needle: needle)
+            }
+            let result = walk.finish(needle)
+            let expected = browser.swiftPageMatches(needle, pool: entries)
+            #expect(result.named == expected.named)
+            #expect(result.rows.map(\.tab) == expected.rows.map(\.tab))
+            #expect(result.rows.map(\.space) == expected.rows.map(\.space))
+            #expect(result.rows.map(\.key) == expected.rows.map(\.key))
+        }
+        check("S")
+        let first = query.pageWalk
+        check("Se")
+        check("Ses")
+        entries[0].tab.name = "Session 0"
+        entries[1].tab.touch(at: Date(timeIntervalSince1970: 500))
+        entries[3].space = nil
+        check("Ses")
+        entries.reverse()
+        check("Session ")
+        check("Session 1")
+        #expect(query.pageWalk === first)
+        check("Session")
+        #expect(query.pageWalk !== first)
+        let before = query.pageWalk
+        check("fixture")
+        #expect(query.pageWalk !== before)
+        let normal = query.pageWalk
+        let privateWalk = query.openPageWalk(privately: true)
+        #expect(privateWalk !== normal)
+        query.typed = "fixtureé"
+        #expect(query.pageWalk == nil)
+        check("/")
+        check("/ses")
+        query.typed = ""
+        #expect(query.pageWalk == nil)
+    }
+
+    @Test func aFinishedPassReleasesNamesBeforeTheNextKey() {
+        let browser = window()
+        defer { close(browser) }
+        let item = pool(browser, count: 1)[0]
+        browser.query.typed = "inbox"
+        let walk = browser.query.openPageWalk(privately: false)
+        walk.begin(capacity: 1)
+        walk.append(item.tab, space: nil, here: true, needle: "inbox")
+        _ = walk.finish("inbox")
+        weak var name = item.tab.fieldName
+        #expect(name != nil)
+        item.tab.fieldName = nil
+        #expect(name == nil)
+        browser.editing = false
+        #expect(browser.query.pageWalk == nil)
+    }
+
     @Test func savedNamesMatchTreeOrderAndDeduplicateAfterMatching() {
         let first = Bookmark(title: "Project Café", url: "https://www.docs.test/")
         var later = first

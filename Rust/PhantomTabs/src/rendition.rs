@@ -151,6 +151,51 @@ impl Rendition {
     }
 }
 
+// Match the pinned SwiftTerm InternedAttributeKey, including the presence
+// bit that distinguishes a missing underline color from a default one.
+const COLOR_MASK: u64 = (1 << 26) - 1;
+impl Color {
+    fn key(self, old: u64, presence: u64) -> u64 {
+        match self.kind {
+            1 => 0,
+            2 => presence | (2 << 24) | u64::from(self.r),
+            3 => {
+                presence
+                    | (3 << 24)
+                    | (u64::from(self.r) << 16)
+                    | (u64::from(self.g) << 8)
+                    | u64::from(self.b)
+            }
+            _ => old,
+        }
+    }
+}
+
+pub(super) fn cached_key(
+    [base, line]: [u64; 2],
+    params: &[isize],
+    colons: u64,
+) -> Option<[u64; 2]> {
+    let edit = Rendition {
+        style: (base >> 52) as u8,
+        underline: (base >> 60) as u8,
+        ..Rendition::default()
+    }
+    .apply(params, colons);
+    let background = (base >> 26) & COLOR_MASK;
+    // A background change also rebuilds the native erase cells.
+    if edit.background.key(background, 0) != background {
+        return None;
+    }
+    Some([
+        edit.foreground.key(base & COLOR_MASK, 0)
+            | (background << 26)
+            | (u64::from(edit.style) << 52)
+            | (u64::from(edit.underline) << 60),
+        edit.line.key(line, 1 << 26),
+    ])
+}
+
 /// # Safety
 /// Borrow count initialized CSI parameters for this call.
 #[no_mangle]

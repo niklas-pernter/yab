@@ -88,6 +88,11 @@ restores history and opens the address separately only if needed.
 - The [floating video window](../Rust/PhantomTabs/src/media_polls.rs)
   has separate pending reads for progress, captions, chapters and subtitle
   tracks. A late answer cannot clear a newer request.
+- [Page updates](../Rust/PhantomTabs/src/page_updates.rs) share one timer
+  per tab for navigation, scroll settling and color confirmation. When
+  several deadlines pass together, the host requests one sample. Rust
+  measures brightness and groups similar colors directly from sRGB bytes.
+  WebKit supplies the snapshot and macOS converts its color space.
 
 ## Ownership
 

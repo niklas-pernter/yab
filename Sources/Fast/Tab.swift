@@ -448,7 +448,9 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         goSerial &+= 1
         heldWrites = nil
         holdTurn &+= 1
+        #if !PHANTOM_RUST
         retoneArrival &+= 1
+        #endif
         toneGate.invalidate()
         discard()
         // WebKit configurations can share a content controller with a popup.
@@ -1011,6 +1013,9 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         if deferToneUntilVisible() { return }
         reshade(web, fresh: fresh)
         guard color else { return }
+        #if PHANTOM_RUST
+        toneReads?.supersede()
+        #endif
         let ticket = toneGate.begin()
         web.run(Tone.probe, in: .yab, gesture: false) { [weak self, weak web] result in
             MainActor.assumeIsolated {
@@ -1027,10 +1032,17 @@ final class Tab: ObservableObject, Identifiable, Relaying {
                     if self.toneGate.offer(color, ticket: ticket, now: CACurrentMediaTime()) {
                         if self.tone != color { self.tone = color }
                     } else if !confirming {
+                        #if PHANTOM_RUST
+                        self.pageReads.confirm { [weak self, weak web] in
+                            guard let self, let web else { return false }
+                            return self.builtPage === web && self.toneGate.current(ticket)
+                        }
+                        #else
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self, weak web] in
                             guard let self, let web, self.builtPage === web, self.toneGate.current(ticket) else { return }
                             self.retone(fresh: true, confirming: true)
                         }
+                        #endif
                     }
                 }
                 if let color = read.color { offer(color); return }
@@ -1052,6 +1064,10 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     /// covers all of those changes without painting an invisible page.
     private func deferToneUntilVisible() -> Bool {
         guard Store.phantom, let page = builtPage?.webKit, page.window == nil else { return false }
+        #if PHANTOM_RUST
+        // One fresh read on attach replaces all outstanding deadlines.
+        if toneReads != nil { toneReads = nil }
+        #endif
         if page.pendingTone == nil {
             page.pendingTone = { [weak self, weak page] in
                 guard let self, let page, self.builtPage === page else { return }
@@ -1065,6 +1081,10 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     /// drawing: one look too early wears the page before it. A page already scrolled
     /// away from its top keeps the color it was given there.
     func retoneAsItSettles() {
+        #if PHANTOM_RUST
+        guard !deferToneUntilVisible(), let web = builtPage else { return }
+        pageReads.update(web.engine == .chromium ? .chromium : .webKit)
+        #else
         retoneArrival += 1
         if deferToneUntilVisible() { return }
         let arrival = retoneArrival
@@ -1075,6 +1095,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
                 self.retone(fresh: true, color: self.tone == nil || self.lastY <= 1)
             }
         }
+        #endif
     }
 
     /// How light the page is, all of what shows of it, read off a picture
@@ -1141,6 +1162,9 @@ final class Tab: ObservableObject, Identifiable, Relaying {
             return true
         }
         guard drawn else { return nil }
+        #if PHANTOM_RUST
+        return PhantomPageUpdates.lightness(bytes)
+        #else
         var sum = 0, cover = 0
         for i in stride(from: 0, to: bytes.count, by: 4) {
             sum += 299 * Int(bytes[i]) + 587 * Int(bytes[i + 1]) + 114 * Int(bytes[i + 2])
@@ -1149,6 +1173,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         // Premultiplied: the colors over the cover they have.
         guard cover * 2 >= w * h * 255 else { return nil }
         return CGFloat(sum) / CGFloat(cover * 1000)
+        #endif
     }
 
     /// A destination's metadata must not inherit the previous document's
@@ -1285,6 +1310,20 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         shades[host] = nil
         shades[host.hasPrefix("www.") ? String(host.dropFirst(4)) : "www." + host] = nil
     }
+    #if PHANTOM_RUST
+    @ObservationIgnored private var toneReads: PhantomPageReads?
+
+    private var pageReads: PhantomPageReads {
+        if let toneReads { return toneReads }
+        let reads = PhantomPageReads { [weak self] arrival, confirmed in
+            guard let self else { return }
+            let color = arrival && (self.tone == nil || self.lastY <= 1)
+            self.retone(fresh: arrival || confirmed, color: color || confirmed, confirming: confirmed && !color)
+        }
+        toneReads = reads
+        return reads
+    }
+    #else
     /// A look at how light the page is, on its way after a scroll. Its
     /// color stays what it was given as it arrived (feedback #334).
     @ObservationIgnored private var retoning = false
@@ -1311,6 +1350,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     /// Which arrival the looks after it belong to: a newer page's own
     /// looks take over, an older page's left over say nothing.
     @ObservationIgnored private var retoneArrival = 0
+    #endif
     @ObservationIgnored private var toneGate = PageToneGate()
 
     /// Remembered for the site, not for the tab: setting a paper's type to
@@ -3296,7 +3336,11 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         standingAtFailure = false
         if videoOpening.navigationStarted() { built?.endVideoOpening() }
         toneGate.invalidate()
+        #if PHANTOM_RUST
+        toneReads = nil
+        #else
         retoneArrival &+= 1
+        #endif
         holdNavigation()
         documentPiP.close()
         webKitOnly("WebKit native page state", build: false)?.cancelSwipe()
@@ -3314,6 +3358,9 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     func navigationCommitted(_ navigation: PageNavigation?, behind: Bool = false) {
         documentMetadataCommitted()
         toneGate.invalidate()
+        #if PHANTOM_RUST
+        toneReads?.supersede()
+        #endif
         stepEnded(committed: true)
         steppedAgain = nil
         arrival = Arrival(woken: waking, outOfWindow: builtPage?.window == nil, behind: behind)
@@ -3618,11 +3665,19 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         // was, they took the page's frames on a
         // scrolled YouTube watch page (#243, evals/youtube-scroll).
         if !LinkGap.cut("tone") {
+            #if PHANTOM_RUST
+            if let toneReads {
+                toneReads.update(.scroll)
+            } else if builtPage != nil, !deferToneUntilVisible() {
+                pageReads.update(.scroll)
+            }
+            #else
             retoneStill = CACurrentMediaTime() + Tab.retoneSettle
             if !retoning {
                 retoning = true
                 retoneWhenStill(in: Tab.retoneSettle)
             }
+            #endif
         }
         if depthTo == nil, Date() > depthHeld {
             let now = ceiling > 1 && y > 1 ? (min(1, y / ceiling) * 100).rounded() / 100 : nil
@@ -4818,6 +4873,9 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     }
 
     private func discard() {
+        #if PHANTOM_RUST
+        toneReads = nil
+        #endif
         sleepAttempt = nil
         if let sleeping = sleepingChromium {
             sleepingChromium = nil
@@ -5398,7 +5456,12 @@ extension Tab: PageStateEvents {
                 self.retitle()
             }
         case .url(let value):
-            if value != engineURL { toneGate.invalidate() }
+            if value != engineURL {
+                toneGate.invalidate()
+                #if PHANTOM_RUST
+                toneReads?.supersede()
+                #endif
+            }
             // Reset at receipt time, before the new document's title event.
             // A held URL write may run after that title has already arrived.
             if awaitingDocumentMetadata, let fresh = value, fresh.absoluteString != "about:blank",

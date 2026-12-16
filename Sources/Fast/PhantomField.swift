@@ -63,33 +63,13 @@ final class PhantomTabName {
 
     @MainActor static func matches(_ needle: String, in browser: Browser,
                                    pool: [(owner: Browser, tab: Tab, space: UUID?)]) -> (rows: [Suggestion], named: Bool) {
-        var pages: [PhantomOpenPage] = []
-        var names: [PhantomTabName] = []
-        var slots: [Int] = []
-        pages.reserveCapacity(pool.count)
-        names.reserveCapacity(pool.count)
-        slots.reserveCapacity(pool.count)
-        for (slot, item) in pool.enumerated() {
-            guard let url = item.tab.address else { continue }
-            let name = current(item.tab, url: url)
+        let walk = PhantomQueryWalk()
+        walk.begin(capacity: pool.count)
+        for item in pool {
             let here = item.space == nil && (item.owner === browser || item.owner.spaceID == browser.spaceID)
-            names.append(name)
-            slots.append(slot)
-            pages.append(PhantomOpenPage(name: name.handle, touched: item.tab.touched.timeIntervalSinceReferenceDate,
-                                         here: here, loose: name.unicodeAddress?.contains(needle) ?? false))
+            walk.append(item.tab, space: item.space, here: here, needle: needle)
         }
-        var hits = [Int](repeating: 0, count: 6)
-        let query = Array(needle.utf8)
-        let result = withExtendedLifetime(names) {
-            phantom_open_pages(pages, pages.count, query, query.count, &hits)
-        }
-        let rows = hits.prefix(result.count).map { slot in
-            let item = pool[slots[slot]]
-            let name = names[slot]
-            return Suggestion(key: name.label, title: Tab.place(name.url), url: name.url,
-                              kind: .open, tab: item.tab.id, space: item.space)
-        }
-        return (rows, result.named)
+        return walk.finish(needle)
     }
 }
 

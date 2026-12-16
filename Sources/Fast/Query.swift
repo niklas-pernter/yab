@@ -16,8 +16,27 @@ import PhantomTabs
 @MainActor
 final class Query: ObservableObject {
     var pasteStyleTarget = PasteStyleTarget()
+    #if PHANTOM_RUST
+    var pageWalk: PhantomQueryWalk?
+
+    func openPageWalk(privately: Bool) -> PhantomQueryWalk {
+        if let pageWalk, !pageWalk.collecting, pageWalk.privately == privately { return pageWalk }
+        let fresh = PhantomQueryWalk(privately: privately)
+        pageWalk = fresh
+        return fresh
+    }
+    #endif
     @Published var typed = "" {
-        didSet { if typed != oldValue { unpick() } }
+        didSet {
+            #if PHANTOM_RUST
+            // ASCII trimming and lowercasing preserve this prefix. Editing
+            // anywhere else must reconsider earlier rejected pages.
+            if pageWalk != nil, typed.isEmpty || !typed.utf8.starts(with: oldValue.utf8) || !PhantomField.supports(typed) {
+                pageWalk = nil
+            }
+            #endif
+            if typed != oldValue { unpick() }
+        }
     }
     /// A selection command's answer is what the field shows (FieldAnswer),
     /// the field itself taking a follow-up.

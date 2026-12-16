@@ -61,6 +61,15 @@ final class CellArena {
         return UInt16(id)
     }
 
+    func styleRuns(from style: UInt16, first: PhantomParserEvent,
+                   input: UnsafeBufferPointer<UInt8>, position: Int,
+                   runs: inout [PhantomStyledRun]) -> Int {
+        if runs.isEmpty { runs = Array(repeating: PhantomStyledRun(), count: 32) }
+        let capacity = runs.count
+        return phantom_style_runs(raw, style, first.parameters, first.count, first.colons,
+                                  input.baseAddress, input.count, position, &runs, capacity)
+    }
+
     func intern(grapheme scalars: [UInt32]) -> UInt32? {
         let id = scalars.withUnsafeBufferPointer { phantom_arena_intern(raw, $0.baseAddress, $0.count) }
         return id == 0 ? nil : id

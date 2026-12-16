@@ -1150,6 +1150,9 @@ final class Browser: NSObject, ObservableObject, Relaying {
             if !editing { searchSuggestions.update(nil, engine: searchEngine.engine) {} }
             // The field raised again asks anew, whatever it last said.
             if !editing { query.answered = nil }
+            #if PHANTOM_RUST
+            if !editing { query.pageWalk = nil }
+            #endif
             if !editing, fieldGuest != nil { fieldGuest = nil; fieldHost = nil }
             if editing, fieldPutAway { fieldPutAway = false }
         }
@@ -7912,7 +7915,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // the things the app does and the pages of its settings that the
         // words name, then, if it can't be a place, a search. One field
         // for all of it: ⌘T, then whatever you meant.
-        let openMatches = MainBudget.chunk("field.open") { openPageMatches(matching: typed) }
+        let openMatches = MainBudget.chunk("field.open") { openPageMatches(matching: typed, field: true) }
         let open = openMatches.rows
         let already = Set(open.filter { automaticOpenPage($0) }.compactMap { $0.url.map(History.key(for:)) })
         // Bookmarks among the places, as a Chromium browser's and Safari's fields
@@ -8429,7 +8432,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// A word of a page's name or site can hold off inline history completion.
     /// A loose URL substring (x in /fixture) must not hide the actual x.com
     /// destination, nor let history jump above genuinely named saved pages.
-    private func openPageMatches(matching typed: String) -> (rows: [Suggestion], named: Bool) {
+    private func openPageMatches(matching typed: String, field: Bool = false) -> (rows: [Suggestion], named: Bool) {
         let needle = typed.trimmingCharacters(in: .whitespaces).lowercased()
         guard !needle.isEmpty else { return ([], false) }
         let privately = privateBrowsing
@@ -8439,9 +8442,27 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // window's own tab for it, not another window's (KeptEverywhere.swift).
         var keys = Set<UUID>()
         var pool: [(owner: Browser, tab: Tab, space: UUID?)] = []
+        #if PHANTOM_RUST
+        let walk = field && PhantomField.supports(typed) ? query.openPageWalk(privately: privately) : nil
+        walk?.begin(capacity: tabs.count)
+        #endif
+        func eligible(_ owner: Browser, _ tab: Tab) -> Bool {
+            (owner !== self || tab.id != activeID) && !tab.isBlank && tab.shy == privately && !Agents.shared.sealed(tab)
+        }
+        func collect(_ owner: Browser, _ tab: Tab, _ space: UUID?) {
+            #if PHANTOM_RUST
+            if let walk {
+                guard eligible(owner, tab), asked != .split || splitTakes(tab) else { return }
+                let here = space == nil && (owner === self || owner.spaceID == spaceID)
+                walk.append(tab, space: space, here: here, needle: needle)
+                return
+            }
+            #endif
+            pool.append((owner, tab, space))
+        }
         for owner in [self] + windows.filter({ $0 !== self }) {
             for tab in owner.tabs where seen.insert(tab.id).inserted && (!owner.listed(tab) || keys.insert(KeptEverywhere.key(tab)).inserted) {
-                pool.append((owner, tab, nil))
+                collect(owner, tab, nil)
             }
             // Mail's row and the shared pins' aside, as ⌃Tab leaves them (a
             // shared pin is in the row on screen already). Split View's
@@ -8450,20 +8471,23 @@ final class Browser: NSObject, ObservableObject, Relaying {
             for space in owner.spaces where space.id != owner.spaceID {
                 for tab in owner.parked[space.id]?.tabs ?? [] where !tab.bench && tab.guest == nil && seen.insert(tab.id).inserted
                     && (!owner.listed(tab) || keys.insert(KeptEverywhere.key(tab)).inserted) {
-                    pool.append((owner, tab, space.id))
+                    collect(owner, tab, space.id)
                 }
             }
         }
-        let eligible = pool
-            .filter { owner, tab, _ in (owner !== self || tab.id != activeID) && !tab.isBlank && tab.shy == privately && !Agents.shared.sealed(tab) }
+        #if PHANTOM_RUST
+        if let walk { return walk.finish(needle) }
+        #endif
+        let candidates = pool
+            .filter { owner, tab, _ in eligible(owner, tab) }
             // Split View's field: only the ones that can go beside the page.
             .filter { _, tab, _ in asked != .split || splitTakes(tab) }
         #if PHANTOM_RUST
         if PhantomField.supports(needle) {
-            return PhantomTabName.matches(needle, in: self, pool: eligible)
+            return PhantomTabName.matches(needle, in: self, pool: candidates)
         }
         #endif
-        return swiftPageMatches(needle, pool: eligible)
+        return swiftPageMatches(needle, pool: candidates)
     }
 
     func swiftPageMatches(_ needle: String, pool: [(owner: Browser, tab: Tab, space: UUID?)]) -> (rows: [Suggestion], named: Bool) {
