@@ -60,14 +60,21 @@ extension Browser {
 
     /// The pins as the grid has them, a pinned pair one cell.
     var gridPins: [Tab] {
+        #if PHANTOM_RUST
+        if let pins = browserCore.gridPins(in: tabs, pairs: pairs) { return pins }
+        #endif
         guard !pairs.isEmpty else { return tabs.filter { $0.pin != nil } }
         return tabs.filter { $0.pin != nil && !pinTucked($0) }
     }
 
     /// How many cells the grid has: the pins, a pinned pair one.
     var pinCellCount: Int {
+        #if PHANTOM_RUST
+        return browserCore.pinCellCount(in: tabs, pairs: pairs)
+        #else
         guard !pairs.isEmpty else { return pinnedCount }
         return pinnedCount - pairs.filter { pinPair(of: $0.first) != nil }.count
+        #endif
     }
 
     /// The pair on screen when `id` is in front: its pair, unless that is
@@ -104,19 +111,24 @@ extension Browser {
 
     /// The pair with each pin's copy in it swapped for the pin itself, on
     /// screen in the copy's place, the copy closed: no page pinned twice.
-    private func pinsInPlace(of pair: Pair) -> Pair {
+    private func pinsInPlace(of pair: Pair) -> Pair? {
         let swaps = [pair.first, pair.second].compactMap { id in tab(id: id).flatMap { copy in pinHome(of: copy).map { (copy, $0) } } }
-        guard !swaps.isEmpty, let index = pairs.firstIndex(of: pair) else { return pair }
+        guard !swaps.isEmpty else { return pair }
         settleNow()
+        guard let index = pairs.firstIndex(of: pair) else { return nil }
         var next = pair
         for (copy, home) in swaps {
             if next.first == copy.id { next.first = home.id } else { next.second = home.id }
         }
         let front = swaps.first { $0.0.id == activeID }
+        #if PHANTOM_RUST
+        guard let row = PhantomPinGrid.copies(swaps, in: self) else { return nil }
+        #else
         var row = tabs.filter { tab in !swaps.contains { $0.1 === tab } }
         for (copy, home) in swaps {
             if let at = row.firstIndex(where: { $0 === copy }) { row.insert(home, at: at) }
         }
+        #endif
         // The row and the pair set together, as `replace` sets them.
         splitBook.keeping = true
         splitBook.staging = true
@@ -142,8 +154,8 @@ extension Browser {
     func pinPair(_ pair: Pair, cell: Int? = nil) {
         if startsArranging { return arranging { pinPair(pair, cell: cell) } }
         guard canPinPair(pair) else { return }
-        let pair = pinsInPlace(of: pair)
-        guard let a = tab(id: pair.first), let b = tab(id: pair.second) else { return }
+        guard let pair = pinsInPlace(of: pair),
+              let a = tab(id: pair.first), let b = tab(id: pair.second) else { return }
         // Shared with every space only when both can be: a pair is one
         // square, in one place.
         let shared = showsShared(spaceID) && Browser.sharable(a) && Browser.sharable(b)
@@ -161,15 +173,7 @@ extension Browser {
         }
         // At the end of the pins, or of the shared ones for a shared pair,
         // the first on the left.
-        var row = tabs.filter { $0.id != a.id && $0.id != b.id }
-        let pins = row.prefix { $0.pin != nil }.count
-        let sharedEnd = row.prefix { $0.everywhere != nil }.count
-        var at = shared ? sharedEnd : pins
-        if let cell {
-            at = Self.pinRow(forCell: cell, in: row, pins: pins, grid: gridPins)
-            if showsShared(spaceID) { at = shared ? min(at, sharedEnd) : max(at, sharedEnd) }
-        }
-        row.insert(contentsOf: [a, b], at: at)
+        let row = placingPins(a, b, pin: true, shared: shared, cell: cell)
         if cell == nil { pinGrowing = a.id }
         lay(row)
         writeSession(now: true)
@@ -189,9 +193,7 @@ extension Browser {
             tab.pin = nil
             tab.everywhere = nil
         }
-        var row = tabs.filter { $0.id != a.id && $0.id != b.id }
-        row.insert(contentsOf: [a, b], at: min(keptEnd, row.count))
-        lay(row)
+        lay(placingPins(a, b, pin: false))
         restage()
         writeSession(now: true)
     }
@@ -269,6 +271,9 @@ extension Browser {
     /// The pairs pinned as one among `pins`, from the row on screen and
     /// the shared pins put aside, for their file.
     func pinPairs(among pins: [Tab]) -> [Pair] {
+        #if PHANTOM_RUST
+        return PhantomPinGrid.members(of: pins, pairs: pairs + (parked[Space.pinsID]?.pairs ?? []))
+        #else
         let ids = Set(pins.filter { $0.pin != nil }.map(\.id))
         var seen = Set<Tab.ID>()
         return (pairs + (parked[Space.pinsID]?.pairs ?? [])).filter { pair in
@@ -276,6 +281,29 @@ extension Browser {
             seen.formUnion([pair.first, pair.second])
             return true
         }
+        #endif
+    }
+
+    private func placingPins(_ a: Tab, _ b: Tab, pin: Bool, shared: Bool = false, cell: Int? = nil) -> [Tab] {
+        #if PHANTOM_RUST
+        if let row = PhantomPinGrid.place(a, b, in: self, pin: pin, shared: shared, cell: cell) { return row }
+        #endif
+        var row = tabs.filter { $0.id != a.id && $0.id != b.id }
+        let at: Int
+        if pin {
+            let pins = row.prefix { $0.pin != nil }.count
+            let sharedEnd = row.prefix { $0.everywhere != nil }.count
+            if let cell {
+                let target = Self.pinRow(forCell: cell, in: row, pins: pins, grid: gridPins)
+                at = showsShared(spaceID) ? (shared ? min(target, sharedEnd) : max(target, sharedEnd)) : target
+            } else {
+                at = shared ? sharedEnd : pins
+            }
+        } else {
+            at = min(keptEnd, row.count)
+        }
+        row.insert(contentsOf: [a, b], at: at)
+        return row
     }
 
     /// Where in `row` a square put in at the grid's cell `cell` stands:
@@ -289,10 +317,14 @@ extension Browser {
     /// The row index a pin dragged to cell `cell` of the grid goes to, a
     /// pinned pair taking two places in the row and one cell.
     func pinRow(forCell cell: Int, moving tab: Tab, from: Int) -> Int {
+        #if PHANTOM_RUST
+        return browserCore.pinTarget(in: tabs, pairs: pairs, cell: cell, from: from)
+        #else
         let grid = gridPins
         guard grid.indices.contains(cell), let at = tabs.firstIndex(where: { $0.id == grid[cell].id }) else { return cell }
         // Going later, past a pair: after both of it.
         if cell > from, pinMate(of: grid[cell]) != nil { return at + 1 }
         return at
+        #endif
     }
 }

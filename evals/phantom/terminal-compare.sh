@@ -1,12 +1,18 @@
 #!/bin/bash
 # Keep the same pinned SwiftTerm, Rust parsers and compiler settings on
-# both sides. Compare status storage by default, printing with --grid, or screen edits with --screen.
+# both sides. Compare status storage by default, printing with --grid,
+# screen edits with --screen or scrollback layout with --resize.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 out=build/phantom-scheduling/terminal-compare
 reference=--reference-store
 measure=--measure
-if [ "${1:-}" = --screen ]; then
+if [ "${1:-}" = --resize ]; then
+    shift
+    out="$out-resize"
+    reference=--reference-resize
+    measure=--resize
+elif [ "${1:-}" = --screen ]; then
     shift
     out="$out-screen"
     reference=--reference-screen
@@ -36,7 +42,12 @@ if [ "${1:-}" != --skip-build ]; then
             -vfsoverlay "$config" -emit-module -emit-module-path "$dir/SwiftTerm.swiftmodule" \
             -emit-object @"$list" -o "$dir/SwiftTerm.o"
         symbols="$(nm -u "$dir/SwiftTerm.o" | awk '/^_phantom_/ { print $1 }' | sort)"
-        expected="_phantom_parser_new _phantom_parser_free _phantom_parser_next _phantom_parser_finish _phantom_sgr _phantom_motion _phantom_wrap_back _phantom_tab_stop _phantom_ring _phantom_scan _phantom_status"
+        expected="_phantom_parser_new _phantom_parser_free _phantom_parser_next _phantom_parser_finish _phantom_sgr _phantom_motion _phantom_wrap_back _phantom_tab_stop _phantom_ring _phantom_status"
+        # The parser supplies the ASCII prefix. Whole-module optimization
+        # can eliminate the separate scanner used by direct print callers.
+        if grep -Fxq _phantom_scan <<< "$symbols"; then
+            expected="$expected _phantom_scan"
+        fi
         if [ "$mode" = after ] || [ "$reference" != --reference-store ]; then
             expected="$expected _phantom_reports_clear _phantom_reports_free _phantom_reports_new _phantom_reports_replace"
         fi
@@ -45,6 +56,9 @@ if [ "${1:-}" != --skip-build ]; then
             expected="$expected _phantom_arena_new _phantom_arena_snapshot _phantom_arena_free _phantom_arena_sync _phantom_arena_covers"
             expected="$expected _phantom_arena_style _phantom_arena_intern _phantom_arena_count _phantom_arena_cluster"
             expected="$expected _phantom_cells_new _phantom_cells_free _phantom_cells_fill _phantom_cells_copy _phantom_cells_any _phantom_cells_seam _phantom_cells_shift"
+        fi
+        if [ "$mode" = after ] || { [ "$reference" != --reference-grid ] && [ "$reference" != --reference-resize ]; }; then
+            expected="$expected _phantom_resize_rows _phantom_reflow_compact _phantom_reflow_insert _phantom_reflow_layout _phantom_reflow_seams"
         fi
         if [ "$mode" = after ] || { [ "$reference" != --reference-grid ] && [ "$reference" != --reference-screen ]; }; then
             expected="$expected _phantom_advance_line _phantom_line_shift _phantom_rotate_lines _phantom_shift_columns _phantom_erase_protected"
@@ -60,7 +74,7 @@ if [ "${1:-}" != --skip-build ]; then
     cmp "$out/before/replay.txt" "$out/after/replay.txt"
 fi
 if [ "${1:-}" = --build-only ]; then exit 0; fi
-if [ "$measure" = --grid ] || [ "$measure" = --screen ]; then
+if [ "$measure" != --measure ]; then
     exec python3 -B evals/phantom/terminal-pairs.py "$out/before/test" "$out/after/test" "$measure"
 fi
 for mode in before after after before; do

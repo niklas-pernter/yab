@@ -309,7 +309,7 @@ extension Browser {
         }
         #if PHANTOM_RUST
         return PhantomTabPolicy.relief(able, recent: used, now: now,
-                                       reason: { awake(because: $0) }, weight: weight)
+                                       reason: { PhantomSleepPolicy.reason(in: self, tab: $0, sweep: true) }, weight: weight)
         #else
         let older = able.filter { !used.contains($0.id) }
         func heaviestOf(_ some: [Tab]) -> Tab? {
@@ -365,7 +365,7 @@ extension Browser {
         #if PHANTOM_RUST
         let due = browserCore.due(in: self, now: now, wait: wait, pressure: false, excluding: used)
             ?? PhantomTabPolicy.idle(tabs + parkedTabs, recent: used, wait: wait, now: now)
-        return due.filter { awake(because: $0) == nil }
+        return due.filter { PhantomSleepPolicy.reason(in: self, tab: $0, sweep: true) == nil }
         #else
         return (tabs + parkedTabs)
             .filter { $0.idle(at: now) >= wait && !$0.revisited && !used.contains($0.id) && awake(because: $0) == nil }
@@ -375,9 +375,18 @@ extension Browser {
 
     private static var notedChromiumSleep = false
 
+    static func noteUnavailableActivity() {
+        guard !notedChromiumSleep else { return }
+        notedChromiumSleep = true
+        print("YAB_PAGE_UNAVAILABLE chromium automatic sleep: capture and draft activity are not verified")
+    }
+
     /// Why a tab has to stay awake, nil when nothing keeps it. A waived
     /// reason is skipped here so it cannot hide another protection.
     func awake(because tab: Tab, forAgentReload: Bool = false, waiving: Set<String> = []) -> String? {
+        #if PHANTOM_RUST
+        return PhantomSleepPolicy.reason(in: self, tab: tab, agentReload: forAgentReload, waiving: waiving)
+        #else
         if tab.id == activeID, !waiving.contains("on screen") { return "on screen" }
         if stagePair?.contains(tab.id) == true { return "on screen, beside the tab in front" }
         if tab.isBlank { return "blank" }
@@ -401,20 +410,13 @@ extension Browser {
         // in a small window, and still at its sign-in (Tab.waits): the
         // answer comes back to a page that is gone.
         let opened: (Tab) -> Bool = { $0.opener == tab.id && $0.waits(for: tab) }
-        #if PHANTOM_RUST
-        let waiting = browserCore.waitingChild(of: tab.id, in: tabs, matches: opened)
-        #else
         let waiting = tabs.contains(where: opened)
-        #endif
         if waiting || outside.contains(where: opened) { return "a window it opened is still open" }
         // Audible and native discard are now available on own CEF. They
         // do not establish screen capture/PiP or authenticated draft safety.
         if page.engine == .chromium,
            (page as? any PageSleepActivity)?.sleepActivityUnavailable != false {
-            if !Self.notedChromiumSleep {
-                Self.notedChromiumSleep = true
-                print("YAB_PAGE_UNAVAILABLE chromium automatic sleep: capture and draft activity are not verified")
-            }
+            Self.noteUnavailableActivity()
             return "page activity unavailable"
         }
         // An agent's tab is its to read, after everything above that keeps
@@ -441,6 +443,7 @@ extension Browser {
         // out of sight is exactly where they matter.
         if !waiving.contains("may send notifications"), SiteNotices.allowed(tab) { return "may send notifications" }
         return nil
+        #endif
     }
 
     /// Asks the page whether it holds anything typed, pictures it, then lets
@@ -486,16 +489,19 @@ extension Browser {
         let visitsAtRequest = tab.visits
         let keeps = { [weak self] (tab: Tab) -> String? in
             guard let self else { return "page changed" }
+            #if PHANTOM_RUST
+            let visit = PhantomSleepPolicy.visit(in: self, tab: tab, page: page, revision: revision,
+                idle: reason == .idle, manual: byHand, front: requestedVisit != nil, visits: visitsAtRequest)
+            if visit == .changed { return "page changed" }
+            var skipped = waiving
+            if visit == .manualFront { skipped.insert("on screen") }
+            if let protected = self.awake(because: tab, waiving: skipped) { return protected }
+            return visit == .returned ? "visited while checking sleep" : nil
+            #else
             if let owner = tab.delegate as? Browser, owner !== self { return "page changed" }
             if let page {
                 guard !tab.gone, tab.builtPage === page, tab.engineNavigationRevision == revision else { return "page changed" }
             }
-            #if PHANTOM_RUST
-            if reason == .idle && (self.stoppedWatching || !self.prefs.sleepsTabs || tab.gone ||
-                                   tab.engineNavigationRevision != revision || tab.revisited) {
-                return "page changed"
-            }
-            #endif
             var skipped = waiving
             if let requestedVisit, tab.visits == requestedVisit { skipped.insert("on screen") }
             if let reason = self.awake(because: tab, waiving: skipped) { return reason }
@@ -503,6 +509,7 @@ extension Browser {
             // replies from before a return cannot put the document just used down.
             if !byHand, tab.visits != visitsAtRequest { return "visited while checking sleep" }
             return nil
+            #endif
         }
         if let reason = keeps(tab) {
             done?(reason)
@@ -530,6 +537,16 @@ extension Browser {
         }
         tab.unsaved(within: Self.pageAnswer) { [weak self, weak tab] typed in
             guard let self, let tab else { return }
+            #if PHANTOM_RUST
+            let reply = PhantomSleepPolicy.reply(typed: typed, draft: tab.draft, urgent: urgent, deaf: tab.deaf != nil)
+            switch reply {
+            case .draft: done?("holding something typed or picked"); return
+            case .timeout: done?("not answering"); return
+            default: break
+            }
+            let inspectProcess = reply == .unresponsive
+            let skipPicture = reply != .snapshot
+            #else
             if typed == true || (typed == nil && tab.draft) {
                 done?("holding something typed or picked")
                 return
@@ -540,6 +557,9 @@ extension Browser {
                 done?("not answering")
                 return
             }
+            let inspectProcess = typed == nil
+            let skipPicture = urgent || (typed == nil && tab.deaf != nil)
+            #endif
             if let reason = keeps(tab) {
                 done?(reason)
                 return
@@ -550,11 +570,11 @@ extension Browser {
             // another tab's page shares the process.
             // A page that stopped answering holds every page in its process
             // with it: ended whoever shares it.
-            if typed == nil, let web = tab.builtPage, web.engine == .webKit, let pid = web.contentProcess, tab.deaf != nil
+            if inspectProcess, let web = tab.builtPage, web.engine == .webKit, let pid = web.contentProcess, tab.deaf != nil
                 || !(tabs + parkedTabs).contains(where: { $0 !== tab && $0.builtPage?.contentProcess == pid }) {
                 web.killContent()
             }
-            if urgent || (typed == nil && tab.deaf != nil) { return down(nil) }
+            if skipPicture { return down(nil) }
             tab.readChromiumPlace { [weak tab] in
                 tab?.snapshot(within: Self.pageAnswer) { picture in down(picture) }
             }

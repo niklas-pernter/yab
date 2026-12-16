@@ -334,15 +334,23 @@ extension Browser {
         // A Blank Window keeps nothing: its tabs are today's alone, as
         // Arc's has no Pin Tab nor New Folder.
         guard !blank else { return }
+        #if PHANTOM_RUST
+        guard let plan = PhantomFiling.plan(.keep, in: self, group: group, folder: nest, index: index) else { return }
+        let going = plan.members
+        #else
         var going = group.filter(\.keepable)
         for tab in going { if let other = partner(of: tab), other.keepable, !going.contains(where: { $0 === other }) { going.append(other) } }
         guard !going.isEmpty else { return }
         let ids = Set(going.map(\.id))
         going = tabs.filter { ids.contains($0.id) }
+        #endif
         for tab in going {
             tab.kept = true
             tab.nest = nest
         }
+        #if PHANTOM_RUST
+        lay(plan.row)
+        #else
         let pins = tabs.filter { $0.pin != nil }
         var kept = tabs.filter { $0.kept && !ids.contains($0.id) }
         // An empty folder standing among the kept: where it stands.
@@ -350,6 +358,7 @@ extension Browser {
             ?? kept.count
         kept.insert(contentsOf: going, at: min(max(0, index ?? end), kept.count))
         lay(pins + kept + tabs.filter { $0.pin == nil && !$0.kept })
+        #endif
         folderBook.refresh()
         writeSession(now: true)
     }
@@ -358,18 +367,27 @@ extension Browser {
     /// order they stood.
     func releaseTabs(_ group: [Tab]) {
         if startsArranging { return arranging { releaseTabs(group) } }
+        #if PHANTOM_RUST
+        guard let plan = PhantomFiling.plan(.release, in: self, group: group) else { return }
+        let going = plan.members
+        #else
         var going = group.filter(\.kept)
         for tab in going { if let other = partner(of: tab), other.kept, !going.contains(where: { $0 === other }) { going.append(other) } }
         guard !going.isEmpty else { return }
         let ids = Set(going.map(\.id))
         going = tabs.filter { ids.contains($0.id) }
+        #endif
         for tab in going {
             tab.kept = false
             tab.nest = nil
         }
+        #if PHANTOM_RUST
+        lay(plan.row)
+        #else
         let pins = tabs.filter { $0.pin != nil }
         let kept = tabs.filter(\.kept)
         lay(pins + kept + going + tabs.filter { $0.pin == nil && !$0.kept && !ids.contains($0.id) })
+        #endif
         folderBook.refresh()
         writeSession(now: true)
     }
@@ -388,14 +406,20 @@ extension Browser {
         let going = group.filter(\.keepable)
         guard !going.isEmpty else { return }
         let nest = Nest(name: "New Folder")
+        #if PHANTOM_RUST
+        let (first, before) = PhantomFiling.anchor(going, around: around, row: tabs)
+        #else
         let first = around ?? tabs.first { tab in going.contains { $0 === tab } }
+        #endif
         if let inside = first?.kept == true ? first?.nest : nil, !inside.today {
             nest.parent = inside.depth < Nest.deepest ? inside : inside.parent
         }
+        #if !PHANTOM_RUST
         let kept = tabs.filter(\.kept)
         let at = around.flatMap { tab in kept.firstIndex { $0 === tab } } ?? going.compactMap { tab in kept.firstIndex { $0 === tab } }.min()
         // Out of the folders they were in: the new one is where they stood.
         let before = at.map { at in kept.prefix(at).filter { tab in !going.contains { $0 === tab } }.count }
+        #endif
         keepTabs(going, in: nest, at: before)
         folderBook.naming = nest.id
     }
@@ -412,20 +436,31 @@ extension Browser {
     /// where the first of them stood, its name ready. Never kept, so it goes
     /// when today's do (Nest.today).
     private func newTodayFolder(with group: [Tab], around: Tab? = nil) {
+        #if PHANTOM_RUST
+        guard let plan = PhantomFiling.plan(.newToday, in: self, group: group, around: around) else { return }
+        let going = plan.members
+        #else
         let members = Set(group.flatMap { tab in [tab.id] + [partner(of: tab)?.id].compactMap { $0 } })
         let going = tabs.filter { $0.keepable && members.contains($0.id) }
         guard going.count > 1, let first = around ?? going.first else { return }
+        #endif
         let nest = Nest(name: "New Folder")
         nest.fleeting = true
+        #if !PHANTOM_RUST
         var loose = tabs.filter { tab in tab.pin == nil && !going.contains { $0 === tab } }
         // Where the first of them stood among the rest.
         let at = tabs.prefix { $0 !== first }.filter { tab in tab.pin == nil && !going.contains { $0 === tab } }.count
+        #endif
         for tab in going {
             tab.kept = false
             tab.nest = nest
         }
+        #if PHANTOM_RUST
+        lay(plan.row)
+        #else
         loose.insert(contentsOf: going, at: min(at, loose.count))
         lay(tabs.filter { $0.pin != nil } + loose)
+        #endif
         folderBook.refresh()
         folderBook.naming = nest.id
         writeSession(now: true)
@@ -506,17 +541,26 @@ extension Browser {
     func file(_ group: [Tab], in nest: Nest) {
         if startsArranging { return arranging { file(group, in: nest) } }
         guard nest.today else { return keepTabs(group, in: nest) }
+        #if PHANTOM_RUST
+        guard let plan = PhantomFiling.plan(.fileToday, in: self, group: group, folder: nest) else { return }
+        let going = plan.members
+        #else
         let going = group.filter { $0.pin == nil && !$0.bench }
         guard !going.isEmpty else { return }
         let ids = Set(going.map(\.id))
+        #endif
         for tab in going {
             tab.kept = false
             tab.nest = nest
         }
+        #if PHANTOM_RUST
+        lay(plan.row)
+        #else
         var loose = tabs.filter { $0.pin == nil && !ids.contains($0.id) }
         let end = loose.lastIndex { $0.nest === nest }.map { $0 + 1 } ?? loose.count
         loose.insert(contentsOf: going, at: end)
         lay(tabs.filter { $0.pin != nil } + loose)
+        #endif
         folderBook.refresh()
         writeSession(now: true)
     }
@@ -528,8 +572,14 @@ extension Browser {
         guard tab.pin == nil, !tab.shy, tab.address != nil, tabs.contains(where: { $0 === tab }),
               nests.contains(where: { $0 === nest }) else { return }
         if !nest.open { folderBook.toggle(nest.key) }
+        #if PHANTOM_RUST
+        guard let plan = PhantomFiling.plan(nest.today ? .landToday : .landKept, in: self, group: [tab], folder: nest) else { return }
+        #endif
         tab.kept = !nest.today
         tab.nest = nest
+        #if PHANTOM_RUST
+        lay(plan.row)
+        #else
         let pins = tabs.filter { $0.pin != nil }
         var rest = tabs.filter { $0.pin == nil && $0 !== tab }
         let run = rest.lastIndex { $0.nest?.within(nest) == true }.map { $0 + 1 }
@@ -538,6 +588,7 @@ extension Browser {
         let end = run ?? (nest.today ? rest.count : folderBook.standIndex(for: nest, in: rest.filter(\.kept)) ?? rest.filter(\.kept).count)
         rest.insert(tab, at: min(end, rest.count))
         lay(pins + rest)
+        #endif
         folderBook.refresh()
         writeSession(now: true)
     }
@@ -575,10 +626,14 @@ extension Browser {
     /// The row with a folder of today's dragged whole to before `tab` among
     /// today's (nil: after the last).
     func order(_ nest: Nest, before tab: Tab.ID?) -> [Tab] {
+        #if PHANTOM_RUST
+        return PhantomFiling.plan(.moveToday, in: self, folder: nest, before: tab)?.row ?? tabs
+        #else
         let members = tabs.filter { $0.pin == nil && $0.nest?.within(nest) == true }
         var rest = tabs.filter { $0.nest?.within(nest) != true || $0.pin != nil }
         rest.insert(contentsOf: members, at: tab.flatMap { id in rest.firstIndex { $0.id == id } } ?? rest.count)
         return rest
+        #endif
     }
 
     /// A folder of today's dragged whole to another place among today's.
@@ -608,6 +663,11 @@ extension Browser {
     func move(_ nest: Nest, to index: Int, in parent: Nest?) {
         if startsArranging { return arranging { move(nest, to: index, in: parent) } }
         if parent !== nest.parent, canPut(nest, in: parent) { nest.parent = parent }
+        #if PHANTOM_RUST
+        guard let plan = PhantomFiling.plan(.moveKept, in: self, folder: nest, index: index) else { return }
+        folderBook.moving.formUnion(plan.members.map(\.id))
+        lay(plan.row)
+        #else
         let kept = tabs.filter(\.kept)
         let members = kept.filter { $0.nest?.within(nest) == true }
         guard !members.isEmpty else { return }
@@ -615,6 +675,7 @@ extension Browser {
         var rest = kept.filter { $0.nest?.within(nest) != true }
         rest.insert(contentsOf: members, at: min(max(0, index), rest.count))
         lay(tabs.filter { $0.pin != nil } + rest + tabs.filter { $0.pin == nil && !$0.kept })
+        #endif
         folderBook.refresh()
         writeSession(now: true)
     }
@@ -625,6 +686,11 @@ extension Browser {
     func unfile(_ tab: Tab) {
         if startsArranging { return arranging { unfile(tab) } }
         guard let nest = tab.nest else { return }
+        #if PHANTOM_RUST
+        guard let plan = PhantomFiling.plan(nest.today ? .unfileToday : .unfileKept, in: self, group: [tab], folder: nest) else { return }
+        tab.nest = nest.today ? nil : nest.parent
+        lay(plan.row)
+        #else
         tab.nest = nest.today ? nil : nest.parent
         if nest.today {
             var loose = tabs.filter { $0.pin == nil && $0 !== tab }
@@ -645,6 +711,7 @@ extension Browser {
         let end = row.lastIndex { $0.nest?.within(nest) == true }.map { $0 + 1 } ?? min(last, row.count)
         row.insert(tab, at: end)
         lay(tabs.filter { $0.pin != nil } + row + tabs.filter { $0.pin == nil && !$0.kept })
+        #endif
         folderBook.refresh()
         writeSession(now: true)
     }

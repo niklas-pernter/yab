@@ -93,7 +93,7 @@ def check_search():
     ask({"do": "ui", "closeField": True})
 
 
-def exercise_mirroring(folder):
+def exercise_mirroring(folder, check_sleep=False):
     """Back can return to a live shell even while its tab displays a web page."""
     ask = workday.ask
 
@@ -119,6 +119,10 @@ def exercise_mirroring(folder):
     ask({"do": "usage-open", "url": ordinary})
     if workday.load["settled"](15)["loading"]:
         raise RuntimeError("Web tabs did not settle")
+    if check_sleep:
+        sleep = ask({"do": "sleep", "id": tab, "browserWindowNumber": original})
+        if sleep.get("asleep") is not False or sleep.get("said") != "terminal session":
+            raise RuntimeError(f"Unexpected sleep decision for a tab with a shell behind it: {sleep}")
     ask({"do": "box", "act": "new-window"})
     wait_for(lambda: len(windows()) == 2, "No second window")
     other, = windows() - {original}
@@ -135,7 +139,16 @@ def exercise_mirroring(folder):
     if shell_page in copies.values() or not present or not live or list(folder.glob("tick-*")) != [tick]:
         raise RuntimeError(f"Shell page mirrored: {shell_page in copies.values()}, "
                            f"original tab present: {present}, original job live: {live}")
-    return {"shell_tab_stayed_local": True, "ordinary_close_mirrored": True, "original_job_live": True}
+    if check_sleep:
+        ask({"do": "select", "id": tab, "browserWindowNumber": original})
+        ask({"do": "ui", "back": True, "browserWindowNumber": original})
+        wait_for(lambda: row(original).get(tab, "").startswith("yab://terminal"), "Back lost the terminal page")
+        before = tick.stat().st_mtime_ns
+        time.sleep(.6)
+        if tick.stat().st_mtime_ns <= before or list(folder.glob("tick-*")) != [tick]:
+            raise RuntimeError("Back did not return to the original shell")
+    return {"shell_tab_stayed_local": True, "ordinary_close_mirrored": True, "original_job_live": True,
+            "checked_sleep_protection": check_sleep}
 
 
 def exercise_pins(folder):
@@ -302,6 +315,27 @@ def exercise(folder, count):
     pair = ask({"do": "split", "act": "with", "id": ids[3]})["pairs"]
     if len(pair) != 1:
         raise RuntimeError("Could not create terminal split")
+    # File one side. Its partner must move too. Both must stay the same
+    # live tabs through pinning, unpinning and a change of terminal width.
+    def check_pair(kept, pinned, name=""):
+        members = [t for t in tabs() if t["id"] in ids[2:4]]
+        if (len(members) != 2 or any(t["kept"] != kept or t["pinned"] != pinned or t["folder"] != name
+                                    for t in members) or ask({"do": "split"})["pairs"] != pair):
+            raise RuntimeError(f"Terminal split changed during folder or pin move ({kept=}, {pinned=})")
+
+    ask({"do": "kept", "action": "folder", "ids": [ids[2]], "name": "Test jobs"})
+    check_pair(True, False, "Test jobs")
+    ask({"do": "kept", "action": "release", "ids": [ids[3]]})
+    check_pair(False, False)
+    ask({"do": "split", "act": "pinpair", "id": ids[2]})
+    check_pair(False, True)
+    sizes = []
+    for width, height in [(910, 670), (1240, 810)]:
+        sizes.append(ask({"do": "resize", "width": width, "height": height, "steps": 4})["size"])
+    if sizes[0] == sizes[1]:
+        raise RuntimeError("Terminal test window did not change size")
+    ask({"do": "split", "act": "unpinpair", "id": ids[3]})
+    check_pair(False, False)
     detached = ask({"do": "space", "popout": True})
     if len(detached["windows"]) != 2 or not any(f"{name}: {live}" in w for w in detached["windows"]):
         raise RuntimeError(f"Terminal transfer failed: {detached['windows']}")
@@ -321,6 +355,7 @@ def exercise(folder, count):
         raise RuntimeError("Window transfer restarted or stopped a job")
     return {"workspace_close_preserved_jobs": True, "live_title_search": True, "workspace_round_trip": True, "split_preserved": True, "blocked_job_reported": True, "terminals": count, "web_tabs_closed": len(pages), "restarted": 0,
             "cleanup_preserved_jobs": True, "cleanup_web_tabs_closed": 4,
+            "folder_and_pin_round_trip": True, "live_resize": True,
             "terminals_closed": 2, "original_jobs_still_updating": live}
 
 
@@ -330,6 +365,7 @@ def main():
     parser.add_argument("--count", type=int, choices=range(4, 33), default=16)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--mirroring", action="store_true", help="Check a shell behind a web page in two windows")
+    mode.add_argument("--sleep", action="store_true", help="Also request sleep for the web page covering a running shell")
     mode.add_argument("--commands", action="store_true", help="Check foreground commands, agents and prompt transitions")
     mode.add_argument("--pins", action="store_true", help="Check terminal pins across windows")
     args = parser.parse_args()
@@ -343,8 +379,8 @@ def main():
                 result = exercise_commands(folder)
             elif args.pins:
                 result = exercise_pins(folder)
-            elif args.mirroring:
-                result = exercise_mirroring(folder)
+            elif args.mirroring or args.sleep:
+                result = exercise_mirroring(folder, check_sleep=args.sleep)
             else:
                 result = exercise(folder, args.count)
             print(json.dumps(result))

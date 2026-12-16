@@ -41,10 +41,10 @@ extension Tab {
                       opener: PhantomID(bytes: (opener ?? id).uuid), awake: touchedAwake)
     }
 
-    func updateCoreRows() {
+    func updateCoreRows(pinChanged: Bool = false) {
         for link in coreRows {
             guard let epoch = link.epoch, let owner = epoch.owner else { continue }
-            owner.update(coreRecord(space: link.space, slot: link.slot), offset: link.offset, in: epoch)
+            owner.update(coreRecord(space: link.space, slot: link.slot), offset: link.offset, in: epoch, pinChanged: pinChanged)
         }
     }
 }
@@ -65,6 +65,7 @@ final class PhantomBrowserCore {
     private var parkedCount = 0
     private var sleepOrder: [Int]?
     private var splitsDirty = true
+    private let pinGrid = PhantomPinGrid()
     private var reads = 0
     private(set) var rowBuilds = 0
     private(set) var rowEdits = 0
@@ -106,11 +107,12 @@ final class PhantomBrowserCore {
         }
     }
 
-    fileprivate func update(_ record: PhantomRecord, offset: Int, in epoch: PhantomRowEpoch) {
+    fileprivate func update(_ record: PhantomRecord, offset: Int, in epoch: PhantomRowEpoch, pinChanged: Bool) {
         guard epoch === (epoch.parked ? parked : current) else { return }
         if !phantom_core_patch(core, epoch.parked, offset, record) {
             if epoch.parked { invalidateParked() } else { invalidateRow() }
         }
+        if pinChanged && !epoch.parked { pinGrid.revision &+= 1 }
     }
 
     private func prepare(_ tabs: [Tab]) {
@@ -132,6 +134,44 @@ final class PhantomBrowserCore {
             install(pairs, parked: false)
             splitsDirty = false
         }
+    }
+
+    private func prepareGrid(in tabs: [Tab], pairs: [Pair]) {
+        prepare(tabs)
+        prepareSplits(pairs)
+        // Warm hits still subscribe SwiftUI to individual pin changes.
+        _ = pinGrid.revision
+    }
+
+    func gridPins(in tabs: [Tab], pairs: [Pair]) -> [Tab]? {
+        prepareGrid(in: tabs, pairs: pairs)
+        let count = phantom_core_pin_grid(core, nil, 0)
+        guard (0...tabs.count).contains(count) else { return nil }
+        if count == 0 { return [] }
+        var slots = [Int](repeating: 0, count: count)
+        guard phantom_core_pin_grid(core, &slots, count) == count,
+              slots.allSatisfy({ tabs.indices.contains($0) && tabs[$0].pin != nil }) else {
+            invalidateRow()
+            return nil
+        }
+        return slots.map { tabs[$0] }
+    }
+
+    func pinCellCount(in tabs: [Tab], pairs: [Pair]) -> Int {
+        prepareGrid(in: tabs, pairs: pairs)
+        return phantom_core_pin_grid(core, nil, 0)
+    }
+
+    func pinTarget(in tabs: [Tab], pairs: [Pair], cell: Int, from: Int) -> Int {
+        prepareGrid(in: tabs, pairs: pairs)
+        return phantom_core_pin_target(core, cell, from)
+    }
+
+    func placingPins(in tabs: [Tab], pairs: [Pair], request: PhantomPinPlacement) -> [Tab]? {
+        prepareGrid(in: tabs, pairs: pairs)
+        var order = [Int](repeating: 0, count: tabs.count)
+        guard phantom_pin_place(core, tabs.count, request, &order) else { return nil }
+        return order.map { tabs[$0] }
     }
 
     private func prepareSpaces(_ browser: Browser) {

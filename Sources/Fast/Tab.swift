@@ -1948,7 +1948,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         didSet {
             guard (oldValue == nil) != (pin == nil) else { return }
             #if PHANTOM_RUST
-            updateCoreRows()
+            updateCoreRows(pinChanged: true)
             #endif
             settleHome()
             if unopened { Tab.unopenedChanged.send(self) }

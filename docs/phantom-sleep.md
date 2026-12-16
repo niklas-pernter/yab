@@ -18,16 +18,21 @@ window is still checked directly.
 
 ## From a candidate to a sleeping tab
 
-1. Swift checks the active page, split, audio, calls, picture in picture,
-   downloads, agent activity, sign-ins, site settings and other protections.
+1. The [Rust policy](../Rust/PhantomTabs/src/suspension.rs) checks the active
+   page, split, loading state, audio and picture in picture. It can rule
+   out protected pins and kept tabs before asking Swift to query WebKit.
+   Calls, downloads, agent activity, sign-ins and site settings still take
+   precedence over a preference the caller can waive.
 2. Rust replaces the waiting list and excludes duplicate and running IDs.
    The limit is four ordinary probes, two while saving power, one under a
    memory warning and zero new idle probes during critical pressure.
 3. Swift holds waiting tabs weakly. Before starting work it checks ownership,
    document revision, visits, awake time and the five most recently used
    open tabs. Closed entries in the visit list cannot consume those slots.
-4. Swift checks for unsaved work and rechecks live protections across the
-   asynchronous WebKit replies. A running tab stays alive until completion.
+4. Swift checks for unsaved work. Rust distinguishes a clean reply, a
+   draft and a timeout. It checks the current owner, document and visit
+   on each callback. Returning to a page while the draft check runs
+   cancels automatic sleep even if the user has already left again.
    Each reply releases its own Rust attempt token. Stopping the watcher
    invalidates tokens, including replies that arrive after cancellation.
 
@@ -41,7 +46,9 @@ row order. Relief still acts on one page at a time.
 
 A native terminal session belongs to its tab. WebKit can release the
 backing page while the terminal process, view and scrollback stay alive.
-The pressure test checks that the original jobs keep writing across both
+If a tab with a running shell navigates to a web page, Phantom keeps
+that document awake so Back can return to the same terminal. The
+pressure test checks that the original jobs keep writing across both
 pressure and reselection.
 
 ## Reproduce
@@ -54,9 +61,24 @@ not put the Mac under actual memory pressure.
 YAB_SLEEP_BENCH=1 scripts/phantom-rust test --scratch-path .build/dev-optimized -Xswiftc -O --jobs 6 --no-parallel --filter PhantomSleepTests
 ./build.sh phantom
 python3 -B evals/phantom/pressure.py "build/Yab Phantom.app"
+python3 -B evals/phantom/terminals.py "build/Yab Phantom.app" --sleep
 python3 -B evals/phantom/pressure.py "build/Yab Phantom.app" --measure
 python3 -B evals/phantom/lifecycle.py "build/Yab Phantom.app"
 ```
+
+## Live checks on December 16, 2026
+
+Build 202612161059 released three WebKit backing pages under simulated
+critical pressure. All four original jobs kept writing and could be
+reselected. The 12 eligible web tabs slept, all 192 restored pages
+remained asleep, and the foreground page and an unsaved draft survived.
+Warning pressure and recent visits each resulted in zero discards.
+
+In a separate check, a terminal tab opened a local web page. A sleep
+request for that tab succeeded on build 202612161023. On build
+202612161059 the terminal protection kept the document awake. After
+an ordinary tab closed in a second window, Back returned to the
+original shell and its process continued writing.
 
 ## Measurements on December 15, 2026
 

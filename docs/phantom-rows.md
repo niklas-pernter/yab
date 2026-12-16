@@ -16,6 +16,8 @@ A tab keeps its shell and its native view when it changes position.
 | [Window undo](../Rust/PhantomTabs/src/undo.rs) | Rust skips expired actions and already reopened tabs. It resolves saved IDs against live tabs and profile replacements, places new tabs in their current sections and repairs splits. Swift applies the saved attributes and runs the undo action. |
 | Nested folders | Rust chooses the deepest owner, determines which headers are visible and computes the display order per root. A carried folder suppresses its entire subtree. An asking tab can appear under a closed folder. |
 | [Split edits](../Rust/PhantomTabs/src/splits.rs) | Rust orders a new pair, inserts copies of filed pages, replaces a half and swaps sides. It finds the most recently used eligible neighbor in row order. Swift attaches views and applies the result together with pair membership. |
+| [Filing tabs](../Rust/PhantomTabs/src/filing.rs) | Swift identifies live selections, their split partners and folder ancestors. Rust returns the row order and moving range for keeping, releasing, filing, unfiling and moving entire folders. An old drag cannot claim a replacement tab with the same saved ID. |
+| [Pinned splits](../Rust/PhantomTabs/src/pin_grid.rs) | Each Rust window caches one grid cell per pin or split. Front row edits, pin changes and split updates invalidate it. Touching a tab or changing a parked row leaves the grid intact. Drag positions map back to tab slots, keeping pinned pairs together. |
 | Split repair | Rust computes positions once, drops missing pairs, and moves each later half behind its earlier one. A reversal also reverses the divider share. An ambiguous row uses the existing sequential repair. The pair index expires whenever the pairs change. |
 | [Multiple selections](../Rust/PhantomTabs/src/browser/bulk.rs) | Rust looks up picks by ID, drops removed tabs and returns the chosen slots in row order. Shift-click uses the inclusive range in either direction. Side-close commands protect pins, kept tabs and the active and selected splits. Swift checks live calls and agent seals. |
 | [Tidy tabs](../Rust/PhantomTabs/src/grouping.rs) | Rust validates tab numbers and resolves duplicates. A single surviving member cannot reserve a tab. When a reply arrives, Swift checks object identity and eligibility. Rust plans folders in current row order. Swift retains model access and undo. |
@@ -133,6 +135,12 @@ the Claude Code, Codex and Gemini names. The earlier build failed to
 display the expected command when an argument was empty. The new build
 preserved the empty argument and returned to the directory label at the
 prompt. The probe never prints unexpected command text.
+
+Build 202612161059 also exercised a live pair. Filing a single half
+kept both in the same folder. Releasing the other half returned both
+to the loose tabs. The pair survived pinning, two window resizes,
+unpinning and a transfer to another window and back. The original
+two jobs kept updating throughout the check.
 
 ### Earlier live app results
 

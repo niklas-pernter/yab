@@ -191,7 +191,34 @@ def storage(source, replace):
             "    public func hasAnyContent () -> Bool {\n        storage.hasAnyContent()")
 
 
-def grid(root):
+def resize(source, replace):
+    # Keep SwiftTerm's copyFrom and semantic prompt updates intact. Only
+    # the row traversal, viewport arithmetic and layout change here.
+    text = source["Buffer"]
+    start = text.index("            // Copy buffer data to new locations, this needs to happen backwards")
+    end = text.index("            // Adjust viewport as needed", start)
+    copy = text[start:end].rstrip().replace("wrappedLines.count - linesToAdd - 1", "original - 1")
+    bridge = (Path(__file__).parent / "phantom/Resize.swift").read_text()
+    bridge = bridge.replace("            // Insert the pinned backward copy here.", copy)
+    replace("Buffer", "            // Resize rows in both directions as needed", "            scrollTop = 0",
+            "            resizeViewport(newRows, newCols, newMaxLength, defaultBlank)\n")
+    replace("Buffer", "    /// Gives a wrap cause to each continuation row",
+            "    /// Removes the full-width mark")
+    replace("Buffer", "    func reflowWider (", "    func reflow (")
+    replace("Buffer", "                           nullCell: PackedCell) -> [Int]",
+            "        var y = 0", """                           nullCell: PackedCell) -> [PhantomReflowRun] {
+        var toRemove: [PhantomReflowRun] = []
+""")
+    replace("Buffer", "                toRemove.append (y + wrappedLines.count - countToRemove)",
+            "\n            }", """                toRemove.append(PhantomReflowRun(at: i - countToRemove, count: countToRemove))""")
+    # The row beyond the live ring is not a continuation candidate.
+    replace("Buffer", "                i += 1\n                nextLine = lines [i]",
+            "\n            }", """                i += 1
+                if i < lines.count { nextLine = lines[i] }""")
+    source["Buffer"] += "\n" + bridge
+
+
+def grid(root, reference_resize=False):
     checked(root / "Utilities.swift", UTILITIES)
     checked(root / "UnicodeWidthData.swift", WIDTHS)
     source = {name: checked(root / (name + ".swift"), digest) for name, digest in GRID.items()}
@@ -231,7 +258,10 @@ def grid(root):
         withUnsafeTemporaryAllocation(of: UInt64.self, capacity: 512) { scratch in
 """ + "\n".join("    " + line for line in body.splitlines()) + "\n        }" + terminal[end:]
 
-    replace("Buffer", "    // Gets the new line lengths for a given wrapped line.", "    struct InsertionSet")
+    if reference_resize:
+        replace("Buffer", "    // Gets the new line lengths for a given wrapped line.", "    struct InsertionSet")
+    else:
+        resize(source, replace)
     replace("Buffer", "    /// Inserts scalars of width 1 or 2", "    func insertCharacter(")
     replace("BufferLine", "    /// Writes validated Unicode scalars.",
             "    @inline(__always)\n    func packedCode(")
@@ -387,7 +417,7 @@ def commands(root, files, reference_screen):
         files[name + ".swift"] += "\n" + code
 
 
-def prepare(scratch, reference_store=False, reference_grid=False, reference_screen=False):
+def prepare(scratch, reference_store=False, reference_grid=False, reference_screen=False, reference_resize=False):
     root = scratch.resolve() / "checkouts/SwiftTerm/Sources/SwiftTerm"
     files = {"CircularList.swift": ring(checked(root / "CircularList.swift", LIST)),
              "ByteRunScanner.swift": scanner(checked(root / "ByteRunScanner.swift", SCANNER)),
@@ -395,7 +425,7 @@ def prepare(scratch, reference_store=False, reference_grid=False, reference_scre
              "EscapeSequenceParser.swift": parser(checked(root / "EscapeSequenceParser.swift", PARSER)),
              "ProgramStatus.swift": status(checked(root / "ProgramStatus.swift", STATUS), reference_store)}
     if not reference_grid:
-        files.update(grid(root))
+        files.update(grid(root, reference_resize))
     commands(root, files, reference_screen)
     digest = hashlib.sha256("".join(files.values()).encode()).hexdigest()[:20]
     folder = scratch.resolve() / "phantom-terminal" / digest
@@ -416,4 +446,5 @@ def prepare(scratch, reference_store=False, reference_grid=False, reference_scre
 if __name__ == "__main__":
     print(prepare(Path(sys.argv[1]), reference_store="--reference-store" in sys.argv[2:],
                   reference_grid="--reference-grid" in sys.argv[2:],
-                  reference_screen="--reference-screen" in sys.argv[2:]))
+                  reference_screen="--reference-screen" in sys.argv[2:],
+                  reference_resize="--reference-resize" in sys.argv[2:]))

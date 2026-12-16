@@ -19,7 +19,8 @@ final class Sink: TerminalDelegate {
 
 let sink = Sink()
 let measureScreen = CommandLine.arguments.contains("--screen")
-if measureScreen || CommandLine.arguments.contains("--grid") {
+let measureResize = CommandLine.arguments.contains("--resize")
+if measureScreen || measureResize || CommandLine.arguments.contains("--grid") {
     let paired = CommandLine.arguments.contains("--paired")
     func cpu() -> UInt64 {
         var t = timespec()
@@ -59,6 +60,10 @@ if measureScreen || CommandLine.arguments.contains("--grid") {
 
     let code = "    let task = try await run(workspace: current, cwd: folder, options: [.debug])"
     let mixed = "│ ✓ src/commands/サンプル.swift │ +135 −92 │ compiling “café” ━━━━━━━━━━━━━━━━━━━━ 75%"
+    if measureResize {
+        gridCost("resize", mixed + code, resize: true)
+        exit(0)
+    }
     if measureScreen {
         let csi = "\u{1b}["
         // Repeated interactive redraws in the middle of a TUI. Keep
@@ -374,6 +379,32 @@ for cols in [37, 99, 2, 11, 180, 34, 79, 120] {
     print("reflow", cols, cursor.x, cursor.y, longGrid.getBufferAsData(encoding: .utf8).base64EncodedString())
 }
 print("resizes", 8)
+
+// Compare the cursor, saved cursor, prompt marks and history while a pane
+// changes height and width together, at the bottom and while reading back.
+var viewports = 0
+for history in [0, 9, 50000] {
+    for readingBack in [false, true] {
+        let pane = Terminal(delegate: sink, options: TerminalOptions(cols: 41, rows: 9, scrollback: history))
+        for row in 0..<32 {
+            let record = "\u{1b}]133;A\u{7}$ \u{1b}]133;B\u{7}check \(row)\u{1b}]133;C\u{7}"
+            pane.feed(text: record + " " + String(repeating: "✓東京 ", count: row % 17) + "\r\n")
+        }
+        pane.feed(text: "saved\u{1b}7\r\nlive")
+        if readingBack { pane.buffer.yDisp = max(0, pane.buffer.yDisp - 5) }
+        for (cols, rows) in [(41, 5), (19, 13), (72, 8), (14, 4), (14, 9), (49, 19), (41, 9)] {
+            pane.resize(cols: cols, rows: rows)
+            let cursor = pane.getCursorLocation()
+            let marks = (0..<rows).map { pane.semanticPromptMarks(at: $0).count }
+            print("viewport", history, readingBack, cols, rows, cursor.x, cursor.y, pane.buffer.savedY,
+                  pane.buffer.yDisp, marks, pane.getBufferAsData(encoding: .utf8).base64EncodedString())
+            viewports += 1
+        }
+        pane.feed(text: "\u{1b}8!")
+        print("resumed", pane.getBufferAsData(encoding: .utf8).base64EncodedString())
+    }
+}
+print("viewports", viewports)
 
 // A shell can redraw a styled prompt in place while the UI holds its
 // previous frame. Exercise both halves of wide cells at partial margins,

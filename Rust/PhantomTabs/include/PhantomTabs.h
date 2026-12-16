@@ -30,6 +30,29 @@ typedef struct {
 size_t phantom_idle(PhantomSleeper *tabs, size_t count, double wait);
 size_t phantom_relief(const PhantomSleeper *eligible, size_t count);
 
+// The host supplies fresh observations for each decision. No page
+// references or response callbacks cross this boundary.
+typedef struct {
+    double since_audio, audio_grace;
+    bool front, split, blank, asleep, terminal, page, loading;
+    bool audio, floating, pip, document, chromium;
+    bool bench, worker, agent_reload, pin, kept, folder_placed, sweep;
+    bool skip_front, skip_loading, skip_bench, skip_pin, skip_kept, skip_site, skip_notices;
+    bool captured, camera, microphone, screen, downloading, answering, opener;
+    bool children_checked, waiting, activity_checked, unavailable;
+    bool site_checked, site, notices_checked, notices;
+} PhantomSleepActivity;
+// Zero permits sleep, 1..24 are reasons, 25..29 request a live check.
+uint8_t phantom_sleep_guard(const PhantomSleepActivity *);
+typedef struct {
+    bool moved, gone, same_page, same_document, idle, stopped, enabled, revisited;
+    bool manual, requested_front, same_visit;
+} PhantomSleepVisit;
+// 0 unchanged, 1 page changed, 2 waive on-screen, 3 recheck visit.
+uint8_t phantom_sleep_visit(PhantomSleepVisit);
+// Answer: 0 unknown, 1 clear, 2 unsaved. Result: see PhantomSleepPolicy.Reply.
+uint8_t phantom_sleep_reply(uint8_t answer, bool draft, bool urgent, bool deaf);
+
 // Cleanup is separate from sleep. No stage or page handles cross the boundary.
 typedef struct {
     double touched, elsewhere;
@@ -167,6 +190,21 @@ size_t phantom_reopen(const PhantomGhost *ghosts, size_t count, PhantomID batch,
 typedef struct { size_t folder; intptr_t position; bool alone, kept, attach; } PhantomRefile;
 size_t phantom_refold(PhantomRefile *back, size_t count, const size_t *existing, size_t live, size_t *kept);
 size_t phantom_kept_spot(const size_t *overlap, size_t count, intptr_t requested);
+
+// Filing uses the current row's slots only. A pick is one-based in the
+// caller's selection. Zero means unpicked. A missing partner uses count.
+typedef struct {
+    size_t pick, mate;
+    bool pin, kept, keepable, bench, within, under_root, head;
+} PhantomFilingTab;
+typedef struct { uint8_t kind; bool indexed; intptr_t index, anchor; } PhantomFilingRequest;
+typedef struct { size_t start, count; } PhantomFilingPlan;
+typedef struct { size_t first; intptr_t before; } PhantomFilingAnchor;
+PhantomFilingAnchor phantom_filing_anchor(const PhantomFilingTab *row, size_t count, intptr_t around);
+// Nonempty plans write a permutation of count slots. The moved run starts
+// at start and has count elements in that permutation.
+PhantomFilingPlan phantom_file_tabs(const PhantomFilingTab *row, size_t count,
+                                    PhantomFilingRequest request, size_t *order);
 
 // start and length select the root-to-leaf path in the shared paths buffer.
 typedef struct { PhantomID id; size_t start, length; bool pin, shared, kept, visiting; } PhantomTreeTab;
@@ -315,6 +353,15 @@ intptr_t phantom_cells_shift(PhantomCells, size_t pos, size_t n, size_t margin, 
 size_t phantom_text_end(const uint64_t *, size_t width, const PhantomArena *);
 typedef struct { const void *cells; size_t count; } PhantomGridRow;
 size_t phantom_reflow(const PhantomGridRow *, size_t count, size_t columns, size_t *lengths, size_t capacity);
+// Target capacity and height, live row count, and positions before a resize.
+typedef struct { intptr_t count, capacity, height, base, display, cursor, saved; } PhantomTerminalViewport;
+typedef struct { size_t push, pop, trim; } PhantomRowChange;
+typedef struct { size_t at, count; } PhantomReflowRun;
+PhantomRowChange phantom_resize_rows(PhantomTerminalViewport *, intptr_t old_height);
+size_t phantom_reflow_compact(PhantomTerminalViewport *, const PhantomReflowRun *, size_t runs, size_t *slots);
+void phantom_reflow_insert(PhantomTerminalViewport *, intptr_t extra, intptr_t pending);
+size_t phantom_reflow_layout(const PhantomReflowRun *, size_t runs, size_t original, size_t *slots, size_t count);
+void phantom_reflow_seams(const size_t *lengths, size_t rows, const size_t *seams, size_t nseams, bool *soft);
 
 size_t phantom_scan(const uint8_t *, size_t count, uint8_t mode, uint8_t value);
 typedef struct { size_t slot, head, count; } PhantomRing;
@@ -448,6 +495,19 @@ bool phantom_pin_match(PhantomPin *, size_t count, size_t pool, const uint8_t *,
 // Local pairs precede incoming pairs. Modes: join, follow, partition.
 void phantom_pin_pairs(const PhantomID *, size_t count, const PhantomPair *, size_t pairs, size_t local,
                        uint8_t mode, bool *keep);
+
+// Visible cells refer to current front-row slots. A zero capacity asks for the count.
+size_t phantom_core_pin_grid(PhantomCore *, size_t *slots, size_t capacity);
+intptr_t phantom_core_pin_target(PhantomCore *, intptr_t cell, intptr_t from);
+typedef struct {
+    size_t first, second, shared_end;
+    intptr_t cell;
+    bool has_cell, pin, shared, shows_shared;
+} PhantomPinPlacement;
+typedef struct { size_t copy, home; } PhantomPinSwap;
+bool phantom_pin_place(PhantomCore *, size_t count, PhantomPinPlacement, size_t *order);
+bool phantom_pin_copies(size_t count, const PhantomPinSwap *, size_t swaps, size_t *order);
+size_t phantom_pin_members(const PhantomID *, size_t count, const PhantomPair *, size_t pairs, size_t *indices);
 
 // Field records own their bytes. The tab lends its record only for open_pages.
 typedef struct PhantomPageName PhantomPageName;

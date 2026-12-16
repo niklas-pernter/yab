@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Testing
 @testable import Fast
 
@@ -7,6 +8,7 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct PinPairTests {
+    private final class Changed: @unchecked Sendable { var value = false }
     private func window() -> (Browser, UUID) {
         let id = UUID()
         let browser = Browser(windowID: id)
@@ -101,6 +103,28 @@ struct PinPairTests {
 
     private func ids(_ list: [Tab.ID]) -> [Tab.ID] { list }
 
+    @Test func aWarmGridObservesPinsBeforeTheNextRowIsPublished() throws {
+        let (browser, id) = window()
+        defer { forget(browser, id) }
+        let one = browser.open(other, foreground: false)
+        let two = browser.open(page, foreground: false)
+        browser.pin(one)
+        browser.pin(two)
+        #expect(browser.pinCellCount == 2)
+        let changed = Changed()
+        let count = withObservationTracking {
+            browser.pinCellCount
+        } onChange: { changed.value = true }
+        one.pin = nil
+        #expect(changed.value)
+        #expect(count == 2 && browser.pinCellCount == 1)
+        #expect(browser.gridPins.map(\.id) == [two.id])
+        one.pin = "1"
+        browser.lay([two, one])
+        #expect(browser.gridPins.map(\.id) == [two.id, one.id])
+        #expect(browser.pinCellCount == 2)
+    }
+
     /// A pair row dragged up into the pins (ColumnDrag's let-go in the
     /// grid): pinned as one, its square in the cell it was let go on, both
     /// halves still a pair on screen, a pinned pair before it one cell.
@@ -117,6 +141,9 @@ struct PinPairTests {
         #expect(browser.pinPair(of: left.id) == pair)
         #expect(browser.tabs.prefix(4).map(\.id) == ids([one.id, left.id, right.id, two.id]))
         #expect(browser.gridPins.map(\.id) == ids([one.id, left.id, two.id]))
+        #expect(browser.pinRow(forCell: 1, moving: one, from: 0) == 2)
+        #expect(browser.pinRow(forCell: 1, moving: two, from: 2) == 1)
+        #expect(browser.pinRow(forCell: 9, moving: two, from: 2) == 9)
         #expect(browser.stagePair == pair)
         #expect(browser.pinGrowing == nil)
         // Another pair let go on the last cell, past the pinned pair: after

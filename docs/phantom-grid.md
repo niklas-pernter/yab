@@ -30,8 +30,26 @@ SwiftTerm source files must be reviewed before their hashes are updated.
 5. During resize Rust scans trailing cells, treating colored blanks as
    empty. It resolves combined characters in the terminal's own arena,
    then computes new row lengths across borrowed slices. A wide glyph
-   moves to the next row if it would straddle the right margin. SwiftTerm
-   moves rows and preserves scroll position, prompt marks and wrap metadata.
+   moves to the next row if it would straddle the right margin.
+
+## Resizing a terminal
+
+The [Rust layout code](../Rust/PhantomTabs/src/reflow.rs) decides how
+many rows to pull from history, append, remove and trim. It tracks
+the live screen, the cursor and saved cursor, and the row the user
+is reading. The [adapter](../scripts/phantom/Resize.swift) keeps
+SwiftTerm's cell copies so prompt marks travel with their text.
+
+On a wider screen, surviving rows move toward the beginning of the
+ring in one forward pass. On a narrower screen, the adapter gathers
+each wrapped paragraph in order. Rust places the new rows from the
+bottom up and clips the oldest rows to the scrollback limit. Swift
+holds only the surviving row references during the move. The scratch
+list no longer reserves space for the full history capacity.
+
+The active program redraws its own cursor paragraph. For the remaining
+paragraphs, Rust assigns soft wrap boundaries in order so link lookup
+does not join two sides of a text gap.
 
 ## Row storage and snapshots
 
@@ -84,6 +102,7 @@ scripts/phantom-rust test --scratch-path .build/dev-optimized -Xswiftc -O --no-p
 bash evals/phantom/terminal-buffer.sh
 bash evals/phantom/terminal-compare.sh --grid
 bash evals/phantom/terminal-compare.sh --screen
+bash evals/phantom/terminal-compare.sh --resize
 python3 -B evals/phantom/terminals.py "build/Yab Phantom.app"
 python3 -B evals/phantom/agent-status.py "build/Yab Phantom.app" --grid mixed --ticks 32 --branches 1
 ```
@@ -93,6 +112,9 @@ cursor positions, widths, styles, protection, hyperlinks, semantic roles
 and status records. Its 554 grid snapshots include every cut in each
 test sequence. It also captures 521 cursor and style frames, 16 report
 cases, 274 status checkpoints and eight resizes of long wrapped output.
+Another 42 viewport checks resize both dimensions with history limits of
+zero, nine and 50,000 rows. They compare cursor and saved cursor positions,
+scroll position, prompt mark counts and text before and after cursor restore.
 A further 28 frames cover character insertion and deletion inside margins,
 wide glyphs and resizes after hundreds of different styles and clusters.
 Another 96 screen snapshots exercise wrapped scrollback, the alternate
@@ -104,6 +126,27 @@ prompt marks and an alternate character set.
 The Rust tests cover every valid scalar and a truncated prefix, malformed
 sequences, split input, packed fields, wide seams, partial writes and
 reflow over empty and short rows.
+
+## Scrollback layout on December 16, 2026
+
+The `--resize` comparison builds the same SwiftTerm revision twice
+with whole-module optimization. Both versions use the Rust parser,
+cell storage and wrap lengths. The reference uses the Swift resize
+code from Phantom `47f0858`. Their full replay outputs matched byte
+for byte, including the 42 viewport checks.
+
+Each sample fills a 100-column terminal with 8,192 mixed text and code
+records, retaining up to 4,096 rows of history. The timed section changes
+the width to 67, 123, 47 and 101 columns. Two warmups precede 24 paired
+samples with alternating order. The change is the median of the ratios
+within each pair.
+
+| Operation | Previous median | Rust layout median | Paired CPU change | Faster pairs |
+| --- | ---: | ---: | ---: | ---: |
+| Four width changes | 5.0716 ms | 4.5120 ms | -9.9% | 24 of 24 |
+
+This measures terminal thread CPU time. It excludes feeding the input,
+rendering the window, WebKit work and the program redrawing its prompt.
 
 ## Output batching on December 16, 2026
 

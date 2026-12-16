@@ -22,7 +22,7 @@ pub struct Record {
     guest: bool,
     parent: Id,
     linked: bool,
-    pin: bool,
+    pub(super) pin: bool,
     kept: bool,
     revisited: bool,
     has_opener: bool,
@@ -77,6 +77,7 @@ struct Pool {
 pub struct Browser {
     pub(super) folders: super::folders::FolderPlan,
     front: Pool,
+    grid: Option<super::pin_grid::Grid>,
     away: Pool,
     recent: BTreeSet<Rank>,
     focus: Option<Id>,
@@ -94,8 +95,24 @@ impl Record {
 }
 
 impl Browser {
+    pub(super) fn pin_row(&self) -> (&[Record], usize) {
+        (&self.front.records, self.boundary)
+    }
+
+    pub(super) fn pin_grid(&mut self) -> &super::pin_grid::Grid {
+        let row = &self.front;
+        self.grid.get_or_insert_with(|| {
+            super::pin_grid::Grid::new(
+                row.records.iter().map(|r| (r.id, r.pin)),
+                &row.groups,
+                |id| row.first.get(id).is_some_and(|&i| row.records[i].pin),
+            )
+        })
+    }
+
     fn replace(&mut self, parked: bool, records: &[Record]) {
         if !parked {
+            self.grid = None;
             self.boundary = records.iter().map(Record::above_line).sum();
         }
         let pool = if parked {
@@ -129,6 +146,7 @@ impl Browser {
         let groups = if parked {
             &mut self.away.groups
         } else {
+            self.grid = None;
             &mut self.front.groups
         };
         groups.clear();
@@ -163,6 +181,9 @@ impl Browser {
             });
         }
         if !parked {
+            if old.pin != update.pin {
+                self.grid = None;
+            }
             self.boundary = self.boundary - old.above_line() + update.above_line();
         }
         self.sleep.patch(old, &update, parked, offset);
@@ -277,6 +298,7 @@ impl Browser {
                 return false;
             }
         }
+        self.grid = None;
         for r in &pool.records[at..] {
             self.sleep.remove(r, false, r.slot);
             self.recent.remove(&Rank {
@@ -628,6 +650,57 @@ mod tests {
             slot: i as usize,
             ..Record::default()
         }
+    }
+
+    #[test]
+    fn pin_grid_tracks_front_patches_splices_and_pairs_only() {
+        use crate::pin_grid::{phantom_core_pin_grid, phantom_core_pin_target};
+        let mut core = Browser::default();
+        let mut row: Vec<_> = (0..4).map(record).collect();
+        row.iter_mut().for_each(|tab| tab.pin = true);
+        let pair = Pair {
+            first: row[1].id,
+            second: row[2].id,
+        };
+        let cells = |core: &mut Browser| {
+            let mut out = [usize::MAX; 6];
+            let n = unsafe { phantom_core_pin_grid(core, out.as_mut_ptr(), out.len()) };
+            out[..n].to_vec()
+        };
+        core.replace(false, &row);
+        assert_eq!(cells(&mut core), [0, 1, 2, 3]);
+        core.splits(false, &[pair]);
+        assert_eq!(cells(&mut core), [0, 1, 3]);
+        assert_eq!(unsafe { phantom_core_pin_target(&mut core, 1, 0) }, 2);
+        assert_eq!(unsafe { phantom_core_pin_target(&mut core, 1, 2) }, 1);
+        assert_eq!(unsafe { phantom_core_pin_target(&mut core, -1, 0) }, -1);
+        let mut short = [55; 2];
+        assert_eq!(
+            unsafe { phantom_core_pin_grid(&mut core, short.as_mut_ptr(), short.len()) },
+            3
+        );
+        assert_eq!(short, [55, 55]);
+        core.replace(true, &row);
+        core.splits(true, &[]);
+        row[2].pin = false;
+        assert!(core.patch(true, 2, row[2]));
+        row[0].touched = 42.0;
+        assert!(core.patch(false, 0, row[0]));
+        assert!(core.grid.is_some());
+        assert!(core.patch(false, 2, row[2]));
+        assert_eq!(unsafe { phantom_core_pin_target(&mut core, 1, 0) }, 1);
+        let mut extra = record(9);
+        extra.slot = 0;
+        assert!(core.splice(4, 0, 0, &[extra]));
+        assert_eq!(cells(&mut core), [1, 2, 4]);
+        row[2].pin = true;
+        assert!(unsafe { phantom_core_patch(&mut core, false, 2, row[2]) });
+        assert_eq!(cells(&mut core), [1, 2, 4]);
+        assert_eq!(unsafe { phantom_core_pin_target(&mut core, 1, 0) }, 3);
+        assert!(core.splice(5, 2, 1, &[]));
+        assert_eq!(cells(&mut core), [1, 2, 3]);
+        core.replace(false, &row);
+        assert_eq!(cells(&mut core), [0, 1, 3]);
     }
 
     #[test]
