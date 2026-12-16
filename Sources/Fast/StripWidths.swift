@@ -1,4 +1,7 @@
 import AppKit
+#if PHANTOM_RUST
+import PhantomTabs
+#endif
 
 /// Widths of the two kinds of tabs in the strip. `fixed` includes open
 /// folders whose pills hug their names, pins, and the divider and gaps.
@@ -25,6 +28,13 @@ struct StripWidths: Equatable {
 
     static func solve(room: CGFloat, outer: Int, inner: Int, fixed: CGFloat,
                       activeInside: Bool = false, activeOutside: Bool = false) -> StripWidths {
+#if PHANTOM_RUST
+        let sizes = phantom_strip_widths(Double(room), max(0, outer), max(0, inner), Double(fixed),
+                                         activeInside, activeOutside, Double(Metrics.tabWidth),
+                                         Double(Metrics.tabTitled), Double(Metrics.tabMinWidth))
+        return StripWidths(outer: CGFloat(sizes.outer), inner: CGFloat(sizes.inner), activeInner: CGFloat(sizes.active_inner),
+                           activeOuter: CGFloat(sizes.active_outer), content: CGFloat(sizes.content))
+#else
         let outerCount = CGFloat(max(0, outer))
         let innerCount = CGFloat(max(0, inner))
         let active = activeInside && inner > 0 ? CGFloat(1) : 0
@@ -63,5 +73,6 @@ struct StripWidths: Equatable {
             + ordinaryInner * inside + active * activeWidth
         return StripWidths(outer: outside, inner: inside, activeInner: activeWidth,
                            activeOuter: activeOuterWidth, content: content)
+#endif
     }
 }

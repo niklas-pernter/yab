@@ -1045,7 +1045,7 @@ final class Player {
         // an island of its own, never slid in under the pointer as a swap
         // nobody asked for.
         if let face, let next, next.tab != face.tab,
-           let was = browser.everyTab.first(where: { $0.id == face.tab }),
+           let was = browser.tabAnywhere(id: face.tab),
            onScreen.contains(was.id) || Player.elsewhere(was) {
             set(nil)
         }
@@ -1104,7 +1104,7 @@ final class Player {
 
     // MARK: - what the band asks for
 
-    var tab: Tab? { face.flatMap { id in browser?.everyTab.first { $0.id == id.tab } } }
+    var tab: Tab? { face.flatMap { id in browser?.tabAnywhere(id: id.tab) } }
 
     func toggle() {
         guard let tab, let tune = tab.tune else { return }
@@ -1140,12 +1140,12 @@ final class Player {
     func all() -> [Tab] {
         guard let browser, let face else { return [] }
         let ids = [face.tab] + face.others.map(\.tab)
-        return ids.compactMap { id in browser.everyTab.first { $0.id == id } }
+        return ids.compactMap { id in browser.tabAnywhere(id: id) }
     }
 
     /// One of them played or paused.
     func toggle(_ id: Tab.ID) {
-        guard let tab = browser?.everyTab.first(where: { $0.id == id }), let tune = tab.tune else { return }
+        guard let tab = browser?.tabAnywhere(id: id), let tune = tab.tune else { return }
         tab.tuneWatch.want(playing: !tune.playing)
     }
 
@@ -1271,7 +1271,7 @@ final class Player {
     func pretendGone(_ index: Int) {
         guard Store.testing, let face, let browser else { return }
         let ids = [face.tab] + face.others.map(\.tab)
-        guard index < ids.count, let tab = browser.everyTab.first(where: { $0.id == ids[index] }) else { return }
+        guard index < ids.count, let tab = browser.tabAnywhere(id: ids[index]) else { return }
         tab.tune = nil
         heard(tab)
     }

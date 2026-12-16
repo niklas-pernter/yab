@@ -50,6 +50,9 @@ final class PageEnds {
         weak var tab: Tab?
         let id: UUID
         let reason: PageEnd?
+        #if PHANTOM_RUST
+        var request: PhantomPageRecovery.Request? = nil
+        #endif
     }
 
     static let together: TimeInterval = 0.1
@@ -59,7 +62,11 @@ final class PageEnds {
     private var pending: [Ended] = []
     /// Ends heard and not yet settled (their tenth of a second not over).
     var gathering: Bool { !pending.isEmpty }
+    #if PHANTOM_RUST
+    private lazy var history = PhantomPageRecovery.History()
+    #else
     private var crashes: [UUID: [TimeInterval]] = [:]
+    #endif
     private let clock: () -> TimeInterval
     private let later: (TimeInterval, @escaping () -> Void) -> Void
 
@@ -78,7 +85,13 @@ final class PageEnds {
 
     /// A page's process ended.
     func ended(_ tab: Tab, reason: PageEnd?) {
+        #if PHANTOM_RUST
+        let request = PhantomPageRecovery.Request(tab)
+        tab.settlingEnd = request
+        ended(Ended(tab: tab, id: tab.id, reason: reason, request: request))
+        #else
         ended(Ended(tab: tab, id: tab.id, reason: reason))
+        #endif
     }
 
     func ended(_ end: Ended) {
@@ -96,21 +109,17 @@ final class PageEnds {
     /// Which of the pages that ended together keep ending. Asked for is
     /// never counted, nor anything that ended in company.
     func settle(_ batch: [Ended]) -> [(end: Ended, again: Bool)] {
+        #if PHANTOM_RUST
+        return history.settle(batch, now: clock())
+        #else
         let now = clock()
         let alone = batch.first.map { first in batch.allSatisfy { $0.id == first.id } } ?? false
-        #if PHANTOM_RUST
-        crashes = crashes.filter { now - ($0.value.last ?? now) < Self.window }
-        #endif
         return batch.map { end in
             guard alone, end.reason != .requested else { return (end: end, again: false) }
-            #if PHANTOM_RUST
-            let recent = PhantomServices.crashes(crashes[end.id] ?? [], now: now,
-                                                 window: Self.window, limit: Self.limit)
-            #else
             let recent = (crashes[end.id] ?? []).filter { now - $0 < Self.window } + [now]
-            #endif
             crashes[end.id] = recent
             return (end: end, again: recent.count >= Self.limit)
         }
+        #endif
     }
 }

@@ -341,7 +341,7 @@ extension Browser {
             }
         }
         let facts = tab.fieldPageFacts.address == tab.address ? tab.fieldPageFacts : FieldPageFacts()
-        if facts.video, everyTab.contains(where: { $0 === tab }) { add(.floatVideo) }
+        if facts.video, spaceHolding(tab) != nil { add(.floatVideo) }
         if let language = facts.language, pageTranslation.canTranslate(tab) {
             switch pageTranslation.phase(for: tab) {
             case .original, .failed: add(.translatePage, "from " + language)

@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import Testing
 @testable import Fast
 
@@ -56,4 +57,47 @@ struct StripWidthsTests {
         #expect(widths.inner == 100)
         #expect(widths.outer == 186)
     }
+
+    @MainActor @Test func arrivingStripKeepsNestedFolderHeadsAndTheKeptDivider() {
+        let parent = Nest(name: "Project", open: true)
+        let child = Nest(name: "Research", open: false)
+        child.parent = parent
+        let first = Tab(), second = Tab(), loose = Tab(), today = Tab()
+        for tab in [first, second] { tab.kept = true; tab.nest = child }
+        loose.kept = true
+        loose.nest = parent
+        let items = StripItem.items([first, second, loose, today], active: today.id)
+        #expect(items.map(\.id) == [parent.key, child.key, loose.id.uuidString, "stroke", today.id.uuidString])
+    }
+
+#if PHANTOM_RUST
+    @MainActor @Test func plannedGroupReusesOneHeadAndSkipsPinsAheadOfTheRun() throws {
+        let folders = Folders(emptiesFile: nil)
+        let ahead = Tab(), held = Tab(), companion = Tab(), today = Tab()
+        ahead.pin = "shared"
+        let target = UUID()
+        let widths = StripWidths(outer: 90, inner: 40, activeInner: 80, activeOuter: 100, content: 0)
+        let row = try #require(PhantomStrip.layout([ahead, held, companion, today], folders: folders,
+                                                 each: 90, widths: widths, active: held.id, away: [ahead.id],
+                                                 held: held.id, group: [held.id, companion.id], pin: false,
+                                                 kept: true, out: false, nest: target))
+        let gap = Metrics.tabGap
+        #expect(row.tabs[ahead.id] == nil)
+        #expect(row.folders[Nest.key(target)] == 0)
+        #expect(row.tabs[held.id] == 90 + gap)
+        #expect(row.tabs[companion.id] == 170 + 2 * gap)
+        #expect(row.folders[Folders.line] == 210 + 3 * gap)
+        #expect(row.tabs[today.id] == 210 + KeptDivider.width + 4 * gap)
+    }
+
+    @MainActor @Test func aSplitSharesOneDragSlotAndAFolderOwnsItsHead() {
+        let first = Tab(), second = Tab(), last = Tab()
+        let slots = ([first.id: 1, second.id: 1, last.id: 3], ["folder": 3])
+        let places: PhantomStrip.Positions = ([first.id: 10, second.id: 34, last.id: 120], ["folder": 90])
+        let points = PhantomStrip.points([first, second, last], folders: Folders(emptiesFile: nil),
+                                         slots: slots, places: places)
+        #expect(points.map(\.value) == [10, 90])
+        #expect(PhantomStrip.slot(points, leading: 50, each: 40) == 2)
+    }
+#endif
 }

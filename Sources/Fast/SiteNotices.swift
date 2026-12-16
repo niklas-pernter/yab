@@ -591,7 +591,7 @@ enum SiteNotices {
 
     private static func find(_ id: UUID) -> (browser: Browser, tab: Tab)? {
         for browser in BrowserWindows.shared.browsers {
-            if let tab = browser.everyTab.first(where: { $0.id == id }) { return (browser, tab) }
+            if let tab = browser.tabAnywhere(id: id) { return (browser, tab) }
         }
         return nil
     }

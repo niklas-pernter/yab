@@ -38,7 +38,8 @@ extension Tab {
                       retained: pin != nil || kept, asleep: asleep, guest: guest != nil,
                       parent: PhantomID(bytes: (linkedFrom ?? id).uuid), linked: linkedFrom != nil,
                       pin: pin != nil, kept: kept, revisited: revisited, has_opener: opener != nil,
-                      opener: PhantomID(bytes: (opener ?? id).uuid), awake: touchedAwake)
+                      opener: PhantomID(bytes: (opener ?? id).uuid), awake: touchedAwake,
+                      page: builtPage.map { UInt(bitPattern: ObjectIdentifier($0)) } ?? 0)
     }
 
     func updateCoreRows(pinChanged: Bool = false) {
@@ -67,6 +68,7 @@ final class PhantomBrowserCore {
     private var splitsDirty = true
     private let pinGrid = PhantomPinGrid()
     private var reads = 0
+    private var parkedReads = 0
     private(set) var rowBuilds = 0
     private(set) var rowEdits = 0
     private(set) var parkedBuilds = 0
@@ -95,7 +97,7 @@ final class PhantomBrowserCore {
         rowEdits += 1
     }
 
-    func invalidateParked() { parked = nil }
+    func invalidateParked() { parked = nil; parkedReads = 0 }
     func invalidateSplits() { splitsDirty = true }
 
     func focus(_ id: UUID?) {
@@ -329,16 +331,48 @@ final class PhantomBrowserCore {
         return phantom_core_place(core, source ?? tabs.count, paired, atEnd)
     }
 
-    func find(_ id: UUID, in tabs: [Tab]) -> Int? {
+    private func indexed(_ tabs: [Tab]) -> Bool {
         // A tab burst can mutate the row after every lookup. Avoid building
         // an index just to discard it after one read.
         if current == nil && (tabs.count < 32 || reads < 3) {
-            reads += 1
-            return tabs.firstIndex { $0.id == id }
+            if reads < 3 { reads += 1 }
+            return false
         }
         prepare(tabs)
+        return true
+    }
+
+    func find(_ id: UUID, in tabs: [Tab]) -> Int? {
+        guard indexed(tabs) else { return tabs.firstIndex { $0.id == id } }
         let at = phantom_core_find(core, PhantomID(bytes: id.uuid))
         return tabs.indices.contains(at) && tabs[at].id == id ? at : nil
+    }
+
+    func owner(of page: AnyObject, in tabs: [Tab]) -> Tab? {
+        if indexed(tabs) {
+            let hit = phantom_core_page(core, false, UInt(bitPattern: ObjectIdentifier(page)))
+            if !hit.ambiguous {
+                guard hit.found else { return nil }
+                if tabs.indices.contains(hit.slot), tabs[hit.slot].builtPage === page { return tabs[hit.slot] }
+            }
+        }
+        return tabs.first { $0.builtPage === page }
+    }
+
+    func parkedHit(in browser: Browser, for target: Browser.ParkedTarget) -> PhantomOwnerSlot? {
+        if parked == nil && parkedReads < 3 {
+            parkedReads += 1
+            return nil
+        }
+        prepareSpaces(browser)
+        switch target {
+        case .page(let page):
+            return phantom_core_page(core, true, UInt(bitPattern: ObjectIdentifier(page)))
+        case .id(let id):
+            return phantom_core_parked(core, PhantomID(bytes: id.uuid))
+        case .tab(let tab):
+            return phantom_core_parked(core, PhantomID(bytes: tab.id.uuid))
+        }
     }
 
     /// Return a replacement only when a gathered ID actually left the row.

@@ -473,9 +473,7 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
 
 extension Browser {
     func tab(for webView: WKWebView) -> Tab? {
-        tabs.first { $0.builtPage === webView } ?? outside.first { $0.builtPage === webView }
-            ?? parkedTabs.first { $0.builtPage === webView }
-            ?? DocumentPiP.owner(of: webView)
+        pageOwner(webView) ?? DocumentPiP.owner(of: webView)
     }
 
 }

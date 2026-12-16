@@ -308,6 +308,12 @@ if [ "$PHANTOM" = 1 ]; then
     _phantom_window_move _phantom_handoff_match _phantom_handoff_landing _phantom_window_arrival _phantom_window_focus \
     _phantom_restore_rows _phantom_restore_path \
     _phantom_skip_parts _phantom_skip_steps _phantom_skip_index _phantom_skip_free _phantom_skip_candidates _phantom_skip_transform \
+    _phantom_core_page _phantom_core_parked \
+    _phantom_page_ends_new _phantom_page_ends_free _phantom_page_ends_settle \
+    _phantom_page_termination _phantom_page_revival _phantom_page_load \
+    _phantom_ext_groups_new _phantom_ext_groups_free _phantom_ext_groups_diff \
+    _phantom_ext_group_order _phantom_ext_group_moves _phantom_ext_regrouped _phantom_ext_group_place \
+    _phantom_strip_widths _phantom_strip_layout _phantom_strip_items _phantom_strip_points _phantom_strip_slot \
     _phantom_checkpoint_routes _phantom_checkpoint_row _phantom_checkpoint_positions \
     _phantom_navigation _phantom_numbered _phantom_drag_target _phantom_trim_ghosts \
     _phantom_column_layout _phantom_column_parked _phantom_park_space _phantom_space_turn \

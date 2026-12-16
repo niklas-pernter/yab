@@ -50,6 +50,11 @@ final class ExtensionGroups {
     }
     private var watch: AnyCancellable?
     private var nestWatches: [AnyCancellable] = []
+    #if PHANTOM_RUST
+    private var observer: PhantomExtensionGroups?
+    private var observed: [Int: ObjectIdentifier] = [:]
+    private var queued = false
+    #else
     private var last: [Int: [String: Any]] = [:]
     private var lastMembers: [Int] = []
     /// Each tab's group when last told, by the tab, so a tab whose place in
@@ -57,6 +62,7 @@ final class ExtensionGroups {
     private var lastByTab: [UUID: Int] = [:]
     /// The groups in the order they stand in the row, when last told.
     private var lastOrder: [Int] = []
+    #endif
     /// The group tabGroups.move moved: the one onMoved names, where two
     /// groups swapping places can't say which of them moved.
     private var movedByCall: Int?
@@ -66,8 +72,15 @@ final class ExtensionGroups {
         return (Int(bytes.0) << 23 | Int(bytes.1) << 15 | Int(bytes.2) << 7 | Int(bytes.3) >> 1) + 1
     }
 
+    #if PHANTOM_RUST
+    private var browser: Browser? { logicalProfile == nil ? logicalBrowser ?? Extensions.shared.browser : logicalBrowser }
+    #else
     private var browser: Browser? { logicalBrowser ?? Extensions.shared.browser }
+    #endif
     private var row: [Tab] {
+        #if PHANTOM_RUST
+        if logicalProfile != nil && logicalBrowser == nil { return [] }
+        #endif
         if let browser = logicalBrowser, let profile = logicalProfile {
             return browser.tabs.filter { $0.chromiumProfile == profile && !$0.shy }
         }
@@ -159,6 +172,14 @@ final class ExtensionGroups {
             if let browser {
                 // Chrome's index is the row's, pins counted, where the
                 // group's first tab is to stand; -1 the end of its kind.
+                #if PHANTOM_RUST
+                if nest.today {
+                    try browser.moveToday(nest, to: index < 0 ? -1 : index - browser.pinnedCount)
+                } else {
+                    let place = PhantomExtensionGroups.keptPlace(nest, in: browser.tabs, to: index)
+                    browser.move(nest, to: place, in: nest.parent)
+                }
+                #else
                 let pins = browser.tabs.filter { $0.pin != nil }.count
                 if nest.today {
                     try browser.moveToday(nest, to: index < 0 ? -1 : index - pins)
@@ -167,6 +188,7 @@ final class ExtensionGroups {
                     let others = kept.filter { $0.nest?.within(nest) != true }.count
                     browser.move(nest, to: index < 0 ? others : min(max(0, index - pins), others), in: nest.parent)
                 }
+                #endif
             }
             movedByCall = Self.id(of: nest.id)
             changed()
@@ -182,7 +204,12 @@ final class ExtensionGroups {
             } else {
                 nest = Nest(name: "New Folder")
                 untitled.insert(nest.id)
+                #if PHANTOM_RUST
+                let used = Set(groups().values.compactMap { colors[$0.id.uuidString] })
+                colors[nest.id.uuidString] = Self.colors.first { !used.contains($0) } ?? "grey"
+                #else
                 colors[nest.id.uuidString] = Self.colors.first { color in !groups().values.contains { colors[$0.id.uuidString] == color } } ?? "grey"
+                #endif
                 Store.settings.set(colors, forKey: Self.colorsKey)
                 // Among today's, unless the first of them is kept.
                 if going.first?.kept != true { nest.fleeting = true }
@@ -204,26 +231,69 @@ final class ExtensionGroups {
 
     /// Which group each tab of the row is in, by its place, and the groups.
     private func snapshot() -> [String: Any] {
+        #if PHANTOM_RUST
+        return capture().payload
+        #else
         ["members": row.map { tab in tab.nest.map { Self.id(of: $0.id) } ?? -1 },
          "groups": groups().values.map(describe)]
+        #endif
     }
 
     // MARK: - events
 
+    #if PHANTOM_RUST
+    private func capture() -> PhantomExtensionGroups.Snapshot {
+        let current = logicalProfile == nil && browser?.spacesShown == true ? browser?.tabs : nil
+        return PhantomExtensionGroups.Snapshot(row, current: current, id: Self.id(of:)) { id, nest in
+            .init(id: id, title: untitled.contains(nest.id) ? "" : nest.name,
+                  color: colors[nest.id.uuidString] ?? "grey", collapsed: !nest.open)
+        }
+    }
+
+    // Multiple folder publishers can fire in the same turn. Explicit
+    // tabGroups calls still flush synchronously with their move override.
+    private func queueChange() {
+        guard !queued else { return }
+        queued = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self, queued else { return }
+            queued = false
+            changed()
+        }
+    }
+
+    private func watchNests(_ nests: [Int: Nest]) {
+        let identities = nests.mapValues(ObjectIdentifier.init)
+        guard identities != observed else { return }
+        observed = identities
+        nestWatches = nests.values.flatMap { nest in
+            [nest.$name.dropFirst().sink { [weak self] _ in self?.queueChange() },
+             nest.$open.dropFirst().sink { [weak self] _ in self?.queueChange() }]
+        }
+    }
+    #else
     private func byTab() -> [UUID: Int] {
         Dictionary(row.map { ($0.id, $0.nest.map { Self.id(of: $0.id) } ?? -1) }, uniquingKeysWith: { first, _ in first })
     }
+    #endif
 
     /// The groups in the order they first stand in the row.
     nonisolated static func order(_ members: [Int]) -> [Int] {
+        #if PHANTOM_RUST
+        return PhantomExtensionGroups.order(members)
+        #else
         var seen = Set<Int>()
         return members.filter { $0 != -1 && seen.insert($0).inserted }
+        #endif
     }
 
     /// The groups that moved among the others between two orders: of the
     /// groups in both, those outside the longest run that kept its order.
     /// A group moved past three others is the one that moved, not the three.
     nonisolated static func moved(from before: [Int], to after: [Int]) -> [Int] {
+        #if PHANTOM_RUST
+        return PhantomExtensionGroups.moved(from: before, to: after)
+        #else
         let common = after.filter(before.contains)
         let places = common.compactMap { id in before.firstIndex(of: id) }
         guard places != places.sorted() else { return [] }
@@ -253,16 +323,21 @@ final class ExtensionGroups {
             at = parent[at]
         }
         return common.indices.filter { !stay.contains($0) }.map { common[$0] }
+        #endif
     }
 
     /// The tabs whose group changed, as [place in the row, new group id]. A
     /// tab not seen before was in none: one opened since and put in a
     /// group is told, as Chrome tells a tab inserted into a group.
     nonisolated static func regrouped(from before: [UUID: Int], to row: [(UUID, Int)]) -> [[Int]] {
+        #if PHANTOM_RUST
+        return PhantomExtensionGroups.regrouped(from: before, to: row)
+        #else
         row.enumerated().compactMap { place, entry in
             guard (before[entry.0] ?? -1) != entry.1 else { return nil }
             return [place, entry.1]
         }
+        #endif
     }
 
     func connect(_ port: WKWebExtension.MessagePort, from id: String) {
@@ -291,6 +366,14 @@ final class ExtensionGroups {
     /// The folders watched only while an extension listens.
     private func startWatching() {
         guard watch == nil else { return }
+        #if PHANTOM_RUST
+        let snapshot = capture()
+        let tracker = PhantomExtensionGroups()
+        observer = tracker
+        _ = tracker.update(snapshot, seed: true)
+        watchNests(snapshot.nests)
+        watch = Folders.shared.$folders.sink { [weak self] _ in self?.queueChange() }
+        #else
         last = groups().mapValues(describe)
         lastMembers = snapshot()["members"] as? [Int] ?? []
         lastByTab = byTab()
@@ -298,17 +381,29 @@ final class ExtensionGroups {
         watch = Folders.shared.$folders.sink { [weak self] _ in
             DispatchQueue.main.async { self?.changed() }
         }
+        #endif
     }
 
     private func stopWatching() {
         watch = nil
         nestWatches = []
+        #if PHANTOM_RUST
+        observer = nil
+        observed.removeAll()
+        queued = false
+        #endif
     }
 
     /// What changed since last told: each extension hears created, updated
     /// and removed, and the row's groups afresh.
     func changed() {
         guard !ports.isEmpty else { return }
+        #if PHANTOM_RUST
+        guard let observer else { return }
+        let snapshot = capture()
+        watchNests(snapshot.nests)
+        guard let message = observer.update(snapshot, called: movedByCall) else { return }
+        #else
         let now = groups()
         let described = now.mapValues(describe)
         var events: [[Any]] = []
@@ -343,6 +438,7 @@ final class ExtensionGroups {
              nest.$open.dropFirst().sink { [weak self] _ in DispatchQueue.main.async { self?.changed() } }]
         }
         let message: [String: Any] = ["e": events, "t": regrouped, "s":["members": members, "groups": Array(described.values)]]
+        #endif
         for port in ports.values.joined() where !port.isDisconnected { port.sendMessage(message) { _ in } }
     }
 }
@@ -358,20 +454,29 @@ extension Browser {
     /// refuses. `rest` is the unpinned row without the folder's tabs, as
     /// each one's folder (nil outside one) and whether it is kept.
     nonisolated static func todayPlace(_ index: Int, in rest: [(folder: UUID?, kept: Bool)]) throws -> Int {
+        #if PHANTOM_RUST
+        return try PhantomExtensionGroups.todayPlace(index, in: rest)
+        #else
         let kept = rest.filter(\.kept).count
         let at = index < 0 ? rest.count : min(max(kept, index), rest.count)
         if at > 0, at < rest.count, let before = rest[at - 1].folder, before == rest[at].folder { throw GroupMiddle() }
         return at
+        #endif
     }
 
     /// A folder of today's tabs moved whole (tabGroups.move).
     func moveToday(_ nest: Nest, to index: Int) throws {
+        #if PHANTOM_RUST
+        guard let row = try PhantomExtensionGroups.moveToday(nest, in: tabs, to: index) else { return }
+        lay(row)
+        #else
         let members = tabs.filter { $0.nest === nest }
         guard !members.isEmpty else { return }
         var rest = tabs.filter { tab in tab.pin == nil && !members.contains { $0 === tab } }
         let at = try Self.todayPlace(index, in: rest.map { (folder: $0.nest?.id, kept: $0.kept) })
         rest.insert(contentsOf: members, at: at)
         lay(tabs.filter { $0.pin != nil } + rest)
+        #endif
         folderBook.refresh()
         writeSession(now: true)
     }
@@ -380,6 +485,23 @@ extension Browser {
     /// tabs kept in it, at the end of its run; a folder of today's tabs
     /// gathered where its first tab stands among today's.
     func gather(_ group: [Tab], into nest: Nest) {
+        #if PHANTOM_RUST
+        let requested = Set(group.map(ObjectIdentifier.init))
+        let going = tabs.filter { requested.contains(ObjectIdentifier($0)) && !$0.gone && $0.keepable }
+        guard !going.isEmpty else { return }
+        if !nest.today {
+            keepTabs(going, in: nest)
+            return
+        }
+        // The extension's selection follows row order. Reuse today's
+        // filing permutation without starting a second undo transaction.
+        guard let plan = PhantomFiling.plan(.fileToday, in: self, group: going, folder: nest) else { return }
+        for tab in plan.members {
+            tab.kept = false
+            tab.nest = nest
+        }
+        lay(plan.row)
+        #else
         let going = tabs.filter { tab in tab.keepable && group.contains { $0 === tab } }
         guard !going.isEmpty else { return }
         if !nest.today {
@@ -396,6 +518,7 @@ extension Browser {
         let at = (loose.lastIndex { $0.nest === nest }.map { $0 + 1 }) ?? loose.firstIndex { $0 === anchor } ?? loose.count
         loose.insert(contentsOf: going, at: min(at, loose.count))
         lay(tabs.filter { $0.pin != nil } + loose)
+        #endif
         folderBook.refresh()
         writeSession(now: true)
     }

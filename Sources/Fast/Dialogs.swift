@@ -295,6 +295,11 @@ extension Browser {
 
     func page(_ page: any PageHandle, ended reason: PageEnd?) {
         guard let tab = tab(owning: page) else { return }
+        #if PHANTOM_RUST
+        // Retire readiness and ignored-load callbacks from the dead process
+        // before any native teardown can reenter the page lifecycle.
+        tab.supersedeRecovery()
+        #endif
         if page.engine == .chromium { dropAsks(tab) }
         if !tab.shy { FeedbackDiagnostics.shared.record(.webProcessTerminated, reason: reason) }
         // Where it was, and what was typed in it, for when it is loaded again.
@@ -308,6 +313,27 @@ extension Browser {
         // the question about it is moot (Deaf.swift).
         tab.deaf = nil
         if tab.asks.first?.kind == .stuck { dismissAsk(tab) }
+        #if PHANTOM_RUST
+        guard !tab.gone, tab.builtPage === page else { return }
+        let chromium = page.engine == .chromium
+        let action = PhantomPageRecovery.termination(chromium: chromium, requested: reason == .requested,
+            ending: stuck.ending.contains(tab.id), outgrown: stuck.outgrown.contains(tab.id),
+            halting: stuck.halting.contains(tab.id))
+        if chromium || action == .reload { stuck.ending.remove(tab.id) }
+        if chromium || action == .memoryStop { stuck.outgrown.remove(tab.id) }
+        if chromium || action == .halt { stuck.halting.remove(tab.id) }
+        if action != .gather {
+            tab.stale = false
+            tab.staleReason = nil
+            switch action {
+            case .reload: tab.recoverFromCrash(reason: reason)
+            case .memoryStop: tab.failure = StuckWatch.memoryStopped
+            case .halt: tab.failure = "This page stopped responding"
+            default: break
+            }
+            return
+        }
+        #else
         // Chrome's SadTabHelper owns renderer termination in a Chrome-style
         // CEF view. Keep its sad tab visible until the person reloads. The
         // WebKit recovery policy below must not navigate that view away.
@@ -351,6 +377,7 @@ extension Browser {
             tab.failure = "This page stopped responding"
             return
         }
+        #endif
         // The rest a tenth of a second on, with every other page that
         // ended in that moment (PageEnds).
         if stuck.ends.heard == nil {
@@ -368,6 +395,22 @@ extension Browser {
     private func pagesEnded(_ batch: [(end: PageEnds.Ended, again: Bool)]) {
         for (end, again) in batch {
             guard let tab = end.tab, !tab.gone, !tab.asleep else { continue }
+            #if PHANTOM_RUST
+            guard end.request?.current(tab) == true else { continue }
+            tab.settlingEnd = nil
+            switch PhantomPageRecovery.termination(repeated: again, active: tab.id == activeID, blank: tab.isBlank) {
+            case .loop:
+                tab.stale = false
+                tab.staleReason = nil
+                tab.failure = (end.reason ?? .crash).again
+            case .reload:
+                tab.recoverFromCrash(reason: end.reason)
+            case .stale:
+                tab.stale = true
+                tab.staleReason = end.reason
+            default: break
+            }
+            #else
             if again {
                 tab.stale = false
                 tab.failure = (end.reason ?? .crash).again
@@ -381,6 +424,7 @@ extension Browser {
                 tab.stale = true
                 tab.staleReason = end.reason
             }
+            #endif
         }
     }
 }

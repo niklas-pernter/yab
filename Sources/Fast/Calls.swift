@@ -142,7 +142,7 @@ extension Browser {
 
     func sweepEndedCalls(now: Date = Date()) {
         for (id, seen) in calls.over {
-            guard let tab = everyTab.first(where: { $0.id == id }), !tab.onCall, tab.pin == nil else {
+            guard let tab = tabAnywhere(id: id), !tab.onCall, tab.pin == nil else {
                 calls.over[id] = nil
                 continue
             }
@@ -229,7 +229,7 @@ extension Browser {
             guard let self else { return }
             // Gone back to it meanwhile, closed, or the call over: nothing
             // to lift, and the stage comes off again.
-            guard self.everyTab.contains(where: { $0 === tab }), tab.onCall, self.activeID != tab.id,
+            guard self.spaceHolding(tab) != nil, tab.onCall, self.activeID != tab.id,
                   !self.floater.showing || self.floater.homing
             else {
                 if self.floating != tab.id { CallStage.run("off", on: web) }
@@ -245,7 +245,7 @@ extension Browser {
     /// The tab whose call is out in the window.
     var floatingCall: Tab? {
         guard floater.kind == .call, let id = floating else { return nil }
-        return everyTab.first { $0.id == id }
+        return tabAnywhere(id: id)
     }
 
     /// The window's buttons for a call, set once.

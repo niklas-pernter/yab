@@ -36,6 +36,7 @@ enum SitePiP {
         /// The video's width over its height, nil when WebKit didn't say.
         let shape: CGSize?
         private(set) weak var controller: NSViewController?
+        fileprivate var acknowledged = false
         var gone: (() -> Void)?
         var rejectedAutomaticDeparture = false
 
@@ -124,6 +125,13 @@ enum SitePiP {
     /// its window took it. Nobody taking it leaves it to the system's
     /// window (a call's window is up).
     @MainActor static let takers = NSHashTable<Browser>.weakObjects()
+    /// The old window can be replaced before it becomes visible. Its
+    /// video will never arrive, so finish WebKit's pending entry and
+    /// return it through the same one-shot exit as a rejected request.
+    @MainActor static func retireIfEntering(_ picture: Picture) -> Bool {
+        Hand.retireIfEntering(picture)
+    }
+
     @MainActor private static func taker(for picture: Picture) -> Browser? {
         takers.allObjects.first { $0.tab(for: picture) != nil && $0.canTake }
     }
@@ -274,13 +282,24 @@ enum SitePiP {
         }
 
         @MainActor private static func acknowledgeEntry(_ controller: NSViewController, _ picture: Picture) {
+            guard !picture.acknowledged else { return }
             let said = NSSelectorFromString("boundsDidChangeForVideoViewContainer:")
             if let delegate = controller.value(forKey: "delegate") as AnyObject?, delegate.responds(to: said) {
+                picture.acknowledged = true
                 _ = delegate.perform(said, with: picture.view)
                 trace("entered: told")
             } else {
                 trace("entered: no delegate to tell")
             }
+        }
+
+        @MainActor static func retireIfEntering(_ picture: Picture) -> Bool {
+            guard !picture.acknowledged, let controller = picture.controller,
+                  held[ObjectIdentifier(controller)] === picture else { return false }
+            acknowledgeEntry(controller, picture)
+            // The delegate may have dismissed or replaced it synchronously.
+            if held[ObjectIdentifier(controller)] === picture { _ = dismiss(controller) }
+            return true
         }
 
         /// WebKit taking its video back, from the page's exit, ⇧⌘P or the

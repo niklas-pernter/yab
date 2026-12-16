@@ -366,6 +366,9 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     var built: PageView? { builtPage?.webKit }
     @ObservationIgnored private(set) var builtPage: (any PageHandle)? {
         didSet {
+            #if PHANTOM_RUST
+            if !coreRows.isEmpty && oldValue !== builtPage { updateCoreRows() }
+            #endif
             ChromiumTabGroups.shared.changed()
             // A code card's "Fill on" button needs the page waiting for it.
             if waitingCode != nil, (oldValue == nil) != (builtPage == nil) { MailCodeState.boxMoved() }
@@ -4165,6 +4168,17 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     /// than showing the white that is left.
     var stale = false
     var staleReason: PageEnd?
+    #if PHANTOM_RUST
+    @ObservationIgnored private(set) var recoveryGeneration = 0
+    @ObservationIgnored private var readinessProbe: PhantomPageRecovery.Request?
+    @ObservationIgnored weak var settlingEnd: PhantomPageRecovery.Request?
+
+    func supersedeRecovery() {
+        recoveryGeneration &+= 1
+        readinessProbe = nil
+        settlingEnd = nil
+    }
+    #endif
 
     /// The process behind this page just died while it was the one on
     /// screen. `reload()`/`reloadFromOrigin()` lean on state the dead
@@ -4177,6 +4191,12 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     func recoverFromCrash(reason: PageEnd? = nil) {
         deaf = nil
         deafQuiet = .distantPast
+        #if PHANTOM_RUST
+        let action = PhantomPageRecovery.revival(self, reported: true)
+        guard action == .webKit || action == .remote else { return }
+        stale = false
+        staleReason = nil
+        #endif
         guard let address else { return }
         if !shy {
             FeedbackDiagnostics.shared.reloadedAfterTermination(reason: reason)
@@ -4185,7 +4205,11 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         notePlace()
         noteTyped()
         failure = nil
+        #if PHANTOM_RUST
+        if action == .remote { page.navigate(to: URLRequest(url: address)); return }
+        #else
         if engineKind != .webKit { page.navigate(to: URLRequest(url: address)); return }
+        #endif
         loadAndVerify(address)
     }
 
@@ -4359,15 +4383,32 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         // needed, even if that navigation later stops or changes address.
         let serial = goSerial
         let started = askedAt
+        #if PHANTOM_RUST
+        supersedeRecovery()
+        let generation = recoveryGeneration
+        #endif
         func current(_ tab: Tab, _ view: PageView) -> Bool {
-            !tab.gone && tab.pending == nil && tab.webKitOnly("Authenticated WebKit frame context", build: false) === view && tab.goSerial == serial
+            #if PHANTOM_RUST
+            guard tab.recoveryGeneration == generation, tab.failure == nil else { return false }
+            #endif
+            return !tab.gone && tab.pending == nil && tab.webKitOnly("Authenticated WebKit frame context", build: false) === view && tab.goSerial == serial
                 && tab.askedAt == started && tab.address == url
         }
         func load(_ tries: Int, owner: Tab?, view: PageView?) {
             guard let owner, let view, current(owner, view) else { return }
             // A selected sleeping page waits for its view to be attached;
             // the fallback still allows recovery without a waiting stage.
-            if view.window == nil, tries == 0, Startup.flag("LOAD_ON_WINDOW") {
+            let attached = view.window != nil
+            let waitForWindow = !attached && tries == 0 && Startup.flag("LOAD_ON_WINDOW")
+            #if PHANTOM_RUST
+            let plan = PhantomPageRecovery.load(tries: tries, attached: attached, waitForWindow: waitForWindow,
+                                                 history: state != nil, behind: behind)
+            #else
+            let polling = !attached && !waitForWindow && tries < 50
+            let plan = (window: waitForWindow, poll: polling, delay: waitForWindow ? 1.0 : polling ? 0.02 : 1.5,
+                        retry: waitForWindow ? 50 : tries + 1, restore: state != nil, open: state == nil || behind)
+            #endif
+            if plan.window {
                 var done = false
                 let go = { [weak owner, weak view] (tries: Int) in
                     guard !done else { return }
@@ -4377,23 +4418,19 @@ final class Tab: ObservableObject, Identifiable, Relaying {
                     load(tries, owner: owner, view: view)
                 }
                 view.onWindow = { DispatchQueue.main.async { go(1) } }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { go(50) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + plan.delay) { go(plan.retry) }
                 return
             }
-            if view.window == nil, tries < 50 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak owner, weak view] in
-                    load(tries + 1, owner: owner, view: view)
+            if plan.poll {
+                DispatchQueue.main.asyncAfter(deadline: .now() + plan.delay) { [weak owner, weak view] in
+                    load(plan.retry, owner: owner, view: view)
                 }
                 return
             }
             // Preserve the page's remembered history when waking it.
-            if let state {
-                view.interactionState = state
-                if behind { view.open(url) }
-            } else {
-                view.open(url)
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak owner, weak view] in
+            if plan.restore, let state { view.interactionState = state }
+            if plan.open { view.open(url) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + plan.delay) { [weak owner, weak view] in
                 guard let owner, let view, current(owner, view) else { return }
                 if view.url?.absoluteString == "about:blank" {
                     view.open(url)
@@ -4423,6 +4460,41 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         // Remote pages report loss through their event stream and recover on
         // explicit navigation/reload. The WebKit readiness probe must not
         // instantiate or cast a second engine when a column row is selected.
+        #if PHANTOM_RUST
+        // A selection during the gathering window must wait for the
+        // crash-loop verdict before trying a readiness probe of its own.
+        if settlingEnd?.current(self) == true { return }
+        let action = PhantomPageRecovery.revival(self)
+        switch action {
+        case .recover:
+            let reason = staleReason
+            stale = false
+            staleReason = nil
+            recoverFromCrash(reason: reason)
+            return
+        case .reopen, .probe: break
+        default: return
+        }
+        guard let web = webKitOnly("WebKit readiness recovery") else { return }
+        if action == .reopen, let address {
+            supersedeRecovery()
+            web.open(address)
+            return
+        }
+        if readinessProbe?.awaiting(self) == true { return }
+        let request = PhantomPageRecovery.Request(self)
+        readinessProbe = request
+        web.evaluateQuietly("document.readyState") { [weak self] _, error in
+            MainActor.assumeIsolated {
+                guard let self, self.readinessProbe === request else { return }
+                self.readinessProbe = nil
+                guard request.current(self), !self.loading, !self.stale, self.failure == nil,
+                      let error = error as NSError?, error.domain == WKErrorDomain,
+                      error.code == WKError.webContentProcessTerminated.rawValue else { return }
+                self.recoverFromCrash()
+            }
+        }
+        #else
         if stale {
             stale = false
             let reason = staleReason
@@ -4448,6 +4520,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
                 self.recoverFromCrash()
             }
         }
+        #endif
     }
 
     /// Opened for the first time since the app started, or coming back from

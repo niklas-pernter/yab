@@ -78,12 +78,12 @@ extension Share {
 
     func shareInstead(_ status: ShareStatus, in browser: Browser?) {
         guard let id = status.session, let session = sessions[id],
-              let tab = browser?.everyTab.first(where: { $0.id == status.instead }) else { return }
+              let tab = browser?.tabAnywhere(id: status.instead) else { return }
         switchShown(session, to: tab)
     }
 
     func look(at status: ShareStatus, in browser: Browser?) {
-        guard let tab = browser?.everyTab.first(where: { $0.id == status.shown }) else { return }
+        guard let tab = browser?.tabAnywhere(id: status.shown) else { return }
         browser?.select(tab)
     }
 

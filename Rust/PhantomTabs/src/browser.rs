@@ -5,6 +5,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 mod bulk;
+mod owners;
 mod sleep;
 
 type Id = [u8; 16];
@@ -28,6 +29,7 @@ pub struct Record {
     has_opener: bool,
     opener: Id,
     awake: f64,
+    page: usize,
 }
 
 #[repr(C)]
@@ -70,6 +72,7 @@ impl Eq for Rank {}
 struct Pool {
     records: Vec<Record>,
     first: HashMap<Id, usize>,
+    pages: owners::Pages,
     groups: HashMap<Id, Id>,
 }
 
@@ -131,8 +134,10 @@ impl Browser {
         pool.records.clear();
         pool.records.extend_from_slice(records);
         pool.first.clear();
+        pool.pages.clear();
         for (offset, tab) in records.iter().enumerate() {
             pool.first.entry(tab.id).or_insert(offset);
+            pool.pages.add(tab.page, offset);
             self.sleep.insert(tab, parked, offset);
             self.recent.insert(Rank {
                 touched: tab.touched,
@@ -187,6 +192,10 @@ impl Browser {
             self.boundary = self.boundary - old.above_line() + update.above_line();
         }
         self.sleep.patch(old, &update, parked, offset);
+        if old.page != update.page {
+            pool.pages.remove(old.page, offset);
+            pool.pages.add(update.page, offset);
+        }
         *old = update;
         true
     }
@@ -300,6 +309,7 @@ impl Browser {
         }
         self.grid = None;
         for r in &pool.records[at..] {
+            pool.pages.remove(r.page, r.slot);
             self.sleep.remove(r, false, r.slot);
             self.recent.remove(&Rank {
                 touched: r.touched,
@@ -315,6 +325,7 @@ impl Browser {
         pool.records.splice(at..at + removed, added.iter().copied());
         for (i, r) in pool.records.iter_mut().enumerate().skip(at) {
             r.slot = i;
+            pool.pages.add(r.page, i);
             self.sleep.insert(r, false, i);
             pool.first.insert(r.id, i);
             self.recent.insert(Rank {

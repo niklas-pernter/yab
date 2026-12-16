@@ -343,6 +343,34 @@ typedef struct { size_t index, target; } PhantomDragHerd;
 PhantomDragHerd phantom_drag_herd(const PhantomDragCell *, size_t count, const PhantomDragTarget *, size_t targets,
                                  intptr_t gap, double y, double step, double line_step);
 
+// Horizontal tab strip. Folder paths contain indices into the borrowed
+// folder buffer. Entry zero is the divider between kept and ordinary tabs.
+typedef struct { double outer, inner, active_inner, active_outer, content; } PhantomStripWidths;
+PhantomStripWidths phantom_strip_widths(double room, size_t outer, size_t inner, double fixed,
+                                      bool active_inside, bool active_outside, double full, double titled, double minimum);
+typedef struct {
+    size_t start, length;
+    double x;
+    bool pin, kept, shown, more, active, away, held, grouped;
+} PhantomStripTab;
+typedef struct { double width, x; bool placed; } PhantomStripFolder;
+typedef struct { size_t slot; double width; } PhantomStripEmpty;
+typedef struct {
+    PhantomStripWidths widths;
+    double gap, pin, more;
+    size_t start, length;
+    bool planned, pinned, kept, out;
+} PhantomStripPlan;
+bool phantom_strip_layout(PhantomStripTab *, size_t count, PhantomStripFolder *, size_t folders,
+                          const size_t *paths, size_t length, const PhantomStripEmpty *, size_t empty, PhantomStripPlan);
+// Arriving rows use start and length to index the already ordered heads.
+// Item kinds 0..3 are tab, folder head, more and divider. SIZE_MAX on failure.
+typedef struct { size_t slot; uint8_t kind; } PhantomStripItem;
+size_t phantom_strip_items(const PhantomStripTab *, size_t count, size_t heads, PhantomStripItem *, size_t capacity);
+typedef struct { intptr_t key; double value; bool folder; } PhantomStripPoint;
+size_t phantom_strip_points(PhantomStripPoint *, size_t count);
+double phantom_strip_slot(const PhantomStripPoint *, size_t count, double leading, double stride);
+
 // Tidy lends only positions and current row flags. Runs begin as ranges
 // into numbers. Their folder field indexes the original list of names.
 // Validated runs refer to the compacted numbers, or to order after planning.
@@ -437,6 +465,7 @@ typedef struct {
     bool linked, pin, kept, revisited, has_opener;
     PhantomID opener;
     double awake;
+    uintptr_t page;
 } PhantomRecord;
 typedef struct { PhantomID id; size_t space, slot; bool parked; } PhantomHit;
 PhantomCore *phantom_core_new(void);
@@ -446,6 +475,11 @@ void phantom_core_splits(PhantomCore *, bool parked, const PhantomPair *, size_t
 bool phantom_core_patch(PhantomCore *, bool parked, size_t offset, PhantomRecord record);
 void phantom_core_focus(PhantomCore *, const PhantomID *);
 size_t phantom_core_find(const PhantomCore *, PhantomID id);
+// Page keys are transient identity tokens, zero when a tab has no page.
+// Resolve ambiguous transfers against the live window in dictionary order.
+typedef struct { size_t space, slot; bool found, ambiguous; } PhantomOwnerSlot;
+PhantomOwnerSlot phantom_core_page(const PhantomCore *, bool parked, uintptr_t page);
+PhantomOwnerSlot phantom_core_parked(const PhantomCore *, PhantomID id);
 // Gathered IDs form a set. With focus, emit row order. Without it, resolve one
 // slot per surviving ID. Returns the total even for a count-only request.
 size_t phantom_core_picks(const PhantomCore *, const PhantomID *, size_t count,
@@ -779,6 +813,29 @@ size_t phantom_agent_awake(PhantomAgentPage *, size_t count, size_t limit, doubl
 // handoff before activation, 4 activates in this window.
 uint8_t phantom_page_pick(bool mail, bool current, bool pending, bool asleep);
 
+// One crash history per window. Each settlement is a single native batch.
+typedef struct PhantomPageEnds PhantomPageEnds;
+typedef struct { PhantomID id; bool requested, again; } PhantomEndedPage;
+PhantomPageEnds *phantom_page_ends_new(void);
+void phantom_page_ends_free(PhantomPageEnds *);
+void phantom_page_ends_settle(PhantomPageEnds *, PhantomEndedPage *, size_t count,
+                              double now, double window, size_t limit);
+typedef struct {
+    bool chromium, requested, ending, outgrown, halting;
+    bool settled, repeated, active, blank;
+} PhantomTermination;
+// 0 gather, 1 reload, 2 native crash screen, 3 memory stop,
+// 4 user stop, 5 crash loop, 6 stale until selected.
+uint8_t phantom_page_termination(PhantomTermination);
+typedef struct {
+    bool gone, webkit, stale, blank, pending, loading, failed, hollow, address, reported;
+} PhantomRevival;
+// 0 leave, 1 recover stale, 2 reopen hollow, 3 probe readiness,
+// 4 recover in WebKit, 5 navigate the existing remote engine.
+uint8_t phantom_page_revival(PhantomRevival);
+typedef struct { double delay; size_t retry; bool window, poll, restore, open; } PhantomPageLoad;
+PhantomPageLoad phantom_page_load(size_t tries, bool attached, bool wait_window, bool history, bool behind);
+
 // Cross-window moves return 0 reject, 1 direct, 2 local, 3 shared pin.
 typedef struct {
     bool automatic, blocked, normal, same_space, shared, private_tab, split, call, asleep, listed, terminal;
@@ -983,6 +1040,30 @@ bool phantom_ext_row(PhantomExtensionIndex *, bool mark);
 void phantom_ext_activate(PhantomExtensionIndex *, PhantomID window, PhantomID old, bool from, PhantomID next, bool to);
 void phantom_ext_changed(PhantomExtensionIndex *, PhantomID tab, uintptr_t properties);
 PhantomExtensionEvents phantom_ext_drain(PhantomExtensionIndex *, const PhantomID *windows, size_t count);
+
+// Tab group listeners retain only numeric IDs. Delta arrays belong to
+// the observer until its next diff or free. Copy before calling WebKit.
+typedef struct PhantomExtGroups PhantomExtGroups;
+typedef struct { PhantomID tab; intptr_t group; } PhantomGroupMember;
+typedef struct { size_t slot; intptr_t group; } PhantomGroupChange;
+// 0 created, 1 updated, 2 removed, 3 moved.
+typedef struct { intptr_t group; uint8_t kind; } PhantomGroupEvent;
+typedef struct {
+    const PhantomGroupEvent *events; size_t count;
+    const PhantomGroupChange *changes; size_t changed; bool notify;
+} PhantomGroupDelta;
+PhantomExtGroups *phantom_ext_groups_new(void);
+void phantom_ext_groups_free(PhantomExtGroups *);
+PhantomGroupDelta phantom_ext_groups_diff(PhantomExtGroups *, const PhantomGroupMember *, size_t count, size_t visible,
+                                          const intptr_t *updated, size_t nupdated, intptr_t called);
+size_t phantom_ext_group_order(const intptr_t *, size_t count, intptr_t *out);
+size_t phantom_ext_group_moves(const intptr_t *, size_t old_count, const intptr_t *, size_t new_count, intptr_t *out);
+size_t phantom_ext_regrouped(const PhantomGroupMember *, size_t old_count, const PhantomGroupMember *, size_t new_count,
+                            PhantomGroupChange *out);
+typedef struct { PhantomID folder; bool filed, pin, kept, member; } PhantomGroupSlot;
+// 0 validate today, 1 move today with count writable order slots, 2 position
+// among the kept. Returns -1 for a split folder or -2 for no members.
+intptr_t phantom_ext_group_place(const PhantomGroupSlot *, size_t count, intptr_t index, uint8_t kind, size_t *order);
 
 // One synchronized queue per browser window. Workers may only offer
 // samples. Registration, retirement and delivery run on the main actor.

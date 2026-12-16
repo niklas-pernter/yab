@@ -444,7 +444,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
     var pendingVideoRequestsForBench: Int { Store.testing ? videoRequests.count : 0 }
     /// The tab out in the little window. Among every space's tabs, as
     /// `land` looks: a call stays floating while its space is put away.
-    var floatedTab: Tab? { floating.flatMap { id in everyTab.first { $0.id == id } } }
+    var floatedTab: Tab? { tabAnywhere(id: floating) }
     #if PHANTOM_RUST
     @ObservationIgnored let browserCore = PhantomBrowserCore()
     #endif
@@ -466,6 +466,66 @@ final class Browser: NSObject, ObservableObject, Relaying {
         #else
         return id.flatMap { id in tabs.first { $0.id == id } }
         #endif
+    }
+
+    func currentSlot(of tab: Tab) -> Int? {
+        #if PHANTOM_RUST
+        return browserCore.index(of: tab, in: tabs)
+        #else
+        return tabs.firstIndex { $0 === tab }
+        #endif
+    }
+
+    enum ParkedTarget {
+        case id(UUID)
+        case tab(Tab)
+        case page(AnyObject)
+
+        @MainActor func matches(_ candidate: Tab) -> Bool {
+            switch self {
+            case .id(let id): candidate.id == id
+            case .tab(let tab): candidate === tab
+            case .page(let page): candidate.builtPage === page
+            }
+        }
+    }
+
+    /// Use the same dictionary order as everyTab during a transfer. Always
+    /// read parked for observation and check the live object before returning.
+    func lookupParked(_ target: ParkedTarget) -> (space: UUID, slot: Int, tab: Tab)? {
+        let rows = parked
+        guard !rows.isEmpty else { return nil }
+        #if PHANTOM_RUST
+        if let hit = browserCore.parkedHit(in: self, for: target), !hit.ambiguous {
+            guard hit.found else { return nil }
+            if spaces.indices.contains(hit.space) {
+                let key = spaces[hit.space].id
+                if let row = rows[key], row.tabs.indices.contains(hit.slot), target.matches(row.tabs[hit.slot]) {
+                    return (key, hit.slot, row.tabs[hit.slot])
+                }
+            }
+        }
+        #endif
+        for (space, row) in rows {
+            if let slot = row.tabs.firstIndex(where: { target.matches($0) }) { return (space, slot, row.tabs[slot]) }
+        }
+        return nil
+    }
+
+    func tabAnywhere(id: Tab.ID?) -> Tab? {
+        guard let id else { return nil }
+        return tab(id: id) ?? lookupParked(.id(id))?.tab
+    }
+
+    /// Popups outside the row take precedence over parked pages, but do
+    /// not count as members for playback, commands or workspace changes.
+    func pageOwner(_ page: AnyObject) -> Tab? {
+        #if PHANTOM_RUST
+        if let tab = browserCore.owner(of: page, in: tabs) { return tab }
+        #else
+        if let tab = tabs.first(where: { $0.builtPage === page }) { return tab }
+        #endif
+        return outside.first { $0.builtPage === page } ?? lookupParked(.page(page))?.tab
     }
 
     /// Everything there is to set. Held here so the whole window redraws when
@@ -1410,8 +1470,8 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// The space a tab of this window's is in: the one on screen, or the
     /// one it is parked with.
     func spaceHolding(_ tab: Tab) -> UUID? {
-        if tabs.contains(where: { $0 === tab }) { return spaceID }
-        return parked.first { $0.value.tabs.contains { $0 === tab } }?.key
+        if currentSlot(of: tab) != nil { return spaceID }
+        return lookupParked(.tab(tab))?.space
     }
 
     /// The space a visit in this tab counts for (History.frequent).
@@ -2177,7 +2237,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
 
     /// The mail pin taken out of the row: closed as a tab is, not put down.
     func unpinMail(_ tab: Tab) {
-        if !inMail, Browser.handMade, let at = tabs.firstIndex(where: { $0 === tab }) {
+        if !inMail, Browser.handMade, let at = currentSlot(of: tab) {
             did { [weak self] in
                 guard let self else { return }
                 MailCenter.shared.putPin(in: self)
@@ -4591,11 +4651,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// The switch, written: the tab in front, the window redrawn for it.
     private func finishSelect(_ tab: Tab) {
         releaseSwitch()
-        #if PHANTOM_RUST
-        guard tab.id != activeID, browserCore.index(of: tab, in: tabs) != nil else { return }
-        #else
-        guard tab.id != activeID, tabs.contains(where: { $0 === tab }) else { return }
-        #endif
+        guard tab.id != activeID, currentSlot(of: tab) != nil else { return }
         cancelVideoRequest(for: tab)
         // Coming back to the tab whose video is out brings it home first, so
         // it is never lifted and landed in the same breath.
@@ -4628,8 +4684,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// as a close in the row is.
     func closeElsewhere(_ tab: Tab) {
         if closePeekTab(tab) { return }
-        guard let space = parked.first(where: { $0.value.tabs.contains(where: { $0 === tab }) })?.key,
-              let index = parked[space]?.tabs.firstIndex(where: { $0 === tab }) else { return }
+        guard let (space, index, _) = lookupParked(.tab(tab)) else { return }
         remember(tab, at: index)
         if tab.pin == nil {
             Diary.shared.closed(tab.id)
@@ -4647,9 +4702,8 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// them just like an ordinary close, without switching the user's space.
     func closeAgentTab(_ tab: Tab) {
         guard tab.bench, tab.agent != nil, tab.pin == nil, !tab.kept, !onScreen(tab.id) else { return }
-        if tabs.contains(where: { $0 === tab }) { close(tab); return }
-        guard let space = parked.first(where: { $0.value.tabs.contains(where: { $0 === tab }) })?.key,
-              let index = parked[space]?.tabs.firstIndex(where: { $0 === tab }) else { return }
+        if currentSlot(of: tab) != nil { close(tab); return }
+        guard let (space, index, _) = lookupParked(.tab(tab)) else { return }
         remember(tab, at: index)
         AgentPage.forget(tab)
         pageTranslation.forget(tab)
@@ -5964,10 +6018,10 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // by front, a tab closed between them would come back into the row.
         var placed = false
         let row = { [weak self, weak tab] in
-            guard !placed, let self, let tab, !self.tabs.contains(where: { $0 === tab }) else { return }
+            guard !placed, let self, let tab, self.currentSlot(of: tab) == nil else { return }
             placed = true
             self.outside.removeAll { $0 === tab }
-            if linked, let source, self.tabs.contains(where: { $0 === source }) {
+            if linked, let source, self.currentSlot(of: source) != nil {
                 // After the page that opened it, as Arc stacks a page's links.
                 let at = self.linkLanding(from: source)
                 tab.linkedFrom = source.id
@@ -6009,7 +6063,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         OpenTrace.time("go") { tab.go(to: url) }
         // New Tab in Folder's: at the end of the folder, once it has an
         // address; a tab with none is no folder's (Folders.settle).
-        if let nest, tabs.contains(where: { $0 === tab }) { land(tab, in: nest) }
+        if let nest, currentSlot(of: tab) != nil { land(tab, in: nest) }
         if foreground {
             let attempt = holdSwitch(to: tab.id, on: nil)
             // Once: the page's frames and the 0.3 s both call it, and the
@@ -6022,7 +6076,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
                 row()
                 guard let self, let tab, self.hold.holds(tab.id, attempt: attempt) else { return }
                 self.releaseSwitch()
-                guard self.tabs.contains(where: { $0 === tab }), self.activeID != tab.id else { return }
+                guard self.currentSlot(of: tab) != nil, self.activeID != tab.id else { return }
                 OpenTrace.time("front") {
                     self.leaving()
                     self.activeID = tab.id
@@ -6120,7 +6174,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// and nothing goes to Recently Closed.
     func closeRemoteReadTab(_ tab: Tab, session: String) {
         guard tab.bench, !tab.shy, tab.agent == session, tab.id != activeID,
-              let index = tabs.firstIndex(where: { $0 === tab }) else { return }
+              let index = currentSlot(of: tab) else { return }
         AgentPage.forget(tab)
         tab.close()
         tabs.remove(at: index)
@@ -6255,13 +6309,13 @@ final class Browser: NSObject, ObservableObject, Relaying {
     func duplicate(_ page: Tab? = nil) {
         guard let source = page ?? active, let url = source.address else { return }
         let copy = open(url, foreground: false, from: source)
-        guard let at = tabs.firstIndex(where: { $0 === copy }) else { return }
+        guard let at = currentSlot(of: copy) else { return }
         if source.pin != nil || source.kept {
             // Opened as a tab you ask for, it is at the strip's far end.
             move(copy, to: min(keptEnd, tabs.count - 1))
             return
         }
-        guard let here = tabs.firstIndex(where: { $0 === source }), at != here + 1 else { return }
+        guard let here = currentSlot(of: source), at != here + 1 else { return }
         move(copy, to: at > here ? here + 1 : here)
     }
 
@@ -6742,7 +6796,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
     private func pictureOut(_ tab: Tab?, quietly: Bool = false, tabLeft: Bool = false, departure: FullscreenPiPDeparture.Context? = nil) {
         if let tab, let native = tab.builtPage as? ChromiumPage {
             guard !tab.gone, !tab.asleep, native.nativeVideoPiPKnown, tab.delegate === self,
-                  everyTab.contains(where: { $0 === tab }) else { return }
+                  spaceHolding(tab) != nil else { return }
             // Out already: leaving its tab, its space or Yab leaves it out, as
             // under WebKit (`lift`). Only ⇧⌘P and the field's action ask it back.
             if let picture = native.videoPiP {
@@ -6769,7 +6823,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             return
         }
         guard let tab, !tab.gone, !tab.isBlank, !tab.asleep, let web = tab.webKitOnly("WebKit native page lifecycle", build: false),
-              tab.delegate === self, everyTab.contains(where: { $0 === tab }) else { return }
+              tab.delegate === self, spaceHolding(tab) != nil else { return }
         if quietly {
             guard tabLeft || !automaticPiPFullscreen(web), AutomaticPiPSites.shared.allows(tab.address),
                   Players.follows(tab), !tabs.contains(where: \.pictureInPicture),
@@ -6791,7 +6845,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
                 guard remaining == 0, let self, let tab, let web,
                       self.landings == epoch, !tab.gone, !tab.asleep,
                       tab.built === web, tab.askedAt == navigation, tab.delegate === self,
-                      self.everyTab.contains(where: { $0 === tab }) else { return }
+                      self.spaceHolding(tab) != nil else { return }
                 self.requestPictureOut(tab, web: web, quietly: false, departure: departure)
             }
             if let previous, previous !== web { previous.closeAllMediaPresentations(completionHandler: returned) }
@@ -6822,7 +6876,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             }
             guard let tab, let web, !tab.gone, !tab.asleep,
                   tab.webKitOnly("WebKit native page lifecycle", build: false) === web, tab.askedAt == navigation, tab.delegate === self,
-                  self.everyTab.contains(where: { $0 === tab }) else { return }
+                  self.spaceHolding(tab) != nil else { return }
             if let request {
                 guard self.videoRequests[tab.id] === request else { return }
                 if request.cancelled {
@@ -6913,18 +6967,18 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// no bar (2026-10-13). Asked again until it says.
     func holdPicture(_ tab: Tab, tries: Int = 10) {
         guard let picture = picturing, floating == tab.id, !tab.gone, !tab.asleep, let web = tab.webKitOnly("WebKit native page lifecycle", build: false),
-              tab.delegate === self, everyTab.contains(where: { $0 === tab }) else { return }
+              tab.delegate === self, spaceHolding(tab) != nil else { return }
         let navigation = tab.askedAt
         Isolate.run("picture", on: web) { [weak self, weak tab, weak web, weak picture] answer in
             guard let self, let tab, let web, let picture, !tab.gone, !tab.asleep, tab.webKitOnly("WebKit native page lifecycle", build: false) === web,
-                  tab.askedAt == navigation, tab.delegate === self, self.everyTab.contains(where: { $0 === tab }),
+                  tab.askedAt == navigation, tab.delegate === self, self.spaceHolding(tab) != nil,
                   self.picturing === picture, self.floating == tab.id else { return }
             let held = Isolate.floated(answer)
             self.traceFloat("picture.held \(held)", tab: tab, quietly: false)
             if !held, tries > 1 {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self, weak tab, weak web, weak picture] in
                     guard let self, let tab, let web, let picture, !tab.gone, !tab.asleep, tab.webKitOnly("WebKit native page lifecycle", build: false) === web,
-                          tab.askedAt == navigation, tab.delegate === self, self.everyTab.contains(where: { $0 === tab }),
+                          tab.askedAt == navigation, tab.delegate === self, self.spaceHolding(tab) != nil,
                           self.picturing === picture, self.floating == tab.id else { return }
                     self.holdPicture(tab, tries: tries - 1)
                 }
@@ -6971,7 +7025,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // One picture at a time: a page's video out by its own button goes
         // home for the one asked for.
         guard let tab, !tab.gone, !tab.isBlank, !tab.asleep, let web = tab.webKitOnly("WebKit native page lifecycle", build: false),
-              tab.delegate === self, everyTab.contains(where: { $0 === tab }) else { return }
+              tab.delegate === self, spaceHolding(tab) != nil else { return }
         // A page never comes out of WebKit's full-screen window into ours
         // (request 1007): the video alone goes, as ⇧⌘P puts it out.
         if quietly, web.fullscreenState != .notInFullscreen {
@@ -7017,7 +7071,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             self.traceFloat("lift.answer", request: probeRequest, tab: tab, quietly: quietly)
             guard let tab, let web, !tab.gone, !tab.asleep,
                   tab.webKitOnly("WebKit native page lifecycle", build: false) === web, tab.askedAt == navigation, tab.delegate === self,
-                  self.everyTab.contains(where: { $0 === tab }) else {
+                  self.spaceHolding(tab) != nil else {
                 if Store.testing {
                     self.floatProbePending.remove(probeRequest)
                     self.traceFloat("lift.finished", request: probeRequest, tab: tab, quietly: quietly)
@@ -7039,7 +7093,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
                 // A closed, moved or replaced page is not ours to clean up.
                 guard let tab, let web, !tab.gone, !tab.asleep,
                       tab.webKitOnly("WebKit native page lifecycle", build: false) === web, tab.askedAt == navigation, tab.delegate === self,
-                      self.everyTab.contains(where: { $0 === tab }) else { return }
+                      self.spaceHolding(tab) != nil else { return }
                 // Lifted on its own, for a tab left or Yab left, and by now
                 // you are back on that tab in Yab: nothing to float for.
                 // Yab in front with its window's desktop left (desktopChanged)
@@ -7063,7 +7117,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
                 // is put back as it was, not left with everything but its video
                 // out of sight.
                 // Parked in a space left meanwhile is still there.
-                guard self.everyTab.contains(where: { $0 === tab }),
+                guard self.spaceHolding(tab) != nil,
                       !self.floater.showing || self.floater.homing
                 else {
                     self.traceFloat("lift.rejected", request: probeRequest, tab: tab, quietly: quietly)
@@ -7112,12 +7166,12 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// playing, and if nothing plays within a few seconds, the page goes home.
     private func refloat(_ tab: Tab, tries: Int = 8) {
         guard floating == tab.id, !tab.gone, !tab.asleep, let web = tab.webKitOnly("WebKit native page lifecycle", build: false),
-              tab.delegate === self, everyTab.contains(where: { $0 === tab }) else { return }
+              tab.delegate === self, spaceHolding(tab) != nil else { return }
         let navigation = tab.askedAt
         Isolate.run("on", on: web) { [weak self, weak tab, weak web] answer in
             guard let self, let tab, let web, !tab.gone, !tab.asleep,
                   tab.webKitOnly("WebKit native page lifecycle", build: false) === web, tab.askedAt == navigation, tab.delegate === self,
-                  self.everyTab.contains(where: { $0 === tab }) else { return }
+                  self.spaceHolding(tab) != nil else { return }
             guard self.floating == tab.id else {
                 // Home meanwhile: the page has just been laid out for a
                 // window that is gone, and is put back as it was.
@@ -7130,7 +7184,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self, weak tab, weak web] in
                     guard let self, let tab, let web, !tab.gone, !tab.asleep, tab.webKitOnly("WebKit native page lifecycle", build: false) === web,
                           tab.askedAt == navigation, tab.delegate === self,
-                          self.everyTab.contains(where: { $0 === tab }), self.floating == tab.id else { return }
+                          self.spaceHolding(tab) != nil, self.floating == tab.id else { return }
                     self.refloat(tab, tries: tries - 1)
                 }
             } else {
@@ -7149,8 +7203,8 @@ final class Browser: NSObject, ObservableObject, Relaying {
         let came = floating
         // A call left talking in its own space: that space first, its tab
         // picked, and the window lands into it there (switchSpace, select).
-        if floater.kind == .call, let came, !tabs.contains(where: { $0.id == came }),
-           let space = spaceHolding(came), let tab = everyTab.first(where: { $0.id == came }) {
+        if floater.kind == .call, let came, tabIndex(came) == nil,
+           let space = spaceHolding(came), let tab = tabAnywhere(id: came) {
             switchSpace(to: space)
             select(tab)
             if floating == came { land(home: activeID == came) }
@@ -7207,15 +7261,16 @@ final class Browser: NSObject, ObservableObject, Relaying {
         traceFloat("land.bookkeeping", tab: tab)
         // WebKit's video goes home by WebKit's own exit; the float script
         // lets go of it and asks for that (`off`).
-        if picture != nil {
+        if let picture {
             player.restage()
             // The native dismiss callback is already returning this video.
             // Starting another close here reenters WebKit's pending completion
             // handling before pipDidClose: has finished the first request.
             // Still clear the script's target, timers and subtitle state;
             // only the native exit request is suppressed on this route.
-            Isolate.run("off", mediaAlreadyClosing ? 1 : 0, on: tab.page)
-            if !mediaAlreadyClosing, tab.pictureInPicture {
+            let closing = SitePiP.retireIfEntering(picture) || mediaAlreadyClosing
+            Isolate.run("off", closing ? 1 : 0, on: tab.page)
+            if !closing, tab.pictureInPicture {
                 tab.webKitOnly("Close media presentations")?.closeAllMediaPresentations(completionHandler: {})
             }
             return
@@ -7235,7 +7290,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
     func prepare(_ tab: Tab) {
         tab.videoOpeningFront = { [weak self, weak tab] in
             guard let self, let tab else { return false }
-            return self.activeID == tab.id && self.tabs.contains { $0 === tab }
+            return self.activeID == tab.id && self.currentSlot(of: tab) != nil
         }
         tab.delegate = self
         tab.onNavigate = { [weak self] url in
@@ -8974,7 +9029,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             ?? choice.template
         // Private ⌘T already made an empty tab. Keep its store and its row.
         let waiting = source.flatMap { source in
-            source.isBlank && source.pending == nil && tabs.contains(where: { $0 === source }) ? source : nil
+            source.isBlank && source.pending == nil && currentSlot(of: source) != nil ? source : nil
         }
         let tab = waiting ?? Tab(shy: source?.shy ?? false, configuration: Web.configuration(shy: source?.shy ?? false, store: store))
         tab.instantState = .searching
@@ -9044,7 +9099,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
     }
 
     private func discardInstant(_ tab: Tab) {
-        if tabs.contains(where: { $0 === tab }) { close(tab) } else { closeElsewhere(tab) }
+        if currentSlot(of: tab) != nil { close(tab) } else { closeElsewhere(tab) }
     }
 
     private func finishInstant(_ tab: Tab, urls: [URL], fromGuest: Bool, revealGuest: Bool) {
@@ -9053,8 +9108,8 @@ final class Browser: NSObject, ObservableObject, Relaying {
             return
         }
         // Its current owner places the results, also after the row moved to another window.
-        let here = tabs.firstIndex { $0 === tab }
-        let away = here == nil ? parked.first { $0.value.tabs.contains { $0 === tab } }?.key : nil
+        let here = currentSlot(of: tab)
+        let away = here == nil ? lookupParked(.tab(tab))?.space : nil
         guard here != nil || away != nil else { tab.instantState = nil; return }
         tab.instantState = .loading
         tab.go(to: first)
@@ -9480,7 +9535,7 @@ extension Browser {
     func peekAdoptedLink(_ tab: Tab, from source: Tab, action: PageAction, atCreation: Bool = false) -> Bool {
         let flags = action.modifierFlags.intersection([.command, .shift, .option, .control])
         guard action.kind == .linkActivated, !source.bench,
-              tabs.contains(where: { $0 === source }), atCreation || tabs.contains(where: { $0 === tab }),
+              currentSlot(of: source) != nil, atCreation || currentSlot(of: tab) != nil,
               let url = action.request.url,
               ["http", "https"].contains(url.scheme?.lowercased() ?? "") || (atCreation && url.absoluteString == "about:blank"),
               !CallLink.isCall(url), !Self.middleClick(action.buttonNumber),
@@ -9620,7 +9675,7 @@ extension Browser {
         // chrome-extension://, and the tab came up blank or "couldn't load".
         // It is built for the extension instead, as a typed address is; the
         // web page that opened it gives up its hold on it.
-        if let parent, !parent.shy, tabs.contains(where: { $0 === parent }),
+        if let parent, !parent.shy, currentSlot(of: parent) != nil,
            let url = action.request.url, let target = Self.extensionHost(of: url),
            target != page.url.flatMap(Self.extensionHost(of:)) {
             _ = open(url, foreground: parent.id == activeID, from: parent, linked: true, backToSource: action.kind == .linkActivated)
@@ -9631,7 +9686,7 @@ extension Browser {
         // (LinkRoutes). Only a link you clicked, or Open Link in New Tab: a
         // script's window, a sign-in, talks to its page and stays by it.
         if action.kind == .linkActivated || menuForeground != nil, !popup, let parent,
-           tabs.contains(where: { $0 === parent }), let url = action.request.url,
+           currentSlot(of: parent) != nil, let url = action.request.url,
            routePageLink(url, from: parent, foreground: menuForeground ?? modifiedForeground ?? true) {
             reply(nil); return
         }
@@ -9641,7 +9696,7 @@ extension Browser {
         if !popup, modifiedForeground == nil, menuForeground == nil,
            action.kind == .linkActivated || action.userInitiated,
            let parent, !parent.bench, parent.pin != nil || parent.kept,
-           tabs.contains(where: { $0 === parent }), peekView?.window != nil,
+           currentSlot(of: parent) != nil, peekView?.window != nil,
            action.modifierFlags.intersection([.command, .shift, .option, .control]).isEmpty,
            let url = action.request.url, !CallLink.isCall(url),
            ["http", "https"].contains(url.scheme?.lowercased() ?? "") || url.absoluteString == "about:blank",
@@ -9661,7 +9716,7 @@ extension Browser {
         // rules, not the page: from a site kept on WebKit, a link to anywhere
         // else opens on the default. A script's window stays with its page.
         if action.kind == .linkActivated || menuForeground != nil, !popup, let parent, !parent.shy,
-           tabs.contains(where: { $0 === parent }), let url = action.request.url, parent.leavesEngine(for: url) {
+           currentSlot(of: parent) != nil, let url = action.request.url, parent.leavesEngine(for: url) {
             _ = open(url, foreground: menuForeground ?? modifiedForeground ?? true, from: parent, linked: true,
                      backToSource: action.kind == .linkActivated)
             reply(nil); return
@@ -9672,7 +9727,7 @@ extension Browser {
            menuForeground != nil || (action.userInitiated && action.kind == .linkActivated) {
             tab.prepareVideoOpening(action.request.url)
         }
-        if let parent, tabs.contains(where: { $0 === parent }) {
+        if let parent, currentSlot(of: parent) != nil {
             // After the page that opened it and what that page already
             // opened, as Arc puts a link that opens a new tab.
             prepare(tab)
@@ -9699,7 +9754,7 @@ extension Browser {
                 gatherSearch(tab, from: parent)
             } else if nest.today, !nest.byExtension, prefs.linkFolders {
                 tab.nest = nest
-                if let at = tabs.firstIndex(where: { $0 === parent }), let here = tabs.firstIndex(where: { $0 === tab }), here != at + 1 {
+                if let at = currentSlot(of: parent), let here = currentSlot(of: tab), here != at + 1 {
                     move(tab, to: here > at ? at + 1 : at)
                 }
                 ColumnMotion.next(.folder)
@@ -9779,7 +9834,7 @@ extension Browser {
         let showing = tab.address
         Task { @MainActor [weak tab] in
             let answered = await WWWRetry.answers(other)
-            guard answered, let tab, tab.address == showing, self.tabs.contains(where: { $0 === tab }) else {
+            guard answered, let tab, tab.address == showing, self.currentSlot(of: tab) != nil else {
                 then?()
                 return
             }
@@ -9815,11 +9870,7 @@ extension Browser {
     /// `standIn`: a kept tab's or a pin's own tab here, asleep, takes its
     /// place (KeptEverywhere.swift), and is not landed on.
     func moveOut(_ tab: Tab, leaving standIn: Tab? = nil) {
-        #if PHANTOM_RUST
-        guard let index = browserCore.index(of: tab, in: tabs) else { return }
-        #else
-        guard let index = tabs.firstIndex(where: { $0 === tab }) else { return }
-        #endif
+        guard let index = currentSlot(of: tab) else { return }
         tab.documentPiP.close()
         dropPeek(of: tab)
         if floating == tab.id { land() }
@@ -9893,7 +9944,7 @@ extension Browser {
         }
         prepare(tab)
         calls.set(tab.id, live: tab.onCall)
-        if let mine, let at = tabs.firstIndex(where: { $0 === mine }) {
+        if let mine, let at = currentSlot(of: mine) {
             tab.nest = mine.nest
             let front = activeID == mine.id
             tabs[at] = tab
@@ -10467,8 +10518,7 @@ extension Browser {
 
 extension Browser: PageEvents {
     func tab(owning page: any PageHandle) -> Tab? {
-        tabs.first { $0.builtPage === page } ?? outside.first { $0.builtPage === page }
-            ?? parkedTabs.first { $0.builtPage === page }
+        pageOwner(page)
     }
 
     func page(_ page: any PageHandle, navigation event: PageNavigationEvent) {
@@ -10615,7 +10665,7 @@ extension Browser: PageEvents {
         // page, for ever.
         if action.targetIsMainFrame == true, page.engine == .webKit, let target = Self.extensionHost(of: url),
            target != page.url.flatMap(Self.extensionHost(of:)),
-           let source = tab(owning: page), source.builtPage === page, tabs.contains(where: { $0 === source }) {
+           let source = tab(owning: page), source.builtPage === page, currentSlot(of: source) != nil {
             decisionHandler(.cancel)
             replaceBlank(source, with: url)
             return
@@ -10630,7 +10680,7 @@ extension Browser: PageEvents {
            ["http", "https", "file"].contains(scheme), action.kind != .backForward {
             decisionHandler(.cancel)
             let source = tab(owning: page)
-            if let source, source.builtPage === page, tabs.contains(where: { $0 === source }) {
+            if let source, source.builtPage === page, currentSlot(of: source) != nil {
                 replaceBlank(source, with: url)
             } else {
                 _ = open(url, foreground: true, from: source)
@@ -10653,7 +10703,7 @@ extension Browser: PageEvents {
         if action.targetIsMainFrame == true, page.engine == .webKit,
            ["http", "https", "chrome-extension", "webkit-extension"].contains(scheme),
            let here = page.url, let source = tab(owning: page),
-           source.builtPage === page, tabs.contains(where: { $0 === source }), source.onCross != nil,
+           source.builtPage === page, currentSlot(of: source) != nil, source.onCross != nil,
            Self.extensionHost(of: here) != Self.extensionHost(of: url) {
             decisionHandler(.cancel)
             source.go(to: url)
@@ -10698,7 +10748,7 @@ extension Browser: PageEvents {
             // An agent's, a small window's or the peek's own page follows
             // the link as a click.
             if let source = tab(owning: page), !source.bench,
-               tabs.contains(where: { $0 === source }),
+               currentSlot(of: source) != nil,
                Self.shouldPeek(url, from: source.address ?? page.url, pinned: source.pin != nil || source.kept,
                                flags: flags, button: action.buttonNumber, peekClick: PeekClick.read(in: Store.settings)) {
                 peek(url, from: source)
@@ -10859,7 +10909,7 @@ extension Browser: PageEvents {
     private func pageRedirected(_ page: any PageHandle) {
         guard let url = page.url, let target = Self.extensionHost(of: url),
               target != loadFrom[ObjectIdentifier(page)].flatMap(Self.extensionHost(of:)),
-              let tab = tab(owning: page), tab.builtPage === page, tabs.contains(where: { $0 === tab }) else { return }
+              let tab = tab(owning: page), tab.builtPage === page, currentSlot(of: tab) != nil else { return }
         page.stopLoading()
         replaceBlank(tab, with: url)
     }

@@ -32,11 +32,41 @@ Yab build uses the original Swift paths and unmodified SwiftTerm.
 The index lasts for the window's lifetime. Recovery after relaunch uses
 the existing session files. The core keeps no second on-disk database.
 
+## Routing page callbacks
+
+The [page index](../Rust/PhantomTabs/src/browser/owners.rs) maps a live
+page's temporary identity to its row position. Building, discarding or
+replacing a page updates its entry. Inserting or removing tabs shifts
+the affected positions. Small or short-lived rows can still use a direct
+lookup before the index warms up.
+
+Navigation and video callbacks check the current row, temporary pages
+outside the row and parked spaces in that order. Playback controls and
+agent prompts only count tabs in a row. Swift checks the live page or
+tab object before acting on a returned position. When two copies of a
+tab overlap, or a shared pin has no listed space, the browser consults
+the live rows in their original order without combining all the tabs.
+Page identities are local to the window and never enter session files.
+
+If a second video replaces a picture-in-picture window before it becomes
+visible, the first video can no longer finish entering that window. The
+native WebKit bridge acknowledges the pending entry and delivers one close
+to the original controller. A delayed callback for that presentation
+cannot dismiss the replacement.
+
+The [recovery policy](../Rust/PhantomTabs/src/page_recovery.rs) counts
+isolated failures per window. The third isolated failure of the same tab
+within a minute stops automatic reloading. Requested exits and failures
+that affect multiple tabs together do not contribute. Swift rechecks the
+page, navigation and recovery attempt when delayed work returns. WebKit
+restores history and opens the address separately only if needed.
+
 ## Ownership
 
 | Area | What runs in Rust | What remains with Swift and macOS |
 | --- | --- | --- |
-| Persistent tab state | Current and parked rows, incremental insertions and removals, focus, recency, selection ranges, bulk-close targets, Recently Closed retention, batch reopening and window undo plans | Tab objects, window lifetime, undo actions and page history |
+| Persistent tab state | Current and parked rows, page ownership, incremental insertions and removals, focus, recency, selection ranges, bulk-close targets, Recently Closed retention, batch reopening and window undo plans | Tab objects, window lifetime, undo actions and page history |
+| Page recovery | Failure history, termination policy, revival decisions and load scheduling | Navigation identity, timers, form contents, WebKit history and reloads |
 | Switching and activation | Linked and new tab placement, keyboard visibility and numbering, activation attempts, frame timing, spare scheduling, cross-window transfers and handoffs, close order and Back button availability | Input, permissions, focus, waking and page attachment |
 | [Terminal emulation and scrollback](phantom-grid.md) | [Streaming VT parser](phantom-terminal.md), batched output, SGR styles and colors, cursor motion, reverse wrapping, tab stops, scrollback and viewport movement, hyperlink marking, line advances, region shifts, line and display erase, rectangular fill, erase and overlapping copies, OSC 7501 reports, UTF-8 runs, packed row storage and edits, style and grapheme IDs, viewport resizing, row placement, trimming and wrap boundaries | PTY, dispatch to terminal handlers, scroll observers, prompt marks, native colors, grapheme segmentation, images and rendering |
 | Terminal monitoring | [Foreground process state](../Rust/PhantomTabs/src/terminals/watch.rs), argument parsing, agent identification, prompt checks, [status indexing and priority](phantom-reports.md), title filtering and timer deduplication | One shared timer, Darwin process queries, displayed strings and shell lifetime |
@@ -46,7 +76,7 @@ the existing session files. The core keeps no second on-disk database.
 | Content blocking | [Network and cosmetic rules](phantom-filters.md), cancellations, exception order, list budgets, WebKit JSON and navigation skip parsing, indexing and transforms | Subscription trust, regex captures, final URL validation, compatibility conversion and WebKit compilation |
 | [Workspaces and folders](phantom-rows.md) | Space parking, visiting tabs, sidebar geometry, shared pin matching, pinned split grid, split editing, tab filing and folder moves, workspace close destinations, drag order, drag destinations, pin and row shifts, edge scrolling, swipe and wheel motion, pager header routing, nesting, disclosure and Tidy group planning | Folder objects, profile access, building paths and applying moves |
 | [Memory pressure](phantom-sleep.md) | Process grouping, memory shares, placement order, pressure budgets, retry expiry, eligible rows and priority tiers | Pressure source, live activity checks, process measurements and WebKit discard |
-| [Extensions](phantom-coordination.md) | Per-controller tab ownership, opening, closing, movement, merging property changes and activations | Profile access, private mode, event delivery and WebKit workers |
+| [Extensions](phantom-coordination.md) | Per-controller tab ownership, group membership, group placement, opening, closing, movement, merging property changes and activations | Profile access, private mode, folder names, event delivery and WebKit workers |
 | [Downloads](phantom-coordination.md) | Transfer attempt IDs, progress batching across workers, window gauge, combined Dock progress, extension event routing, replay and worker deadlines | Network, files, permissions, observation, cancellation and WebKit payloads |
 | [Tab, bookmark and command search](phantom-search.md) | Open page matching and recency, bookmark prefix index, library substring search, batched command scores, result ordering and deduplication | Privacy and split eligibility, live names, Unicode boundaries, catalog definitions, action availability, constructing and displaying results |
 
@@ -80,6 +110,16 @@ Run from this checkout on a Mac with Xcode. The buffer comparison needs
 both the regular Swift test products and the optimized Phantom products.
 The live checks use disposable profiles. Keep the test window visible.
 
+For page routing, recovery, group changes, tab geometry and rapid video
+swaps, use the targeted suites below. The picture-in-picture check uses
+two local canvas videos.
+
+```sh
+scripts/phantom-rust test --scratch-path .build/dev-optimized -Xswiftc -O --no-parallel --filter 'PhantomCoreTests|PhantomPageRecoveryTests|PhantomExtensionGroupsTests|StripWidthsTests|StripShutTests|FloatPiPTests|PiPCloseDeliveryTests'
+```
+
+For the broader session, terminal and switcher checks, run the following.
+
 ```sh
 swift test --filter PhantomTests
 YAB_TAB_BENCH=1 scripts/phantom-rust test --scratch-path .build/dev-optimized -Xswiftc -O --no-parallel --filter 'PhantomSessionTests|PhantomKeptTests|PhantomWorkspaceTests|PhantomTransitionTests|PhantomCoreTests|PhantomRowTests|PhantomTabPolicyTests|PhantomTests'
@@ -102,6 +142,22 @@ one warmup and reports the median of nine samples. Session timing excludes
 disk I/O. The separate tabs.py test includes the automation round trip,
 switcher work and serialization of the returned tiles. It checks both
 directions, cancel, landing, close and which pages remained asleep.
+
+## Callback and workspace checks on December 16, 2026
+
+In the two-video WebKit test, replacing a floating video before it
+entered left the first request pending. The test timed out twice. After
+the handoff change, `FloatPiPTests.onePictureAtATime` completed both
+switches in the Swift and Phantom builds. The group listener test also
+reproduced an extra move event after a silent space change. It now
+receives an empty move list for that sequence.
+
+Signed Phantom build 202612161328 kept all four shell jobs running
+through workspace closure and closing 96 web tabs. Closing two terminals
+stopped only those jobs. A separate relaunch restored 512 tab IDs and
+selected tab 450. The extension check retained 256 sleeping tab IDs and
+delivered eight download events across three transfers and a cancellation.
+These checks used disposable profiles.
 
 ## Local measurements at c5c63bb
 

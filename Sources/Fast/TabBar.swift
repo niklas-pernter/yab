@@ -98,12 +98,18 @@ struct TabBar: View {
     /// Frozen while a tab or folder is in the hand.
     @State private var heldWidths: StripWidths?
 
+#if PHANTOM_RUST
+    private typealias SlotPoint = PhantomStrip.Point
+#else
+    private typealias SlotPoint = (key: Int, value: CGFloat)
+#endif
+
     private struct NestCarry {
         let nest: Nest
         let start: CGFloat
         let grip: CGFloat
         let each: CGFloat
-        let slots: [(key: Int, value: CGFloat)]
+        let slots: [SlotPoint]
         var index: Int
         /// The folder of yours it lands in there, and a shut one it is
         /// over, to go in at that one's end (Folders.NestLanding).
@@ -909,7 +915,8 @@ struct TabBar: View {
                 if !isCarried(nest) {
                     guard browser.tabs.contains(where: { $0.nest?.within(nest) == true }) else { return }
                     // As the row draws it, its widths (see reorder's start).
-                    let start = layout(each: each, planned: false, widths: widths).folders[nest.key] ?? 0
+                    let places = layout(each: each, planned: false, widths: widths)
+                    let start = places.folders[nest.key] ?? 0
                     let kept = browser.tabs.filter(\.kept)
                     let first = kept.firstIndex { $0.nest?.within(nest) == true } ?? 0
                     let index = kept.prefix(first).filter { $0.nest?.within(nest) != true }.count
@@ -919,7 +926,7 @@ struct TabBar: View {
                         carryResting = nil
                         heldWidths = widths
                         carrying = NestCarry(nest: nest, start: start, grip: value.startLocation.x - start,
-                                             each: each, slots: slotPoints(each: each), index: index, parent: nest.parent?.id)
+                                             each: each, slots: slotPoints(each: each, places: places), index: index, parent: nest.parent?.id)
                     }
                     withAnimation(Motion.settle) { folders.carry(nest.key) }
                     NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
@@ -997,7 +1004,6 @@ struct TabBar: View {
             order = groupIDs.count > 1 ? groupOrder(id, at: plan.index)
                 : Browser.moving(order, id, to: plan.index, with: browser.pair(of: id)?.other(than: id))
         }
-        let out = planned && plan?.out == true ? dragging : nil
         // The held tab as the plan has it: kept or not, in a folder or not.
         let guised = planned ? dragging : nil
         let group = planned && groupIDs.count > 1 ? Set(groupIDs) : []
@@ -1007,6 +1013,13 @@ struct TabBar: View {
         if planned, plan?.pinned == true {
             for tab in order where (tab.id == guised || group.contains(tab.id)) && joinsAhead(tab) { away.insert(tab.id) }
         }
+#if PHANTOM_RUST
+        let move = planned ? plan : nil
+        if let row = PhantomStrip.layout(order, folders: folders, each: each, widths: widths, active: browser.activeID,
+                                         away: away, held: guised, group: group, pin: move?.pinned, kept: move?.kept == true,
+                                         out: move?.out == true, nest: move?.nest) { return row }
+#endif
+        let out = planned && plan?.out == true ? dragging : nil
         var x: CGFloat = 0
         var tabs: [Tab.ID: CGFloat] = [:]
         var made: [String: CGFloat] = [:]
@@ -1072,10 +1085,13 @@ struct TabBar: View {
     /// How far down the loose tabs the held one's leading edge is, in
     /// slots as `Folders.slots` counts them (a folder's pill, the stroke,
     /// each tab shown), fractional, from where the row stands now.
-    private func slotPoints(each: CGFloat) -> [(key: Int, value: CGFloat)] {
+    private func slotPoints(each: CGFloat, places cached: (tabs: [Tab.ID: CGFloat], folders: [String: CGFloat])? = nil) -> [SlotPoint] {
         let loose = Array(browser.tabs.dropFirst(browser.pinnedCount))
         let slots = folders.slots(loose)
-        let places = layout(each: each, planned: false)
+        let places = cached ?? layout(each: each, planned: false)
+#if PHANTOM_RUST
+        return PhantomStrip.points(loose, folders: folders, slots: slots, places: places)
+#else
         var starts: [Int: CGFloat] = [:]
         for (key, slot) in slots.folders { if let x = places.folders[key] { starts[slot] = x } }
         for tab in loose {
@@ -1084,10 +1100,14 @@ struct TabBar: View {
             starts[slot] = x
         }
         return starts.sorted { $0.key < $1.key }
+#endif
     }
 
-    private func slotAt(_ leading: CGFloat, each: CGFloat, points cached: [(key: Int, value: CGFloat)]? = nil) -> Double {
+    private func slotAt(_ leading: CGFloat, each: CGFloat, points cached: [SlotPoint]? = nil) -> Double {
         let points = cached ?? slotPoints(each: each)
+#if PHANTOM_RUST
+        return PhantomStrip.slot(points, leading: leading, each: each)
+#else
         guard let first = points.first else { return 0 }
         if leading <= first.value { return Double(first.key) + Double((leading - first.value) / (each + Metrics.tabGap)) }
         for (a, b) in zip(points, points.dropFirst()) where leading < b.value {
@@ -1095,6 +1115,7 @@ struct TabBar: View {
         }
         let last = points[points.count - 1]
         return Double(last.key) + Double((leading - last.value) / (each + Metrics.tabGap))
+#endif
     }
 
     /// The held tab under the pointer; the one just let go, what is left of
@@ -1507,10 +1528,9 @@ struct TabBar: View {
     private func dwell(_ tab: Tab, x: CGFloat, leading: CGFloat, each: CGFloat) {
         guard tab.keepable, plan?.into == nil, plan?.pinned == false,
               let over = overlapped(tab, leading: leading, each: each),
-              over.by >= 0.3, over.by <= 0.7,
-              let start = places(each: each, planned: true)[over.tab.id] else { return clearChoice() }
+              over.by >= 0.3, over.by <= 0.7 else { return clearChoice() }
         let canSplit = browser.canCarry(tab, beside: over.tab)
-        let side: TabDropChoice.Side = canSplit && x >= start + each / 2 ? .split : .folder
+        let side: TabDropChoice.Side = canSplit && x >= over.start + each / 2 ? .split : .folder
         if choice?.target == over.tab.id {
             if choice?.side != side {
                 choice?.side = side
@@ -1576,14 +1596,14 @@ struct TabBar: View {
 
     /// The pill the held one is most over as drawn, and by how much of its
     /// width, if a folder of the two can be made.
-    private func overlapped(_ tab: Tab, leading: CGFloat, each: CGFloat) -> (tab: Tab, by: CGFloat)? {
+    private func overlapped(_ tab: Tab, leading: CGFloat, each: CGFloat) -> (tab: Tab, by: CGFloat, start: CGFloat)? {
         let then = layout(each: each, planned: true).tabs
         let partner = browser.partner(of: tab)?.id
-        var best: (tab: Tab, by: CGFloat)?
+        var best: (tab: Tab, by: CGFloat, start: CGFloat)?
         for other in browser.tabs where other.id != tab.id && other.id != partner && other.pin == nil {
             guard let start = then[other.id], folders.place(of: other)?.shown ?? true else { continue }
             let by = (min(leading, start) + each - max(leading, start)) / each
-            if by > (best?.by ?? 0) { best = (other, by) }
+            if by > (best?.by ?? 0) { best = (other, by, start) }
         }
         guard let best, best.tab.keepable,
               folders.place(of: best.tab).map({ Nest.isKey($0.folder) }) ?? true else { return nil }
@@ -2305,6 +2325,9 @@ enum StripItem: Identifiable {
         let byID = Dictionary(made.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let places = Folders.lay(made, isOpen: { Folders.isOpen($0, among: open) }, whole: whole, folding: [], active: active,
                                  awake: Folders.awake(in: loose)).places
+#if PHANTOM_RUST
+        if let items = PhantomStrip.items(tabs, places: places, byID: byID) { return items }
+#endif
         var out: [StripItem] = []
         var kept = false
         var stroked = false

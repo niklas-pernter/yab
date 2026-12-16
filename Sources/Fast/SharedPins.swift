@@ -597,7 +597,7 @@ extension Browser {
     /// parked in, or for a shared pin put aside, the space last left with
     /// them on screen, else the first that shows them.
     func spaceHolding(_ id: Tab.ID) -> UUID? {
-        guard let key = parked.first(where: { $0.value.tabs.contains { $0.id == id } })?.key else { return nil }
+        guard let key = lookupParked(.id(id))?.space else { return nil }
         guard key == Space.pinsID else { return key }
         if let left = sharedLeft, showsShared(left) { return left }
         return spaces.first { showsShared($0.id) }?.id

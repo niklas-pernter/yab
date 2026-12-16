@@ -308,7 +308,9 @@ struct StripShutTests {
                 // Lifted still, past the edge, for the next time.
                 #expect(browser.stripCard)
                 #expect(window == 0)
-                _ = watching
+                // The optimized build can release both subscriptions as
+                // soon as the array is formed unless we hold it here.
+                withExtendedLifetime(watching) {}
                 // Nothing to bring with the strip in its place.
                 browser.putStrip(away: false)
                 Brim.bringStrip(browser, out: true)

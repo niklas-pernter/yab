@@ -275,7 +275,7 @@ extension Agents {
     private func cornerOrder(_ held: Cornered, in browser: Browser) -> UInt64 {
         if let permit = cornerPermit(held, in: browser) { return permit.askOrder }
         if case .tab(let id) = held {
-            return browser.everyTab.first { $0.id == id }?.handoffNotice?.askOrder ?? .max
+            return browser.tabAnywhere(id: id)?.handoffNotice?.askOrder ?? .max
         }
         return .max
     }
@@ -285,7 +285,7 @@ extension Agents {
         case .chat(let id): return session(id)?.permit
         case .mail(let id): return mailRequest(id)?.permit
         case .tab(let id):
-            let tab = browser.everyTab.first { $0.id == id }
+            let tab = browser.tabAnywhere(id: id)
             return tab?.permit ?? tab?.sending?.permit
         }
     }
@@ -296,7 +296,7 @@ extension Agents {
         switch held {
         case .chat(let id): return "agent.permit.\(id)"
         case .mail(let id): return "agent.mailAsk." + id
-        case .tab(let id): return browser.everyTab.first { $0.id == id }?.handoffNotice?.id ?? "\(held)"
+        case .tab(let id): return browser.tabAnywhere(id: id)?.handoffNotice?.id ?? "\(held)"
         }
     }
 
@@ -329,7 +329,7 @@ extension Agents {
             answer(chat: id, yes: event.keyCode != 53, key: permit.key)
             return true
         case .tab(let id):
-            guard let tab = browser.everyTab.first(where: { $0.id == id }) else { return false }
+            guard let tab = browser.tabAnywhere(id: id) else { return false }
             return keyed(tab, event: event)
         }
     }
@@ -404,7 +404,7 @@ final class AskStand: ObservableObject {
             switch held {
             case .chat(let id): return Agents.shared.session(id)?.permit == permit
             case .mail(let id): return Agents.shared.mailRequest(id)?.permit == permit
-            case .tab(let id): return browser.everyTab.first(where: { $0.id == id }).map { ($0.permit ?? $0.sending?.permit) == permit } ?? false
+            case .tab(let id): return browser.tabAnywhere(id: id).map { ($0.permit ?? $0.sending?.permit) == permit } ?? false
             }
         }) == true else { return }
         let ghost = Ghost(id: permit.key, permit: permit, content: content(permit, tab: tab), words: words, good: good)
@@ -683,7 +683,7 @@ struct AskStandView: View {
             case .chat(let id):
                 shown.append(Item(id: cardID(front), held: front, permit: agents.session(id)?.permit))
             case .tab(let id):
-                if let tab = browser.everyTab.first(where: { $0.id == id }) {
+                if let tab = browser.tabAnywhere(id: id) {
                     let phase: AskPhase = tab.permit != nil ? .ready
                         : tab.sending.map { $0.failure.map { AskPhase.failed($0) } ?? .going(since: $0.at) } ?? .ready
                     shown.append(Item(id: cardID(front), held: front, permit: tab.permit ?? tab.sending?.permit, tab: tab, phase: phase))
@@ -699,7 +699,7 @@ struct AskStandView: View {
         case .chat(let id): permit = agents.session(id)?.permit
         case .mail(let id): permit = agents.mailRequest(id)?.permit
         case .tab(let id):
-            let tab = browser.everyTab.first { $0.id == id }
+            let tab = browser.tabAnywhere(id: id)
             permit = tab?.permit ?? tab?.sending?.permit
         }
         return permit.map(identity) ?? "choices.\(held)"

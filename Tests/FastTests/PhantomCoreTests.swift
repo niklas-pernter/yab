@@ -17,6 +17,91 @@ struct PhantomCoreTests {
         }
     }
 
+    @Test func pageCallbacksFollowSplicesDiscardsAndReplacements() throws {
+        let browser = Browser(windowID: UUID())
+        defer { browser.letGo() }
+        var row = makeTabs(128)
+        browser.lay(row)
+        let owner = row[92]
+        let original = owner.page
+        let web = try #require(original.webKit)
+        for _ in 0..<5 {
+            #expect(browser.tab(owning: original) === owner)
+            #expect(browser.tab(for: web) === owner)
+        }
+        let core = browser.browserCore
+        let builds = core.rowBuilds
+        #expect(builds > 0)
+        row.insert(contentsOf: makeTabs(3), at: 2)
+        browser.lay(row)
+        #expect(browser.currentSlot(of: owner) == 95)
+        #expect(browser.tab(owning: original) === owner)
+        owner.unbuildForEngineTest()
+        #expect(browser.tab(owning: original) == nil)
+        let second = owner.page
+        #expect(browser.tab(owning: second) === owner)
+        #expect(core.rowBuilds == builds)
+        #expect(row.filter { $0.builtPage != nil }.count == 1)
+
+        let replacement = Tab(id: owner.id, later: WKWebsiteDataStore.nonPersistent(), factory: .webKitOnly)
+        row[95] = replacement
+        browser.lay(row)
+        defer { owner.close() }
+        for _ in 0..<5 {
+            #expect(browser.tabAnywhere(id: owner.id) === replacement)
+            #expect(browser.spaceHolding(owner) == nil)
+            #expect(browser.tab(owning: second) == nil)
+        }
+        #expect(replacement.builtPage == nil)
+    }
+
+    @Test func parkedCallbacksRespectTransfersSharedPinsAndOutsidePages() {
+        let browser = Browser(windowID: UUID())
+        defer { browser.letGo() }
+        let away = Space(id: UUID(), name: "Work", icon: "W", ownSignIns: false)
+        browser.spaces.append(away)
+        browser.lay(makeTabs(48))
+        let row = makeTabs(128)
+        let owner = row[81]
+        browser.parked[away.id] = Parked(tabs: row, active: owner.id)
+        let core = browser.browserCore
+        for _ in 0..<6 {
+            #expect(browser.tabAnywhere(id: owner.id) === owner)
+            #expect(browser.spaceHolding(owner) == away.id)
+        }
+        let builds = core.parkedBuilds
+        #expect(builds > 0)
+        let page = owner.page
+        #expect(browser.tab(owning: page) === owner)
+        owner.unbuildForEngineTest()
+        #expect(browser.tab(owning: page) == nil)
+        let second = owner.page
+        #expect(browser.tab(owning: second) === owner)
+        #expect(core.parkedBuilds == builds)
+
+        let copy = Tab(id: owner.id, later: WKWebsiteDataStore.nonPersistent(), factory: .webKitOnly)
+        browser.parked[Space.pinsID] = Parked(tabs: [copy], active: copy.id)
+        let first = browser.parked.values.flatMap(\.tabs).first { $0.id == owner.id }
+        for _ in 0..<5 {
+            #expect(browser.tabAnywhere(id: owner.id) === first)
+            #expect(browser.spaceHolding(copy) == Space.pinsID)
+            #expect(browser.spaceHolding(owner) == away.id)
+            #expect(browser.tab(owning: second) === owner)
+        }
+        browser.outside = [owner]
+        browser.parked[away.id]?.tabs.remove(at: 81)
+        #expect(browser.tab(owning: second) === owner)
+        #expect(browser.spaceHolding(owner) == nil)
+        #expect(browser.tabAnywhere(id: owner.id) === copy)
+        browser.outside = []
+        #expect(browser.tab(owning: second) == nil)
+        browser.lay(browser.tabs + [owner])
+        #expect(browser.tab(owning: second) === owner)
+        #expect(browser.tabAnywhere(id: owner.id) === owner)
+        #expect(browser.spaceHolding(owner) == browser.spaceID)
+        #expect(row.filter { $0.builtPage != nil }.count == 1)
+    }
+
     @Test func gatheredIDsSurviveReorderAndReconcileWithoutWakingTabs() {
         let browser = Browser(windowID: UUID())
         defer { browser.letGo(); browser.stopWatching() }

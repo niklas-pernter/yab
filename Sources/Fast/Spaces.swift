@@ -705,7 +705,7 @@ extension Browser {
     var parkedTabs: [Tab] { parked.values.flatMap(\.tabs) }
 
     /// The tab with this id in the row on screen.
-    private func inRow(_ id: Tab.ID?) -> Tab? { tabs.first { $0.id == id } }
+    private func inRow(_ id: Tab.ID?) -> Tab? { tab(id: id) }
 
     /// What stays in the row whatever space is on screen: an agent's own
     /// tabs, and a tab of yours an agent is working in, since the agent
@@ -744,7 +744,7 @@ extension Browser {
         guard let home = tab.homeSpace, !travels(tab), tab.id != activeID, !onScreen(tab.id) else { return }
         tab.homeSpace = nil
         guard home != spaceID, spaces.contains(where: { $0.id == home }),
-              let index = tabs.firstIndex(where: { $0 === tab }) else { return }
+              let index = currentSlot(of: tab) else { return }
         if floating == tab.id { land() }
         var row = parked[home] ?? loadRow(home)
         var remaining = tabs

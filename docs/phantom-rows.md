@@ -66,6 +66,13 @@ the offsets for displaced rows and pins. During a draw, the column
 shares one set of shifts across the visible cells. That set expires
 when the synchronous drawing loop returns.
 
+The horizontal [tab strip](../Rust/PhantomTabs/src/strip.rs) takes
+measured widths from AppKit. Rust allocates title space, places each
+folder heading once and computes the drag slots for tabs, splits and
+folders. The drag target uses the same positions that determined the
+overlap. Arriving workspaces reuse the same ordering rules for folded
+folders, pinned tabs and the divider.
+
 ## Reproducing the checks
 
 Use the toolchain described in [the build guide](phantom.md). Run from the
