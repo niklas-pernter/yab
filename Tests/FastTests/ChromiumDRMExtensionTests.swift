@@ -7,6 +7,35 @@ import YabCoreClient
 
 @Suite @MainActor
 struct ChromiumDRMExtensionTests {
+    // A real WKURLSchemeTask raises an Objective-C exception on any reply
+    // after stop. Record the offending callback without killing the runner.
+    private final class ResourceTask: NSObject, WKURLSchemeTask {
+        let request = URLRequest(url: URL(string: "chrome-extension://missing/overlay.html")!)
+        var replies: [String] = []
+        func didReceive(_ response: URLResponse) { replies.append("response") }
+        func didReceive(_ data: Data) { replies.append("data") }
+        func didFinish() { replies.append("finish") }
+        func didFailWithError(_ error: Error) { replies.append("failure") }
+    }
+
+    @Test func stoppedExtensionLoadCannotReplyEvenWhenTheLookupFails() async throws {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let web = WKWebView(frame: .zero, configuration: config)
+        let handler = ChromiumDRMResources()
+        let stopped = ResourceTask(), active = ResourceTask()
+        // A frame can go away in the same turn in which it started a load.
+        // The sibling asking for the same missing file still needs its error.
+        handler.webView(web, start: stopped)
+        handler.webView(web, stop: stopped)
+        handler.webView(web, start: active)
+        for _ in 0..<100 where active.replies.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(stopped.replies.isEmpty)
+        #expect(active.replies == ["failure"])
+    }
+
     @Test func contentScriptsCanResolveExtensionURLsThroughBrowserRuntime() throws {
         let context = try #require(JSContext())
         context.evaluateScript("""

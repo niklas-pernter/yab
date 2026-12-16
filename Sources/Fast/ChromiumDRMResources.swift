@@ -18,20 +18,27 @@ import YabCoreClient
 final class ChromiumDRMResources: NSObject, WKURLSchemeHandler {
     static let shared = ChromiumDRMResources()
     static let bootstrapPath = "__yab/page-bootstrap.js"
-    private var stopped: Set<ObjectIdentifier> = []
+    private var active: Set<ObjectIdentifier> = []
 
-    nonisolated func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
-        Task { @MainActor in await serve(webView, task) }
+    func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
+        let key = ObjectIdentifier(task)
+        guard active.insert(key).inserted else { return }
+        Task { @MainActor in
+            defer { active.remove(key) }
+            guard live(task) else { return }
+            await serve(webView, task)
+        }
     }
-    nonisolated func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {
-        Task { @MainActor in stopped.insert(ObjectIdentifier(task)) }
+
+    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {
+        // WebKit forbids even an error reply from this point on. Queuing
+        // stop behind the lookup lets a canceled frame throw an Objective-C
+        // exception through the Swift task and corrupt the main executor.
+        active.remove(ObjectIdentifier(task))
     }
-    private func live(_ task: WKURLSchemeTask) -> Bool { !stopped.contains(ObjectIdentifier(task)) }
+    private func live(_ task: WKURLSchemeTask) -> Bool { active.contains(ObjectIdentifier(task)) }
 
     private func serve(_ webView: WKWebView, _ task: WKURLSchemeTask) async {
-        // A stopped or finished request leaves nothing behind: the set only
-        // holds requests still being answered.
-        defer { stopped.remove(ObjectIdentifier(task)) }
         guard let url = task.request.url, url.scheme?.lowercased() == "chrome-extension", let id = url.host, !id.isEmpty,
               url.user == nil, url.password == nil, url.port == nil,
               url.path.count > 1, !url.path.contains(".."),
@@ -67,15 +74,20 @@ final class ChromiumDRMResources: NSObject, WKURLSchemeHandler {
         let session = bridge.session
         let epoch = bridge.epoch
         // A reload can retire a dynamic ID even when the manifest and extension ID stay the same.
-        if dynamic, (try? await session.dynamicResourceHost(owner)) != id { return fail(task) }
+        if dynamic {
+            let host = try? await session.dynamicResourceHost(owner)
+            guard live(task) else { return }
+            guard host == id, bridge.epoch == epoch else { return fail(task) }
+        }
         let bootstrap = path == Self.bootstrapPath ? bridge.pageBootstrap(for: owner) : nil
         let sourced: String
         if path == Self.bootstrapPath {
             guard let bootstrap else { return fail(task) }
             sourced = bootstrap
         } else {
-            guard let reply = try? await session.request("ext.bridge.files", ["extension": owner, "files": [path]]),
-                  let source = reply[path].string, bridge.epoch == epoch, live(task) else { return fail(task) }
+            let reply = try? await session.request("ext.bridge.files", ["extension": owner, "files": [path]])
+            guard live(task) else { return }
+            guard let source = reply?[path].string, bridge.epoch == epoch else { return fail(task) }
             sourced = source
         }
         var servedURL = url
@@ -87,6 +99,7 @@ final class ChromiumDRMResources: NSObject, WKURLSchemeHandler {
                 bridge.recordResourceNavigation(frame: frameID, url: canonical, source: nil)
             }
             guard Self.redirect(task, from: url, to: canonical) else { return fail(task) }
+            guard live(task) else { return }
             servedURL = canonical
         }
         // Text arrives as it is; anything the native read could not decode
@@ -130,7 +143,6 @@ final class ChromiumDRMResources: NSObject, WKURLSchemeHandler {
     private func fail(_ task: WKURLSchemeTask) {
         guard live(task) else { return }
         task.didFailWithError(YabCoreError.remote("Extension resource is unavailable to this page"))
-        stopped.insert(ObjectIdentifier(task))
     }
     static func owner(for host: String, entries: [String: [String: Any]]) -> String? {
         if entries[host] != nil { return host }
