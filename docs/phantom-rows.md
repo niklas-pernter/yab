@@ -11,6 +11,9 @@ A tab keeps its shell and its native view when it changes position.
 | --- | --- |
 | Folder membership | Swift records each distinct parent chain once. Rust counts memberships and fills contiguous runs in first-appearance order. Visiting tabs stay out of the local folder list. |
 | Row order | Rust builds the kept and current-day trees, attaching each child at its first appearance. Shared pins lead local pins. Task members follow the regular tabs. An ordered row needs no assignment. |
+| [Shared pins](../Rust/PhantomTabs/src/pins.rs) | When sharing starts, Rust matches each incoming pin to one local tab by ID, then address. Later updates match only shared IDs. Swift keeps live terminal pins and their local splits when a saved list omits them. An incoming split takes precedence if it uses the same web tab. |
+| [Put Away and Reopen](../Rust/PhantomTabs/src/reopen.rs) | Rust partitions a row into survivors and closing slots. The visible split, terminal tabs, pins and kept tabs stay in place. It plans the batch insertion and folder membership against the current row. Swift publishes the row once and keeps restored pages asleep for Clear’s Undo. |
+| [Window undo](../Rust/PhantomTabs/src/undo.rs) | Rust skips expired actions and already reopened tabs. It resolves saved IDs against live tabs and profile replacements, places new tabs in their current sections and repairs splits. Swift applies the saved attributes and runs the undo action. |
 | Nested folders | Rust chooses the deepest owner, determines which headers are visible and computes the display order per root. A carried folder suppresses its entire subtree. An asking tab can appear under a closed folder. |
 | [Split edits](../Rust/PhantomTabs/src/splits.rs) | Rust orders a new pair, inserts copies of filed pages, replaces a half and swaps sides. It finds the most recently used eligible neighbor in row order. Swift attaches views and applies the result together with pair membership. |
 | Split repair | Rust computes positions once, drops missing pairs, and moves each later half behind its earlier one. A reversal also reverses the divider share. An ambiguous row uses the existing sequential repair. The pair index expires whenever the pairs change. |
@@ -54,6 +57,8 @@ YAB_TAB_BENCH=1 scripts/phantom-rust test --scratch-path .build/dev-optimized -X
 python3 -B evals/phantom/verify.py "build/Yab Phantom.app"
 python3 -B evals/phantom/terminals.py "build/Yab Phantom.app"
 python3 -B evals/phantom/terminals.py "build/Yab Phantom.app" --mirroring
+python3 -B evals/phantom/terminals.py "build/Yab Phantom.app" --pins
+python3 -B evals/phantom/terminals.py "build/Yab Phantom.app" --commands
 ```
 
 For the terminal comparison, use the same test script against a second
@@ -109,6 +114,25 @@ a second window. Close the pages that appeared in the second window.
 The probe checks the tab ID, displayed URL and the original process's
 heartbeat. A replacement process would create a second file and fail
 the check.
+
+### Shared terminal pins and command labels on December 16, 2026
+
+The `--pins` check starts two jobs, pins their tabs, and turns on
+In Every Space. A second window then pins a local web page. The probe
+checks that the web pin reaches the first window, that the terminal
+tabs stay local, and that both original processes keep writing.
+
+| Check | Build 202612161015 | Build 202612161023 |
+| --- | --- | --- |
+| Enabling shared pins | Timed out | Returned |
+| Original jobs still writing | 0 of 2 | 2 of 2 |
+| Second window's web pin propagated | Could not reach this step | Yes |
+
+The `--commands` check uses local shell scripts. Both builds recognized
+the Claude Code, Codex and Gemini names. The earlier build failed to
+display the expected command when an argument was empty. The new build
+preserved the empty argument and returned to the directory label at the
+prompt. The probe never prints unexpected command text.
 
 ### Earlier live app results
 

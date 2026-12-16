@@ -1,5 +1,5 @@
-//! Terminal decisions only. The PTY, shell, text, titles, and process
-//! metadata stay with the session in SwiftTerm.
+//! Terminal policy. The host owns the PTY, shell and displayed strings.
+mod watch;
 use super::read;
 
 #[repr(C)]

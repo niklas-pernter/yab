@@ -1115,6 +1115,28 @@ struct SharedPinsTests {
         #expect(old.front == 0)
     }
 
+    @MainActor @Test(arguments: [false, true])
+    func sharingAndFollowingAnEmptyListKeepsBothTerminalPins(parked: Bool) throws {
+        try #require(Store.testing)
+        let world = World()
+        defer { Session.settle(); world.close() }
+        let browser = world.browser
+        let first = world.page("yab://terminal"), second = world.page("yab://terminal")
+        first.pin = "a"
+        second.pin = "b"
+        browser.lay([first, second])
+        world.share(true)
+        #expect(browser.tabs.map(\.id) == [first.id, second.id])
+        let split = Pair(first: first.id, second: second.id, share: 0.6)
+        browser.pairs = [split]
+        if parked { browser.switchSpace(to: world.space("Separate", own: true)) }
+        browser.followPins([])
+        let pins = try #require(browser.sharedPins)
+        #expect(pins.map(\.id) == [first.id, second.id])
+        #expect(browser.pinPairs(among: pins) == [split])
+        #expect(!first.gone && !second.gone)
+    }
+
     /// A space's pin, its old folder's tab and one of today's, as the alpha
     /// report had them (2026-10-18).
     @MainActor private func row(_ world: World) -> (pin: Tab, folder: Tab, today: Tab) {

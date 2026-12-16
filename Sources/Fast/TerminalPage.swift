@@ -52,7 +52,12 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
     private(set) var unseen = false
     /// The process group in front, 0 for the shell itself, and the one that
     /// was when `said` came: a prompt's own title is not a program's.
+    #if PHANTOM_RUST
+    @ObservationIgnored private var watch = PhantomWatch()
+    private var front: pid_t { watch.group }
+    #else
     @ObservationIgnored private var front: pid_t = 0
+    #endif
     @ObservationIgnored private var saidBy: pid_t = 0
 
     /// How each agent is started, and what its tab is called until it says.
@@ -168,38 +173,39 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
     // Observed separately so progress and messages can change without
     // invalidating a row whose displayed title stayed the same.
     private var statusTitle: String?
-    @ObservationIgnored private var lastSample = -Double.infinity
     #endif
 
     private func look(periodic: Bool = false, checkUnseen: Bool = true) {
         guard let process = view.process, process.running else { return }
-        #if PHANTOM_RUST
-        let sample = ProcessInfo.processInfo.systemUptime
-        guard phantom_poll(lastSample, sample, periodic) else { return }
-        lastSample = sample
-        #endif
         let shell = process.shellPid
-        let group = tcgetpgrp(process.childfd)
         #if PHANTOM_RUST
-        let plan = PhantomTerminals.foreground(previous: front, shell: shell, group: group)
-        let now = plan.group
+        let unresolved = command?.isEmpty == true
+        let plan = phantom_watch(&watch, shell, process.childfd, ProcessInfo.processInfo.systemUptime,
+                                 periodic, unresolved, tcgetpgrp)
         let readDirectory = plan.directory
-        let changed = plan.command
         #else
+        let group = tcgetpgrp(process.childfd)
         let now = group > 0 && group != shell ? group : 0
         let readDirectory = !Store.phantom || Self.needsFolder(previous: front, current: now)
-        let changed = now != front
         #endif
         // A foreground child cannot change the parent shell's directory.
         // Sample on entry and return, not for every agent spinner update.
         if readDirectory, let here = Self.folder(of: shell), here != folder { folder = here }
-        if changed {
+        #if PHANTOM_RUST
+        if plan.command {
+            let next = plan.group == 0 ? nil : PhantomTerminals.program(Self.arguments(of: plan.group))
+            if agent != next?.agent { agent = next?.agent }
+            if command != next?.command { command = next?.command }
+        }
+        #else
+        if now != front {
             front = now
             let words = now == 0 ? [] : Self.words(of: now)
             let names = words.prefix(2).map { (($0 as NSString).lastPathComponent as NSString).deletingPathExtension.lowercased() }
             agent = Self.agents.keys.first(where: names.contains)
             command = now == 0 ? nil : words.map { ($0 as NSString).lastPathComponent }.joined(separator: " ")
         }
+        #endif
         if checkUnseen, unseen, tab.map(AgentFeed.shared.inFront) ?? false { unseen = false }
     }
 
@@ -216,15 +222,28 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
 
     /// The words a process was started with (KERN_PROCARGS2: their count,
     /// the program's path, padding, then each word ended by a zero).
-    private static func words(of pid: pid_t) -> [String] {
+    private static func arguments(of pid: pid_t) -> [UInt8] {
         var name = [CTL_KERN, KERN_PROCARGS2, pid]
         var size = 0
         guard sysctl(&name, 3, nil, &size, nil, 0) == 0, size > 4 else { return [] }
         var bytes = [UInt8](repeating: 0, count: size)
-        guard sysctl(&name, 3, &bytes, &size, nil, 0) == 0, size > 4 else { return [] }
-        let count = bytes.withUnsafeBytes { Int($0.load(as: Int32.self)) }
-        return bytes[4..<size].split(separator: 0).dropFirst().prefix(count).map { String(decoding: $0, as: UTF8.self) }
+        guard sysctl(&name, 3, &bytes, &size, nil, 0) == 0, size > 4, size <= bytes.count else { return [] }
+        bytes.removeLast(bytes.count - size)
+        return bytes
     }
+
+    #if !PHANTOM_RUST
+    private static func words(of pid: pid_t) -> [String] {
+        let bytes = arguments(of: pid)
+        guard bytes.count > 4 else { return [] }
+        let count = bytes.withUnsafeBytes { Int($0.loadUnaligned(as: Int32.self)) }
+        guard count > 0 else { return [] }
+        let tail = bytes[4...].drop { $0 != 0 }.drop { $0 == 0 }
+        let words = tail.split(separator: 0, maxSplits: count, omittingEmptySubsequences: false)
+        guard words.count > count else { return [] }
+        return words.prefix(count).map { String(decoding: $0, as: UTF8.self) }
+    }
+    #endif
 
     // MARK: - LocalProcessTerminalViewDelegate
 

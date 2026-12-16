@@ -24,6 +24,8 @@ def check_bundle(app):
                           ("index", "lookup", "step", "switch", "back", "idle", "relief", "previews",
                            "lifecycle", "inactive", "sleep_width", "landing", "positions", "folder",
                            "repair", "move", "arrange", "close", "nests", "gather", "layout", "foreground", "lead",
+                           "watch", "program", "undo_row", "undo_same_tabs", "undo_pick",
+                           "pin_order", "pin_match", "pin_pairs", "put_away", "reopen", "refold", "kept_spot",
                            "indicator", "spaces", "transfer", "restore", "groups", "filters", "compile_filters", "filters_free", "progress", "crashes", "overloaded",
                            "core_new", "core_free", "core_replace", "core_splits", "core_patch", "core_focus",
                            "frame_match", "frames_new", "frames_free", "frames_begin", "frames_reply", "frames_store",

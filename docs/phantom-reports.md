@@ -36,6 +36,22 @@ The PTY, shell process and view continue to belong to the tab.
    category, keeping the host's definitions. A change to progress or a
    message alone no longer invalidates the cached text of the status title.
 
+## Tracking a foreground job
+
+Each terminal has one [Rust watch](../Rust/PhantomTabs/src/terminals/watch.rs)
+with a timestamp, shell ID, foreground group and one retry flag. Title
+and status events can sample the PTY immediately. A timer tick within
+250 ms reuses the last result. If a new job's arguments were unavailable,
+the next tick can retry once. A failed group query leaves the previous
+job in place until a successful sample.
+
+Swift queries Darwin on a foreground change. Rust compacts the argument
+basenames into the same temporary buffer. It counts empty arguments
+and stops after the declared argument count, before the environment.
+Only the first two names can identify an agent, including a script
+launched by an interpreter. The host decodes the returned prefix once.
+At the prompt, the tab shows the shell's current directory again.
+
 ## Reproduce
 
 Use the [Phantom build setup](phantom-core.md#reproduce) in a macOS login
@@ -46,6 +62,7 @@ two SwiftTerm objects. The replay scripts use only generated input.
 swift test --no-parallel --filter 'PhantomTests|PhantomReportTests|PhantomWindowIndexTests|AgentDockStopTests'
 YAB_REPORT_BENCH=1 scripts/phantom-rust test --scratch-path .build/dev-optimized -Xswiftc -O --no-parallel --filter 'PhantomTests|PhantomReportTests|PhantomWindowIndexTests|AgentDockStopTests'
 ./build.sh phantom
+python3 -B evals/phantom/terminals.py "build/Yab Phantom.app" --commands
 bash evals/phantom/terminal-buffer.sh
 bash evals/phantom/terminal-compare.sh
 python3 -B evals/phantom/agent-status.py "build/Yab Phantom.app"

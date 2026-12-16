@@ -136,6 +136,9 @@ enum SharedPins {
     /// nothing to compare (a call in it, an agent at work there) is never
     /// left out.
     nonisolated static func merge<Pin>(_ rows: [[Pin]], address: (Pin) -> String?) -> (kept: [Pin], dropped: [Pin]) {
+        #if PHANTOM_RUST
+        return PhantomPins.merge(rows, address: address)
+        #else
         var seen = Set<String>()
         var kept: [Pin] = [], dropped: [Pin] = []
         for pin in rows.joined() {
@@ -146,6 +149,7 @@ enum SharedPins {
             if seen.insert(at).inserted { kept.append(pin) } else { dropped.append(pin) }
         }
         return (kept, dropped)
+        #endif
     }
 
     /// The space the pins go to when they stop being shared: the one on
@@ -160,10 +164,14 @@ enum SharedPins {
     /// them as they stood.
     nonisolated static func ordered<T>(_ items: [T], id: (T) -> UUID, by order: [UUID]?) -> [T] {
         guard let order else { return items }
+        #if PHANTOM_RUST
+        return PhantomPins.ordered(items, id: id, by: order)
+        #else
         let place = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
         return items.enumerated()
             .sorted { (place[id($0.element)] ?? order.count + $0.offset, $0.offset) < (place[id($1.element)] ?? order.count + $1.offset, $1.offset) }
             .map(\.element)
+        #endif
     }
 
     /// A row's file without its pins, which went into the shared row: the
@@ -525,10 +533,17 @@ extension Browser {
                 sharedPairs += loaded.pairs
             }
         }
-        let stray = back.tabs.filter { $0.pin != nil && $0.everywhere == nil && Browser.sharable($0) && !travels($0) }
+        var stray: [Tab] = [], local: [Tab] = []
+        for tab in back.tabs {
+            if tab.pin != nil && tab.everywhere == nil && Browser.sharable(tab) && !travels(tab) {
+                stray.append(tab)
+            } else {
+                local.append(tab)
+            }
+        }
         var front = back.active
         if !stray.isEmpty {
-            let merged = SharedPins.merge([shared, stray]) { tab in self.travels(tab) ? nil : Browser.pinAddress(tab) }
+            let merged = SharedPins.merge([shared, stray]) { tab in self.travels(tab) || tab.holdsTerminal ? nil : Browser.pinAddress(tab) }
             for tab in merged.kept where tab.everywhere == nil { tab.everywhere = tab.id }
             for tab in merged.dropped {
                 if front == tab.id { front = merged.kept.first { Browser.pinAddress($0) == Browser.pinAddress(tab) }?.id }
@@ -539,10 +554,14 @@ extension Browser {
             rememberSession()
         }
         var row = back
-        row.tabs = shared + back.tabs.filter { tab in !stray.contains { $0 === tab } }
+        row.tabs = shared + local
+        #if PHANTOM_RUST
+        row.pairs = PhantomPins.pairs(.join, tabs: row.tabs, local: back.pairs, incoming: sharedPairs).kept
+        #else
         let ids = Set(row.tabs.map(\.id))
         let paired = Set(back.pairs.flatMap { [$0.first, $0.second] })
         row.pairs = back.pairs + sharedPairs.filter { ids.contains($0.first) && ids.contains($0.second) && !paired.contains($0.first) && !paired.contains($0.second) }
+        #endif
         if let at = back.sharedFront, front == nil || !row.tabs.contains(where: { $0.id == front }), shared.indices.contains(at) {
             front = shared[at].id
         }
@@ -633,7 +652,8 @@ extension Browser {
             } else if var row = parked[space.id] {
                 let pins = row.tabs.filter { $0.pin != nil && Browser.sharable($0) }
                 guard !pins.isEmpty else { continue }
-                row.tabs.removeAll { tab in pins.contains { $0 === tab } }
+                let taken = Set(pins.map(ObjectIdentifier.init))
+                row.tabs.removeAll { taken.contains(ObjectIdentifier($0)) }
                 parked[space.id] = row
                 writeRow(row.tabs, active: row.active, space: space.id, pairs: row.pairs, now: true)
                 pool += pins
@@ -645,8 +665,20 @@ extension Browser {
             }
         }
         pinsShared = true
+        #if PHANTOM_RUST
+        let plan = PhantomPins.plan(.share, mine: pool, incoming: list)
+        var left = plan.dropped
+        var shared: [Tab] = plan.changes.compactMap { change in
+            if let tab = change.reuse {
+                tab.everywhere = change.key
+                if let letter = change.entry.pin, tab.pin != letter { tab.pin = letter }
+                return tab
+            }
+            return madePin(change.entry, key: change.key)
+        }
+        #else
         var left = pool
-        let shared: [Tab] = list.compactMap { entry in
+        var shared: [Tab] = list.compactMap { entry in
             let key = entry.id.flatMap(UUID.init(uuidString:)) ?? UUID()
             if let at = left.firstIndex(where: { $0.id == key }) ?? left.firstIndex(where: { Browser.pinAddress($0) == entry.url }) {
                 let tab = left.remove(at: at)
@@ -656,6 +688,14 @@ extension Browser {
             }
             return madePin(entry, key: key)
         }
+        #endif
+        // Session.writes omits terminal URLs. Keep the shell as a shared
+        // pin in this window instead of mistaking it for a removed copy.
+        for tab in left where tab.holdsTerminal {
+            tab.everywhere = tab.id
+            shared.append(tab)
+        }
+        left.removeAll { $0.holdsTerminal }
         // A row left on a pin closed here comes back on the one kept at its
         // address.
         let kept = { (id: Tab.ID?) -> Tab.ID? in
@@ -665,7 +705,8 @@ extension Browser {
         for (space, row) in parked where left.contains(where: { $0.id == row.active }) { parked[space]?.active = kept(row.active) }
         if showsShared(spaceID) {
             let replaced = left.contains { $0.id == activeID } ? kept(activeID).flatMap { id in shared.first { $0.id == id } } : nil
-            lay(shared + tabs.filter { tab in !pool.contains { $0 === tab } })
+            let taken = Set(pool.map(ObjectIdentifier.init))
+            lay(shared + tabs.filter { !taken.contains(ObjectIdentifier($0)) })
             if let replaced { select(replaced) }
         } else {
             parked[Space.pinsID] = Parked(tabs: shared, active: nil)
@@ -729,20 +770,32 @@ extension Browser {
             return
         }
         SharedPins.known = SharedPins.marks(entries, pairs: savedPairs)
+        #if PHANTOM_RUST
+        let plan = PhantomPins.plan(.follow, mine: mine, incoming: entries, front: activeID, addresses: addresses)
+        let dropped = plan.dropped
+        let changes = plan.changes
+        #else
         var byKey = Dictionary(mine.compactMap { tab in tab.everywhere.map { ($0, tab) } }, uniquingKeysWith: { a, _ in a })
+        let changes = entries.compactMap { entry -> (entry: Session.Entry, key: UUID, reuse: Tab?, restore: Bool)? in
+            guard let key = entry.id.flatMap(UUID.init(uuidString:)) else { return nil }
+            let tab = byKey.removeValue(forKey: key)
+            return (entry, key, tab, addresses && tab?.asleep == true && tab?.id != activeID)
+        }
+        let dropped = byKey.values
+        #endif
         var next: [Tab] = []
-        for entry in entries {
-            guard let key = entry.id.flatMap(UUID.init(uuidString:)) else { continue }
-            if let tab = byKey.removeValue(forKey: key) {
+        for change in changes {
+            let entry = change.entry
+            if let tab = change.reuse {
                 if tab.pin != entry.pin, let letter = entry.pin { tab.pin = letter }
                 if tab.name != entry.name { tab.name = entry.name }
                 if tab.customMark != entry.customMark { tab.customMark = entry.customMark }
                 tab.takeHome(entry)
-                if addresses, tab.asleep, tab.id != activeID, let url = URL(string: entry.url), tab.pending != url {
+                if change.restore, !tab.holdsTerminal, let url = URL(string: entry.url), tab.pending != url {
                     tab.restore(url: url, title: entry.title)
                 }
                 next.append(tab)
-            } else if let made = madePin(entry, key: key) {
+            } else if let made = madePin(entry, key: change.key) {
                 next.append(made)
             }
         }
@@ -751,7 +804,24 @@ extension Browser {
         let made = Dictionary(uniqueKeysWithValues: entries.enumerated().compactMap { index, entry in
             entry.id.flatMap(UUID.init(uuidString:)).flatMap { byEntry[$0] }.map { (index, $0) }
         })
-        let restored = Pair.restore(savedPairs, made: made)
+        var restored = Pair.restore(savedPairs, made: made)
+        // A saved row cannot describe a split with a live terminal. Keep
+        // those local pairs even while the shared row is parked, unless an
+        // incoming split has claimed the other half.
+        let shells = Set(dropped.filter(\.holdsTerminal).map(\.id))
+        if !shells.isEmpty {
+            next += mine.filter { shells.contains($0.id) }
+            let local = pinPairs(among: mine).filter { shells.contains($0.first) || shells.contains($0.second) }
+            #if PHANTOM_RUST
+            restored = PhantomPins.pairs(.join, tabs: next, local: restored, incoming: local).kept
+            #else
+            let free = Set(next.map(\.id)).subtracting(restored.flatMap { [$0.first, $0.second] })
+            restored += local.filter { free.contains($0.first) && free.contains($0.second) }
+            #endif
+        }
+        #if PHANTOM_RUST
+        let retained = PhantomPins.pairs(.follow, tabs: mine + next, local: pairs, incoming: restored).kept
+        #else
         let sharedIDs = Set(mine.map(\.id) + next.map(\.id))
         let pairedIDs = Set(restored.flatMap { [$0.first, $0.second] })
         // Replace the shared pins' pairs, including an explicit separation;
@@ -760,9 +830,10 @@ extension Browser {
             !(sharedIDs.contains($0.first) && sharedIDs.contains($0.second))
                 && !pairedIDs.contains($0.first) && !pairedIDs.contains($0.second)
         }
+        #endif
         // Gone elsewhere: closed here, but a call or an agent's work in one
         // stays, a tab of the row it is in.
-        for tab in byKey.values {
+        for tab in dropped where !shells.contains(tab.id) {
             tab.everywhere = nil
             tab.pin = nil
             if travels(tab) { continue }
@@ -775,10 +846,18 @@ extension Browser {
             lay(next + tabs.filter { $0.everywhere == nil })
             pairs = retained + restored
         } else {
+            #if PHANTOM_RUST
+            let grouped = PhantomPins.pairs(.partition, tabs: tabs, incoming: restored)
+            let visible = Set(tabs.map(ObjectIdentifier.init))
+            pairs = retained + grouped.kept
+            parked[Space.pinsID] = Parked(tabs: next.filter { !visible.contains(ObjectIdentifier($0)) }, active: nil,
+                                          pairs: grouped.parked, order: next.map(\.id))
+            #else
             let here = Set(tabs.map(\.id))
             pairs = retained + restored.filter { here.contains($0.first) && here.contains($0.second) }
             parked[Space.pinsID] = Parked(tabs: next.filter { tab in !tabs.contains { $0 === tab } }, active: nil,
                                          pairs: restored.filter { !here.contains($0.first) || !here.contains($0.second) }, order: next.map(\.id))
+            #endif
         }
         writeSession(now: true)
     }

@@ -34,6 +34,39 @@ for i in range(1200):
     return shell
 
 
+def command_shell(folder):
+    """No agent binaries or accounts. A shell waits for each label check."""
+    lines = ["#!/bin/bash", "set -m", "cd " + shlex.quote(str(folder))]
+    for name in ("CLAUDE", "codex.js", "gemini", "report"):
+        (folder / name).write_text('while [ ! -f "$0.next" ]; do /bin/sleep 0.1; done\n')
+        lines.append(shlex.join(["/bin/bash", name, "", "/local/end"]))
+    lines.append("read -r response")
+    shell = folder / "command-shell"
+    shell.write_text("\n".join(lines) + "\n")
+    shell.chmod(0o700)
+    return shell
+
+
+def exercise_commands(folder):
+    ask = workday.ask
+    time.sleep(2)
+    ask({"do": "flood", "urls": ["yab://terminal"]})
+    tab, = [t["id"] for t in ask({"do": "tabs"})["tabs"] if t["url"].startswith("yab://terminal")]
+    ask({"do": "select", "id": tab})
+
+    def label():
+        return next(t["label"] for t in ask({"do": "tabs"})["tabs"] if t["id"] == tab)
+
+    for name, expected in (("CLAUDE", "Claude Code"), ("codex.js", "Codex"),
+                           ("gemini", "Gemini"), ("report", "bash report  end")):
+        # Never log unexpected command text. Older builds can include
+        # a process environment entry when an argument is empty.
+        wait_for(lambda: label() == expected, f"Unexpected terminal label during {name}")
+        (folder / (name + ".next")).touch()
+    wait_for(lambda: label() == folder.name, "Prompt label did not return to the current directory")
+    return {"wrapped_agents": 3, "empty_argument_preserved": True, "prompt_restored": True}
+
+
 def wait_for(predicate, message):
     for _ in range(100):
         if predicate():
@@ -103,6 +136,64 @@ def exercise_mirroring(folder):
         raise RuntimeError(f"Shell page mirrored: {shell_page in copies.values()}, "
                            f"original tab present: {present}, original job live: {live}")
     return {"shell_tab_stayed_local": True, "ordinary_close_mirrored": True, "original_job_live": True}
+
+
+def exercise_pins(folder):
+    """Sharing pins and receiving another window's changes must keep local shells."""
+    ask = workday.ask
+
+    def windows():
+        return {int(w.split()[0]) for w in ask({"do": "space"})["windows"]}
+
+    def pins(window):
+        return {t["id"]: t["url"] for t in ask({"do": "tabs", "browserWindowNumber": window})["tabs"]
+                if t["pinned"]}
+
+    def ticks():
+        return {f.name: f.stat().st_mtime_ns for f in folder.glob("tick-*")}
+
+    time.sleep(2)
+    original, = windows()
+    ask({"do": "space", "on": True, "pins": "each"})
+    wait_for(lambda: not ask({"do": "space"})["pinsShared"], "Pins did not become local")
+    ask({"do": "flood", "urls": ["yab://terminal"] * 2})
+    ids = [t["id"] for t in ask({"do": "tabs"})["tabs"] if t["url"].startswith("yab://terminal")]
+    if len(ids) != 2:
+        raise RuntimeError("Expected two test terminal tabs")
+    for i, tab in enumerate(ids):
+        ask({"do": "select", "id": tab})
+        wait_for(lambda: len(ticks()) == i + 1, "Shell did not start")
+    ask({"do": "kept", "action": "pin", "ids": ids})
+    wait_for(lambda: set(ids) <= pins(original).keys(), "Test tabs did not pin")
+    original_jobs = set(ticks())
+    try:
+        ask({"do": "space", "pins": "every"}, patience=10)
+    except socket.timeout:
+        before = ticks()
+        time.sleep(1)
+        after = ticks()
+        live = sum(after.get(key, 0) > before[key] for key in original_jobs)
+        raise RuntimeError(f"Sharing pins timed out with {live} of 2 original jobs still running") from None
+    wait_for(lambda: ask({"do": "space"})["pinsShared"], "Pin sharing did not start")
+    if not set(ids) <= pins(original).keys():
+        raise RuntimeError("Turning on shared pins removed original terminal tabs")
+    ask({"do": "box", "act": "new-window"})
+    wait_for(lambda: len(windows()) == 2, "No second window")
+    other, = windows() - {original}
+    if any(url.startswith("yab://terminal") for url in pins(other).values()):
+        raise RuntimeError("A second window created a copy of a live terminal")
+    control = "http://127.0.0.1:" + str(workday.load["serve"]()) + "/heavy/pin"
+    ask({"do": "flood", "urls": [control], "browserWindowNumber": other})
+    page, = [t["id"] for t in ask({"do": "tabs", "browserWindowNumber": other})["tabs"] if t["url"] == control]
+    ask({"do": "kept", "action": "pin", "ids": [page], "browserWindowNumber": other})
+    wait_for(lambda: control in pins(original).values(), "Web pin did not propagate")
+    before = ticks()
+    time.sleep(1)
+    after = ticks()
+    if (not set(ids) <= pins(original).keys() or original_jobs != after.keys() or before.keys() != after.keys()
+            or not all(after[key] > value for key, value in before.items())):
+        raise RuntimeError("Shared pin refresh interrupted a shell")
+    return {"local_terminal_pins": 2, "original_jobs_live": 2, "web_pin_shared": True}
 
 
 def exercise(folder, count):
@@ -237,14 +328,26 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", type=Path)
     parser.add_argument("--count", type=int, choices=range(4, 33), default=16)
-    parser.add_argument("--mirroring", action="store_true", help="Check a shell behind a web page in two windows")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--mirroring", action="store_true", help="Check a shell behind a web page in two windows")
+    mode.add_argument("--commands", action="store_true", help="Check foreground commands, agents and prompt transitions")
+    mode.add_argument("--pins", action="store_true", help="Check terminal pins across windows")
     args = parser.parse_args()
     workday.configure_probe()
     with tempfile.TemporaryDirectory(prefix="phantom-pty-") as path:
         folder = Path(path)
-        pid = workday.start_app(args.app.resolve(strict=True), test_shell(folder), False, None)
+        shell = command_shell(folder) if args.commands else test_shell(folder)
+        pid = workday.start_app(args.app.resolve(strict=True), shell, False, None)
         try:
-            print(json.dumps(exercise_mirroring(folder) if args.mirroring else exercise(folder, args.count)))
+            if args.commands:
+                result = exercise_commands(folder)
+            elif args.pins:
+                result = exercise_pins(folder)
+            elif args.mirroring:
+                result = exercise_mirroring(folder)
+            else:
+                result = exercise(folder, args.count)
+            print(json.dumps(result))
         finally:
             if Path(workday.load["SOCK"]).exists() and workday.ask({"do": "census"})["pid"] == pid:
                 os.kill(pid, signal.SIGTERM)

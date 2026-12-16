@@ -3,8 +3,8 @@ import Foundation
 import PhantomTabs
 import SwiftTerm
 
-/// The session owns the PTY, process information and displayed values.
-/// Rust borrows title bytes only for the duration of sanitization.
+/// The session owns the PTY and displayed values. Rust borrows title
+/// and process buffers only for the duration of a call.
 enum PhantomTerminals {
     enum State: UInt8 {
         case absent, blocked, working, done, failed, idle
@@ -49,6 +49,20 @@ enum PhantomTerminals {
 
     static func foreground(previous: pid_t, shell: pid_t, group: pid_t) -> PhantomForeground {
         phantom_foreground(previous, shell, group)
+    }
+
+    static func program(_ arguments: consuming [UInt8]) -> (command: String, agent: String?) {
+        arguments.withUnsafeMutableBufferPointer { bytes in
+            let parsed = phantom_program(bytes.baseAddress, bytes.count)
+            let agent: String?
+            switch parsed.agent {
+            case 1: agent = "claude"
+            case 2: agent = "codex"
+            case 3: agent = "gemini"
+            default: agent = nil
+            }
+            return (String(decoding: bytes.prefix(parsed.length), as: UTF8.self), agent)
+        }
     }
 
     static func lead(_ codes: [UInt8]) -> Int? {

@@ -28,6 +28,63 @@ struct WindowUndoTests {
         try body(browser, tabs)
     }
 
+    @Test func undoSkipsExpiredNoticesAndAlreadyReopenedBatches() {
+        withTabs(2) { browser, _ in
+            var calls = 0
+            browser.did { calls += 1 }
+            browser.didClose([UUID()])
+            browser.did(until: .distantPast) { calls += 100 }
+            #expect(browser.canUndoWindow)
+            #expect(browser.undoWindow())
+            #expect(calls == 1)
+            #expect(browser.steps.isEmpty)
+            #expect(!browser.undoing)
+            #expect(!browser.canUndoWindow)
+        }
+    }
+
+    #if PHANTOM_RUST
+    @Test func undoRestoresFiledHalvesAndRetainsNewPagesAcrossAProfileHandoff() {
+        withTabs(7) { browser, tabs in
+            let folder = Nest(name: "Work")
+            tabs[0].pin = "A"
+            for tab in tabs[1...2] {
+                tab.nest = folder
+                tab.kept = true
+            }
+            browser.lay(Array(tabs.prefix(5)))
+            browser.pairs = [Pair(first: tabs[1].id, second: tabs[2].id, share: 0.375)]
+            let saved = RowShape(browser)
+            browser.pairs = []
+            tabs[5].pin = "B"
+            tabs[6].name = "New tab"
+            let fresh = Tab()
+            fresh.restore(url: URL(string: "https://undo.test/fresh")!, title: "Fresh")
+            browser.prepare(fresh)
+            // One half reopened under another ID. Tab 4 was closed and
+            // two new tabs arrived while the arrangement was held.
+            browser.lay([tabs[5], tabs[0], tabs[2], tabs[6], fresh, tabs[3]])
+            browser.put(saved, replacing: [tabs[1].id: fresh])
+            #expect(browser.tabs.map(\.id) == [tabs[0], tabs[5], fresh, tabs[2], tabs[3], tabs[6]].map(\.id))
+            #expect(fresh.nest === folder && fresh.kept)
+            #expect(browser.pairs == [Pair(first: fresh.id, second: tabs[2].id, share: 0.375)])
+            #expect(browser.tabs.last === tabs[6])
+            #expect(tabs[6].name == "New tab")
+        }
+    }
+
+    @Test func aNewerSplitDoesNotReorderAnOlderSnapshot() {
+        withTabs(5) { browser, tabs in
+            let saved = RowShape(browser)
+            browser.pairs = [Pair(first: tabs[1].id, second: tabs[4].id)]
+            #expect(browser.tabs[2] === tabs[4])
+            browser.put(saved)
+            #expect(browser.pairs.isEmpty)
+            #expect(browser.tabs.map(\.id) == tabs.map(\.id))
+        }
+    }
+    #endif
+
     @Test func aPinComesUndoneInItsPlace() {
         withTabs(4) { browser, tabs in
             browser.pin(tabs[2])

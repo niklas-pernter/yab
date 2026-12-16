@@ -107,6 +107,20 @@ size_t phantom_folder(PhantomMember *row, size_t count, size_t limit, bool open,
 typedef struct { PhantomPair pair; double share; size_t slot; } PhantomSplit;
 size_t phantom_restore(PhantomSplit *pairs, size_t count, double least, double most);
 
+// An arrangement undo borrows live tabs followed by replacement tabs.
+// Marks get a matching source slot or count. The output holds count slots.
+typedef struct { PhantomID id; bool pin, kept; size_t source; } PhantomUndoTab;
+typedef struct { PhantomPair pair; bool keep; } PhantomUndoPair;
+size_t phantom_undo_row(const PhantomUndoTab *sources, size_t count, const PhantomID *replaced,
+                        size_t replacements, PhantomUndoTab *marks, size_t nmarks,
+                        PhantomUndoPair *pairs, size_t npairs, size_t *order);
+bool phantom_undo_same_tabs(const PhantomID *before, size_t n, const PhantomID *after, size_t m);
+// end is the cumulative number of closed IDs through this step.
+typedef struct { size_t end; double deadline; bool closed, expires; } PhantomUndoStep;
+typedef struct { size_t step, ghost; } PhantomUndoChoice;
+PhantomUndoChoice phantom_undo_pick(const PhantomUndoStep *steps, size_t nsteps, const PhantomID *ids,
+                                    size_t nids, const PhantomID *ghosts, size_t nghosts, double now, bool checking);
+
 typedef struct { size_t start, length, first; bool eligible; } PhantomKey;
 void phantom_groups(const uint8_t *bytes, size_t size, PhantomKey *keys, size_t count);
 typedef struct { size_t start, length; bool badfilter, skip; } PhantomLine;
@@ -141,6 +155,19 @@ bool phantom_arrange(const PhantomRowTab *row, size_t count, const PhantomID *re
 typedef struct { PhantomID id; bool retained, sealed, agent, close, rest; } PhantomCloseTab;
 size_t phantom_close(PhantomCloseTab *row, size_t count, const PhantomID *selected, size_t nselected, bool mail);
 
+// Put Away emits the surviving prefix followed by the closing slots in
+// reverse display order. Recently Closed keeps all page data in Swift.
+typedef struct { PhantomID id; bool picked, visible, retained, terminal; } PhantomArchive;
+size_t phantom_put_away(const PhantomArchive *row, size_t count, size_t *order);
+typedef struct { PhantomID batch; intptr_t index; bool batched; } PhantomGhost;
+// selected holds up to count ghost indices. order has room for live + count
+// indices into the existing row followed by the restored tabs in selected order.
+size_t phantom_reopen(const PhantomGhost *ghosts, size_t count, PhantomID batch,
+                      size_t live, size_t kept, size_t *selected, size_t *order);
+typedef struct { size_t folder; intptr_t position; bool alone, kept, attach; } PhantomRefile;
+size_t phantom_refold(PhantomRefile *back, size_t count, const size_t *existing, size_t live, size_t *kept);
+size_t phantom_kept_spot(const size_t *overlap, size_t count, intptr_t requested);
+
 // start and length select the root-to-leaf path in the shared paths buffer.
 typedef struct { PhantomID id; size_t start, length; bool pin, shared, kept, visiting; } PhantomTreeTab;
 typedef struct { size_t folder, start, length; } PhantomRun;
@@ -164,6 +191,15 @@ size_t phantom_tidy_plan(const PhantomTidyTab *row, size_t count, const intptr_t
 
 typedef struct { int32_t group; bool command, directory; } PhantomForeground;
 PhantomForeground phantom_foreground(int32_t previous, int32_t shell, int32_t group);
+// Zero-initialize one watch per terminal. The callback reads the live PTY group.
+typedef struct { double sampled; int32_t shell, group; bool retry; } PhantomWatch;
+typedef int32_t (*PhantomGetGroup)(int32_t);
+PhantomForeground phantom_watch(PhantomWatch *, int32_t shell, int32_t fd, double now,
+                                 bool periodic, bool unresolved, PhantomGetGroup);
+// Command bytes replace the start of a KERN_PROCARGS2 response. Agents are
+// 0 unknown, 1 Claude Code, 2 Codex, 3 Gemini.
+typedef struct { size_t length; uint8_t agent; } PhantomProgram;
+PhantomProgram phantom_program(uint8_t *bytes, size_t count);
 // States: 0 absent, 1 blocked, 2 working, 3 done, 4 failed, 5 idle.
 size_t phantom_lead(const uint8_t *states, size_t count);
 typedef struct { bool unseen; uint8_t state; } PhantomIndicator;
@@ -398,6 +434,20 @@ typedef struct { size_t count; bool clear_front; } PhantomKeptPlan;
 PhantomKeptPlan phantom_follow_kept(PhantomKeptTab *, size_t count, PhantomKeptEntry *, size_t entries,
                                      const PhantomPair *, size_t npairs, bool today, size_t *order, bool *keep_pairs);
 size_t phantom_keep_own_today(PhantomKeptTab *, size_t count, const PhantomPair *, size_t npairs, size_t *order);
+
+// Live shared pins. No page, store or object reference crosses this boundary.
+typedef struct {
+    PhantomID key;
+    size_t start, length;
+    bool has_address, has_key, asleep, front, dropped, restore;
+    intptr_t reuse;
+} PhantomPin;
+void phantom_pin_order(const PhantomID *, size_t count, const PhantomID *order, size_t norder, size_t *out);
+// The local pool precedes incoming entries. Modes: merge, share, follow.
+bool phantom_pin_match(PhantomPin *, size_t count, size_t pool, const uint8_t *, size_t bytes, uint8_t mode, bool addresses);
+// Local pairs precede incoming pairs. Modes: join, follow, partition.
+void phantom_pin_pairs(const PhantomID *, size_t count, const PhantomPair *, size_t pairs, size_t local,
+                       uint8_t mode, bool *keep);
 
 // Field records own their bytes. The tab lends its record only for open_pages.
 typedef struct PhantomPageName PhantomPageName;

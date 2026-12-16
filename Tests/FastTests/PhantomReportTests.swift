@@ -19,6 +19,23 @@ struct PhantomReportTests {
     }
 
     #if PHANTOM_RUST
+    @Test func processNamesCountEmptyArgumentsAndIgnoreTheEnvironment() {
+        func sample(_ argc: Int32, _ words: String) -> (command: String, agent: String?) {
+            var bytes = withUnsafeBytes(of: argc) { Array($0) }
+            bytes += "/usr/bin/node\0\0\0".utf8
+            bytes += words.utf8
+            return PhantomTerminals.program(bytes)
+        }
+        let wrapped = sample(4, "node\0/bin/CODEX.js\0\0/tmp/review/\0PRIVATE_VALUE=ignored\0")
+        #expect(wrapped.command == "node CODEX.js  review")
+        #expect(wrapped.agent == "codex")
+        #expect(sample(1, "/bin/claude\0").agent == "claude")
+        #expect(sample(2, "node\0/bin/gemini.js\0").agent == "gemini")
+        #expect(sample(3, "echo\0done\0claude\0").agent == nil)
+        #expect(sample(-1, "node\0").command.isEmpty)
+        #expect(sample(2, "node\0partial").command.isEmpty)
+    }
+
     @Test func pendingCompletionIsTheOnlyStatusThatNeedsAWindowLookup() {
         typealias State = PhantomTerminals.State
         let states: [State] = [.absent, .blocked, .failed, .done, .working, .idle]

@@ -5403,6 +5403,9 @@ final class Browser: NSObject, ObservableObject, Relaying {
             reopen(ghost)
             return
         }
+        #if PHANTOM_RUST
+        let back = restoreBatch(batch, sleeping: false)
+        #else
         let empty = active == nil
         // Put back from the front: each goes to where it stood when the row
         // still held the ones before it.
@@ -5424,6 +5427,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             tab.reopen(ghost)
         }
         rekeep(Array(zip(back, group)))
+        #endif
         guard let last = back.last else { return }
         leaving()
         activeID = last.id
@@ -5453,6 +5457,24 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// screen stays, nothing is picked or woken. One batch; nil if none of
     /// them could go.
     func putAway(_ group: [Tab]) -> UUID? {
+        #if PHANTOM_RUST
+        let row = tabs
+        guard let plan = PhantomReopen.archive(group, row: row, visible: onScreen) else { return nil }
+        let batch = UUID()
+        var closed: [Ghost] = []
+        for index in plan.closing {
+            let tab = row[index]
+            if floating == tab.id { land() }
+            dropPeek(of: tab)
+            dropAsks(tab)
+            if let ghost = snapshotForClose(tab, at: index, batch: batch) { closed.append(ghost) }
+            tab.close()
+        }
+        // Publish one coherent row, letting its observer reconcile the
+        // selected tabs and split pairs against all survivors at once.
+        tabs = plan.remaining
+        if !closed.isEmpty { keepGhosts(ghosts + closed) }
+        #else
         let going = Set(group.filter { $0.pin == nil && !$0.kept && $0.id != activeID }.map(\.id))
         guard !going.isEmpty else { return nil }
         let batch = UUID()
@@ -5468,6 +5490,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             tab.close()
             tabs.remove(at: index)
         }
+        #endif
         writeSession(now: true)
         return batch
     }
@@ -5491,6 +5514,11 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// them first). The tidy-up's Undo, and tabs.close's (NativeControl).
     @discardableResult
     func bringBack(_ batch: UUID) -> [Tab] {
+        #if PHANTOM_RUST
+        let back = restoreBatch(batch, sleeping: true)
+        rememberSession()
+        return back
+        #else
         let group = ghosts.filter { $0.batch == batch }.sorted { $0.index < $1.index }
         ghosts.removeAll { $0.batch == batch }
         var back: [(Tab, Ghost)] = []
@@ -5505,8 +5533,36 @@ final class Browser: NSObject, ObservableObject, Relaying {
         rekeep(back)
         rememberSession()
         return back.map(\.0)
+        #endif
     }
 
+    #if PHANTOM_RUST
+    /// Both entry points restore the same positions. Clear's Undo leaves
+    /// pages asleep, while Reopen retains its normal still and focus handoff.
+    private func restoreBatch(_ batch: UUID, sleeping: Bool) -> [Tab] {
+        let row = tabs
+        guard let plan = PhantomReopen.batch(batch, in: ghosts, live: row.count, kept: keptEnd) else { return [] }
+        let empty = !sleeping && active == nil
+        ghosts.removeAll { $0.batch == batch }
+        let back = plan.group.map { ghost in
+            let tab = Tab(configuration: configuration(for: ghost.url))
+            prepare(tab)
+            if sleeping { tab.restore(url: ghost.url, title: ghost.title, history: ghost.history) }
+            return tab
+        }
+        tabs = plan.order.map { $0 < row.count ? row[$0] : back[$0 - row.count] }
+        let restored = PhantomReopen.folders(Array(zip(back, plan.group)), in: tabs)
+        if restored.refresh { folderBook.refresh() }
+        if !sleeping {
+            for (tab, ghost) in zip(back, plan.group) {
+                bringStill(of: ghost, to: tab, intoEmpty: empty && tab === back.last)
+                tab.reopen(ghost)
+            }
+        }
+        rekeep(restored.kept)
+        return back
+    }
+    #else
     /// Tabs put back into the folder of today's they left, where that
     /// folder still has a tab or comes back with two or more: a folder of
     /// one would only go quietly again (Folders.refresh).
@@ -5522,12 +5578,18 @@ final class Browser: NSObject, ObservableObject, Relaying {
         }
         if moved { folderBook.refresh() }
     }
+    #endif
 
     /// Kept tabs removed by hand, kept again by ⌘Z: in the folder they
     /// left, which comes back with them if it went with its last tab.
     private func rekeep(_ back: [(Tab, Ghost)]) {
         // In the order they stood among the kept, each where it was.
-        for (tab, ghost) in back.sorted(by: { ($0.1.keptAt ?? .max) < ($1.1.keptAt ?? .max) }) where ghost.kept {
+        #if PHANTOM_RUST
+        let ordered = back
+        #else
+        let ordered = back.sorted { ($0.1.keptAt ?? .max) < ($1.1.keptAt ?? .max) }
+        #endif
+        for (tab, ghost) in ordered where ghost.kept {
             keepTabs([tab], in: ghost.nest, at: keptSpot(for: ghost, besides: tab))
         }
     }
@@ -5538,6 +5600,9 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// never past the end. Nil, with no place known, is the folder's end.
     private func keptSpot(for ghost: Ghost, besides tab: Tab) -> Int? {
         guard let at = ghost.keptAt else { return nil }
+        #if PHANTOM_RUST
+        return PhantomReopen.keptSpot(at, in: ghost.nest, row: tabs, excluding: tab)
+        #else
         let kept = tabs.filter { $0.kept && $0 !== tab }
         var spot = min(max(0, at), kept.count)
         var nest = ghost.nest
@@ -5550,11 +5615,18 @@ final class Browser: NSObject, ObservableObject, Relaying {
             nest = each.parent
         }
         return spot
+        #endif
     }
 
     /// The tab's place in Recently Closed, its id for taking it back out.
     @discardableResult
     private func remember(_ tab: Tab, at index: Int, batch: UUID? = nil) -> UUID? {
+        guard let ghost = snapshotForClose(tab, at: index, batch: batch) else { return nil }
+        keepGhosts(ghosts + [ghost])
+        return ghost.id
+    }
+
+    private func snapshotForClose(_ tab: Tab, at index: Int, batch: UUID?) -> Ghost? {
         // A private tab leaves nothing behind, Recently Closed and ⌘⇧T included;
         // nor does a sealed folder's, whose pages were never yours to see.
         let keptAt = unkeptAt.removeValue(forKey: tab.id)
@@ -5568,8 +5640,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         PageStills.shared.rehome(tab.id, to: ghost.id)
         ghostStills.append(ghost.id)
         while ghostStills.count > 3 { PageStills.shared.forget(ghostStills.removeFirst()) }
-        keepGhosts(ghosts + [ghost])
-        return ghost.id
+        return ghost
     }
 
     /// A closed tab's last frame given to the tab bringing it back: shown

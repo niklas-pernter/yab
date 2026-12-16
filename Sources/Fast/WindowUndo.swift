@@ -40,6 +40,14 @@ struct RowShape {
             tab === other.tab && pin == other.pin && kept == other.kept && nest === other.nest
                 && name == other.name && everywhere == other.everywhere
         }
+
+        @MainActor func apply(to target: Tab) {
+            if target.pin != pin { target.pin = pin }
+            if target.kept != kept { target.kept = kept }
+            if target.nest !== nest { target.nest = nest }
+            if target.name != name { target.name = name }
+            if target.everywhere != everywhere { target.everywhere = everywhere }
+        }
     }
 
     struct Fold {
@@ -134,7 +142,11 @@ extension Browser {
         guard let held = heldShape else { return }
         heldShape = nil
         let now = RowShape(self)
+        #if PHANTOM_RUST
+        guard PhantomUndo.sameTabs(now, held.shape), !now.same(as: held.shape) else { return }
+        #else
         guard Set(now.marks.map(\.tab.id)) == Set(held.shape.marks.map(\.tab.id)), !now.same(as: held.shape) else { return }
+        #endif
         did { [weak self] in self?.put(held.shape) }
     }
 
@@ -144,6 +156,7 @@ extension Browser {
         if spaceID != shape.space {
             guard spaces.contains(where: { $0.id == shape.space }) else { return }
             switchSpace(to: shape.space)
+            guard spaceID == shape.space else { return }
         }
         for fold in shape.folds {
             if fold.nest.name != fold.name { fold.nest.name = fold.name }
@@ -155,15 +168,25 @@ extension Browser {
             if fold.nest.customMark != fold.mark { fold.nest.customMark = fold.mark }
             if fold.nest.color != fold.color { fold.nest.color = fold.color }
         }
+        #if PHANTOM_RUST
+        let plan = PhantomUndo.restore(shape, live: tabs, replacing: replacing)
+        if let editing = editingPin, tab(id: editing)?.pin == nil { editingPin = nil }
+        // A newer split must not reorder the restored tabs in lay's didSet.
+        // Repair against the saved pairs once both halves are present.
+        let keeping = splitBook.keeping, staging = splitBook.staging
+        splitBook.keeping = true
+        splitBook.staging = true
+        lay(plan.row)
+        splitBook.keeping = keeping
+        if pairs != plan.pairs { pairs = plan.pairs } else { keepPairs() }
+        splitBook.staging = staging
+        restage()
+        #else
         let here = Dictionary(tabs.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var row: [Tab] = []
         for mark in shape.marks {
             guard let tab = here[mark.tab.id] ?? replacing[mark.tab.id] else { continue }
-            if tab.pin != mark.pin { tab.pin = mark.pin }
-            if tab.kept != mark.kept { tab.kept = mark.kept }
-            if tab.nest !== mark.nest { tab.nest = mark.nest }
-            if tab.name != mark.name { tab.name = mark.name }
-            if tab.everywhere != mark.everywhere { tab.everywhere = mark.everywhere }
+            mark.apply(to: tab)
             row.append(tab)
         }
         let known = Set(row.map(\.id))
@@ -175,6 +198,7 @@ extension Browser {
             Pair(first: replacing[pair.first]?.id ?? pair.first, second: replacing[pair.second]?.id ?? pair.second, share: pair.share)
         }.filter { ids.contains($0.first) && ids.contains($0.second) }
         if pairs != pairsBack { pairs = pairsBack }
+        #endif
         folderBook.putEmpties(shape.empties)
         folderBook.refresh()
         writeSession(now: true)
@@ -214,12 +238,16 @@ extension Browser {
     var canUndoWindow: Bool {
         if toaster.shown, toaster.undo != nil, toaster.act == nil { return true }
         if active?.offer?.stage == .never { return true }
+        #if PHANTOM_RUST
+        return !ghosts.isEmpty || (!steps.isEmpty && PhantomUndo.pick(steps, ghosts: [], checking: true).step < steps.count)
+        #else
         return !ghosts.isEmpty || steps.contains { step in
             switch step {
             case .closed(let ids): ghosts.contains { ids.contains($0.id) }
             case .done(_, let until, _): until.map { $0 > Date() } ?? true
             }
         }
+        #endif
     }
 
     /// ⌘Z outside text: the notice's Undo if one is up, else the last
@@ -234,6 +262,23 @@ extension Browser {
             undoNever(tab)
             return true
         }
+        #if PHANTOM_RUST
+        if !steps.isEmpty {
+            let choice = PhantomUndo.pick(steps, ghosts: ghosts)
+            if steps.indices.contains(choice.step) {
+                let step = steps[choice.step]
+                steps.removeLast(steps.count - choice.step)
+                undoing = true
+                defer { undoing = false }
+                switch step {
+                case .closed: reopen(from: ghosts[choice.ghost])
+                case .done(_, _, let back): back()
+                }
+                return true
+            }
+            steps.removeAll()
+        }
+        #else
         while let step = steps.popLast() {
             switch step {
             case .closed(let ids):
@@ -250,6 +295,7 @@ extension Browser {
                 return true
             }
         }
+        #endif
         guard !ghosts.isEmpty else { return false }
         undoing = true
         reopen()
