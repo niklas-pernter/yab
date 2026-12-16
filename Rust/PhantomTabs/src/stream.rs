@@ -2,7 +2,7 @@
 //! boundary and never stores the slice or interprets command contents.
 use super::read;
 
-fn scan<const MODE: u8>(bytes: &[u8], value: u8) -> usize {
+pub(super) fn scan<const MODE: u8>(bytes: &[u8], value: u8) -> usize {
     const ONES: u64 = 0x0101010101010101;
     const HIGH: u64 = 0x8080808080808080;
     let matches = |b: u8| match MODE {

@@ -277,7 +277,7 @@ fi
 BINARY="$(swift build -c "$BUILD_CONFIG" --scratch-path "$SCRATCH" --show-bin-path)/Fast"
 if [ "$PHANTOM" = 1 ]; then
   symbols="$(nm -gU "$BINARY" | awk '/ _phantom_/ { print $NF }')"
-  for symbol in _phantom_core_recent _phantom_encode _phantom_decode _phantom_reconcile _phantom_compile_filters _phantom_filters_free _phantom_scan _phantom_ring _phantom_status _phantom_csi _phantom_reports_replace _phantom_reports_clear _phantom_clean_title \
+  for symbol in _phantom_core_recent _phantom_encode _phantom_decode _phantom_reconcile _phantom_compile_filters _phantom_filters_free _phantom_scan _phantom_ring _phantom_status _phantom_parser_new _phantom_parser_free _phantom_parser_next _phantom_parser_finish _phantom_sgr _phantom_motion _phantom_wrap_back _phantom_tab_stop _phantom_reports_replace _phantom_reports_clear _phantom_clean_title \
     _phantom_page_name _phantom_page_name_free _phantom_open_pages _phantom_saved_names _phantom_saved_names_free _phantom_saved_matches _phantom_commands \
     _phantom_unicode _phantom_glyphs _phantom_ascii_cells _phantom_put_cells _phantom_text_end _phantom_reflow \
     _phantom_frame_match _phantom_frames_new _phantom_frames_free _phantom_frames_begin _phantom_frames_reply \

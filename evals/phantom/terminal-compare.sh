@@ -31,7 +31,7 @@ if [ "${1:-}" != --skip-build ]; then
             -vfsoverlay "$config" -emit-module -emit-module-path "$dir/SwiftTerm.swiftmodule" \
             -emit-object @"$list" -o "$dir/SwiftTerm.o"
         symbols="$(nm -u "$dir/SwiftTerm.o" | awk '/^_phantom_/ { print $1 }' | sort)"
-        expected="_phantom_csi _phantom_ring _phantom_scan _phantom_status"
+        expected="_phantom_parser_new _phantom_parser_free _phantom_parser_next _phantom_parser_finish _phantom_sgr _phantom_motion _phantom_wrap_back _phantom_tab_stop _phantom_ring _phantom_scan _phantom_status"
         if [ "$mode" = after ] || [ "$reference" != --reference-store ]; then
             expected="$expected _phantom_reports_clear _phantom_reports_free _phantom_reports_new _phantom_reports_replace"
         fi

@@ -5,7 +5,8 @@ import Foundation
 import SwiftTerm
 
 final class Sink: TerminalDelegate {
-    func send(source: Terminal, data: ArraySlice<UInt8>) {}
+    var replies: [UInt8] = []
+    func send(source: Terminal, data: ArraySlice<UInt8>) { replies.append(contentsOf: data) }
 
     // The app retains the most recent published snapshot across writes.
     var latest: [TerminalProgramStatus] = []
@@ -135,16 +136,23 @@ terminal.resize(cols: 123, rows: 24)
 terminal.feed(text: "\u{1b}[3Jright\rleft\u{1b}[K")
 capture("cleared")
 
-// A single complete command takes the native path. Every possible cut
-// also runs through the streaming path, including separators and prefixes.
+// Compare whole commands and every possible cut, including separators
+// and prefixes, against the original dependency.
 let commands = [
     "1;2H", "5;16H", "?25l", "?25h", "2A", "7C", "0K", "3D", "4G", "2J",
     "0;1;3;4;31m", "0;38:2::90:60:240;48;5;127m", "0;38;2;12;34;56m",
     "999999999999999999C", ":1m", "4:3m", "2 q", "1;;4m", "1;2\u{08}m",
+    "1;4:3;38:2::12:330:1;48;2;4;5;6;58:5:42m", "4:4;58;2;75;22;7;5;8m",
+    "92;107;2;1;3;4;5;7;8;9;22;23;24;25;27;28;29m", "38:2:1:2:3;48:5:255m",
+    "31;0;38m", "4:6;38:2:2;49;21m", "4:0;58;5;15;59m",
+    "1B", "2E", "3F", "2I", "1Z", "1;4f", "1d", "4e", "8a", "5\u{60}",
     String(repeating: "0;", count: 23) + "1m",
     String(repeating: "0;", count: 24) + "1m"
 ]
 let fixture = Terminal(delegate: sink, options: TerminalOptions(cols: 40, rows: 8, scrollback: 12))
+// The malformed CSI fixture has parser-specific debug messages. Compare
+// the actual cells, cursor and attributes with release logging settings.
+fixture.silentLog = true
 var runs = 0
 for command in commands {
     let bytes = Array(("\u{1b}[" + command).utf8)
@@ -161,6 +169,54 @@ for command in commands {
     }
 }
 print("frames", runs)
+
+// Real cursor setters clear pending wrap and can update dirty rows.
+// Exercise both reverse wrapping modes, scrolling regions and tab stops.
+do {
+    let term = Terminal(delegate: sink, options: TerminalOptions(cols: 20, rows: 8))
+    let esc = "\u{1b}["
+    for command in [
+        "2;6r", "?69h", "3;16s", "?6h", "1;1H", "70C", "99B", "9F", "12G",
+        "?1045h", "1;1H", "4D", "9999D", "?1045l", "3g", "1;3H", "2I", "2Z",
+        "?6l", "?69l", "r", "?45h", "1;1H", "0m" + String(repeating: "A", count: 22),
+        "5D", "1;20H", "0mB\u{8}", "1D", "2E", "2F"
+    ] {
+        term.feed(text: esc + command)
+        let cursor = term.getCursorLocation()
+        print("position", cursor.x, cursor.y)
+    }
+}
+
+// Feed OSC titles, resume messages, DCS requests and a nested observer
+// one byte at a time, then in a single read. Observe actual replies.
+do {
+    let request = Array("\u{1b}P$qm\u{1b}\\".utf8)
+    let resume = Array("\u{1b}]7577;resume\u{1b}\\".utf8)
+    var stream = Array("\u{1b}]9001;outer ✓".utf8)
+    stream.append(0x9c)
+    stream += resume + request
+    stream += Array("\u{1b}]7577;cancel\u{1b}[3;4HX".utf8)
+    for width in [1, 2, 7, stream.count] {
+        let messages = Sink()
+        let term = Terminal(delegate: messages, options: TerminalOptions(cols: 40, rows: 8))
+        var events: [String] = []
+        term.registerOscHandler(code: 9001) { [weak term] payload in
+            events.append(String(decoding: payload, as: UTF8.self))
+            term?.feed(text: "\u{1b}]9002;nested\u{7}")
+        }
+        for code in [9002, 7577] {
+            term.registerOscHandler(code: code) { events.append(String(decoding: $0, as: UTF8.self)) }
+        }
+        for offset in stride(from: 0, to: stream.count, by: width) {
+            term.feed(buffer: stream[offset..<min(offset + width, stream.count)])
+        }
+        precondition(events == ["outer ✓", "nested", "resume"])
+        precondition(!messages.replies.isEmpty)
+        let cursor = term.getCursorLocation()
+        precondition(cursor.x == 4 && cursor.y == 2)
+        print("stream", width, Data(messages.replies).base64EncodedString())
+    }
+}
 
 let title = Data("Deploy 🧰".utf8).base64EncodedString()
 let reports = [

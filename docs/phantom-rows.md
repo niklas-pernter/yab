@@ -19,10 +19,11 @@ A tab keeps its shell and its native view when it changes position.
 | Moving terminals | Rust selects local terminal tabs and keeps a pair together when both halves move to the same parked workspace. Private tabs, visiting tabs and web pages stay in place. Swift moves the existing sessions between windows. |
 
 The [Phantom terminal overlay](phantom-core.md) lends raw terminal output
-to Rust for byte scans, complete CSI commands and OSC 7501 program status.
+to Rust for [streaming control sequences](phantom-terminal.md), cursor
+movement, styling and OSC 7501 program status.
 The [record index](phantom-reports.md) retains validated status IDs and flags.
 See the [replay checks](phantom-transitions.md).
-SwiftTerm owns the PTY, parser state, cell data and drawing. The status
+SwiftTerm owns the PTY, cell data and drawing. The status
 policy receives numeric process groups and state codes. The OS supplies the
 foreground process group. There is no new daemon or polling thread.
 

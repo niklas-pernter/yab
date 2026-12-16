@@ -37,7 +37,8 @@ are optional.
 
 ## What changes
 
-- Native terminal tabs use SwiftTerm 1.99.6. The package pins are in
+- Native terminal tabs use the [Rust VT parser](phantom-terminal.md) with
+  SwiftTerm 1.99.6. The package pins are in
   `Package.resolved`. Opening a terminal starts a shell under your macOS
   user account. Each tab retains its session when you switch workspaces.
 - The [Rust workspace code](phantom-rows.md) plans tab moves, bulk

@@ -1,18 +1,17 @@
-//! SwiftTerm lends a parser chunk and its fixed parameter slots. Leave the
-//! streaming state machine in charge whenever the input is incomplete.
-use super::{read, write};
+//! Fast path for whole CSI commands and decoding of OSC 7501 status reports.
 
-#[repr(C)]
-#[derive(Default, Debug, PartialEq)]
-pub struct Csi {
-    length: usize,
-    count: usize,
-    intermediate: usize,
-    colons: u64,
-    prefix: bool,
+use super::read;
+
+#[derive(Debug, PartialEq)]
+pub(super) struct Csi {
+    pub(super) length: usize,
+    pub(super) count: usize,
+    pub(super) intermediate: usize,
+    pub(super) colons: u64,
+    pub(super) prefix: bool,
 }
 
-fn csi(bytes: &[u8], values: &mut [isize]) -> Option<Csi> {
+pub(super) fn csi(bytes: &[u8], values: &mut [isize]) -> Option<Csi> {
     if !bytes.starts_with(b"\x1b[") || values.is_empty() {
         return None;
     }
@@ -62,28 +61,6 @@ fn csi(bytes: &[u8], values: &mut [isize]) -> Option<Csi> {
         colons,
         prefix,
     })
-}
-
-/// # Safety
-/// Lend size input bytes and capacity initialized, independent parameter
-/// slots. With a zero length the parser is still at ESC with a single zero.
-#[no_mangle]
-pub unsafe extern "C" fn phantom_csi(
-    input: *const u8,
-    size: usize,
-    parameters: *mut isize,
-    capacity: usize,
-) -> Csi {
-    let values = unsafe { write(parameters, capacity) };
-    match csi(unsafe { read(input, size) }, values) {
-        Some(result) => result,
-        None => {
-            if let Some(first) = values.first_mut() {
-                *first = 0;
-            }
-            Csi::default()
-        }
-    }
 }
 
 // OSC 7501. The host delivers the resulting record and controls its lifetime.
@@ -325,10 +302,7 @@ mod tests {
         let command = b"\x1b[32;1;2m";
         let mut values = [9; 24];
         for cut in 0..command.len() {
-            let got =
-                unsafe { phantom_csi(command.as_ptr(), cut, values.as_mut_ptr(), values.len()) };
-            assert_eq!(got, Csi::default());
-            assert_eq!(values[0], 0);
+            assert!(csi(&command[..cut], &mut values).is_none());
         }
         for bad in [
             b"\x1b[:1m".as_slice(),

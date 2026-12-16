@@ -1,0 +1,62 @@
+# Terminal input in Yab Phantom
+
+The [SwiftTerm overlay](../scripts/phantom-terminal.py) replaces the
+transition table, parser loop and parameter storage in Phantom. It keeps
+the same terminal delegate, PTY and event observers. Other Yab builds
+still use the pinned SwiftTerm sources as shipped.
+
+## From the shell to the screen
+
+1. Each terminal owns a [Rust parser](../Rust/PhantomTabs/src/parser.rs).
+   The [bridge](../scripts/phantom/Parser.swift) lends it a read from the
+   shell. Rust consumes bytes up to the next action. Print and device
+   control string (DCS) runs identify a range in the current input.
+2. Completed CSI commands use the existing decoder. If a command spans
+   reads, the state machine keeps its parameters, separators and prefix.
+   A command can have 24 parameters, each capped at 65,535. An overlong
+   parameter list suppresses dispatch. An overlong DCS header also
+   disconnects any preceding handler.
+3. Swift calls the terminal handler before asking for another event.
+   The handler borrows the Rust parameter slots synchronously. Observer
+   payloads and DCS handlers get owned Swift bytes. A synchronous callback
+   feeding new input uses a separate parser. A reset invalidates the outer
+   stream when it returns, including any outstanding DCS handler.
+4. [Rust](../Rust/PhantomTabs/src/rendition.rs) interprets SGR parameters
+   for styles, palette colors, RGB and underline variants. It distinguishes
+   a colon chain with an optional color space from independent commands
+   separated by semicolons. SwiftTerm interns the resulting attribute.
+5. [Cursor motion](../Rust/PhantomTabs/src/motion.rs) uses the current
+   screen dimensions, margins, scroll region and origin mode. Reverse
+   wrapping queries the host for a wrapped row only when needed. Extended
+   reverse wrapping skips complete cycles through the scroll region.
+   Tabulation walks the stop flags once. The host applies cursor setters
+   to preserve dirty rows and pending wrap behavior.
+
+## Partial strings
+
+The [string parser](../Rust/PhantomTabs/src/parser/body.rs) keeps partial
+OSC and APC payloads in memory across reads. The ordinary string limit is
+65 MiB. The smaller OSC 7501 and 7577 limits are 4,092 and 8,197 bytes
+including their five-byte prefixes. Rust checks those prefixes before
+growing storage for the incoming run. A dropped strict command retains
+up to four tail bytes to distinguish UTF-8 from a C1 terminator. A strict
+command ending in ESC waits for a backslash, even across reads. If another
+command follows instead, its first byte is processed again in escape state.
+
+The terminal releases completed string storage larger than 1 MiB. The
+[agent status index](phantom-reports.md) is separate. Input stays local
+to the terminal. No new service, timer or disk log is involved.
+
+## Compatibility
+
+After building the ordinary Swift test products and Phantom, run
+`evals/phantom/terminal-buffer.sh`. The fixture compares screen contents,
+cursor positions, attributes, device replies and agent records. It uses
+release logging for the deliberately malformed CSI examples because
+the debug parser diagnostics differ. It exercises 521 command splits,
+nested OSC callbacks, interrupted resume commands, scroll margins,
+reverse wrap, tab stops, 2,048 lines of scrollback, resize and both screens.
+
+SwiftTerm still invokes commands, processes keyboard and mouse input,
+performs line feeds and screen edits, stores cells, handles combined
+graphemes and images, and draws the terminal.

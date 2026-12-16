@@ -8,6 +8,7 @@ SCANNER = "77a2df118c98e875cf91e18567c5accb5c48290d648a3c5a8bbaa296282b8777"
 LIST = "4f4e2e1bbf7adbde4b542670b688adad189cedea7519dbf38526fdeab0e03498"
 STATUS = "765d90f28ea6f57d1882f186893754f2b37ae8fd9736e80dc0385967e1e5337a"
 PARSER = "2f44ba4e0fd7bb0b4f3a7f3c46e9bf4c23302098461cce3523bd819403031992"
+CHAR_DATA = "798b9bc42c6684e87f7b4a4e0015bbd2ec873938d2b4bc903694a996e71faea2"
 PARAMETERS = "55f62a4d9203791c48a384c07dc6f9a84d872ac9f2cc380c94a4cb02536f4321"
 
 
@@ -56,42 +57,21 @@ def scanner(source):
 
 
 def parameters(source):
-    # SwiftTerm owns 24 inline Int slots. A rejected fast path restores
-    # the single zero that the normal streaming parser expects at ESC.
-    return "import PhantomTabs\n" + source + """
-extension CsiParameterStorage {
-    @inline(__always)
-    mutating func decodeWhole(_ input: UnsafePointer<UInt8>, count size: Int) -> PhantomCSI {
-        let result = withElements { phantom_csi(input, size, $0, Self.capacity) }
-        count = result.length == 0 ? 1 : result.count
-        return result
-    }
-}
-"""
+    # Rust now owns the slots. Keep SwiftTerm's synchronous parameter view.
+    return source[source.index("/// A read-only view of one sequence"):]
 
 
 def parser(source):
-    i = source.index("    /// The length of the CSI sequence at")
-    j = source.index("    /// True when the tail of an accumulated OSC", i)
-    source = source[:i] + source[j:]
-    i = source.index("                    let length = EscapeSequenceParser.simpleCsiLength(")
-    j = source.index("\n                }\n            case .dcsHook:", i)
-    return "import PhantomTabs\n" + source[:i] + """                    let result = data.withUnsafeBufferPointer { input in
-                        pars.decodeWhole(input.baseAddress!.advanced(by: i), count: input.count - i)
-                    }
-                    if result.length > 0 {
-                        let end = i + result.length - 1
-                        if result.prefix { collect.append(data[i + 2]) }
-                        for index in (i + result.intermediate)..<end { collect.append(data[index]) }
-                        parsColonMask = result.colons
-                        let final = data[end]
-                        if final == 0x6d { _parsColonMask = parsColonMask }
-                        pars.withView { view in
-                            dispatchCsi(code: final, pars: view, collect: collect, terminal)
-                        }
-                        transition = (transition & 0xf0) | ParserState.ground.rawValue
-                        consumed = result.length
-                    }""" + source[j:]
+    # Keep SwiftTerm's handlers and public OSC API. Replace the transition
+    # table, accumulation buffers and parse loop in the pinned source.
+    api = source[source.index("protocol  DcsHandler"):source.index("final class EscapeSequenceParser")]
+    handlers = source[source.index("    /// Signature for a synchronous OSC override"):source.index("    var initialState:")]
+    dispatch = source[source.index("    // MARK: - Dispatch Methods"):source.index("    func reset (_ terminal:")]
+    decimal = source[source.index("    /// Parses a complete decimal value"):]
+    bridge = (Path(__file__).parent / "phantom/Parser.swift").read_text()
+    declaration, methods = bridge.removesuffix("}\n").split("\n", 1)
+    return ("import Foundation\nimport PhantomTabs\ntypealias cstring = [UInt8]\n" +
+            api + declaration + "\n" + handlers + methods + dispatch + decimal)
 
 
 def status(source, reference_store):
@@ -228,6 +208,66 @@ def grid(root):
             for name, text in source.items()}
 
 
+def commands(root, files):
+    # Reuse the same terminal and buffer as the grid integration. Each
+    # replacement targets exactly one method in the hash-checked source.
+    checked(root / "CharData.swift", CHAR_DATA)
+    for name in ("Terminal", "Buffer"):
+        path = name + ".swift"
+        if path not in files:
+            files[path] = "import PhantomTabs\n" + checked(root / path, GRID[name])
+    files["CsiParameters.swift"] = "import PhantomTabs\n" + files["CsiParameters.swift"]
+
+    def method(name, body=None, target="Terminal.swift"):
+        text = files[target]
+        marker = "    func " + name + " "
+        if name == "cmdCharAttributes":
+            marker = "    @inline(__always)\n    private func cmdCharAttributes("
+        if name == "restrictCursor":
+            marker = "    func restrictCursor()"
+        if text.count(marker) != 1:
+            raise ValueError("Ambiguous SwiftTerm method " + name)
+        start = text.index(marker)
+        opening = text.index("{", start)
+        end = text.index("\n    }", opening)
+        if body is None:
+            text = text[:start] + text[end + len("\n    }"):]
+        else:
+            text = text[:opening+1] + "\n        " + body + text[end:]
+        files[target] = text
+
+    for name in ("cmdCharAttributes", "reverseWrapBackward", "restrictCursor", "setCursor"):
+        method(name)
+    for name, code in [
+        ("cmdCursorUp", "A"), ("cmdCursorDown", "B"), ("cmdCursorNextLine", "E"),
+        ("cmdCursorPrecedingLine", "F"), ("cmdCursorCharAbsolute", "G"),
+        ("cmdCharPosAbsolute", "G"), ("cmdHVPosition", "f"), ("cmdVPositionRelative", "e"),
+        ("cmdLinePosAbsolute", "d"), ("cmdHPositionRelative", "a"),
+    ]:
+        method(name, f'moveCursor(UInt8(ascii: "{code}"), pars)')
+    method("cursorForward", 'moveCursor(UInt8(ascii: "C"), count)')
+    method("cursorBackward", 'moveCursor(UInt8(ascii: "D"), count)')
+    method("cmdCarriageReturn", "moveCursor(13)")
+    method("cmdBackspace", """cursorStartsNewGrapheme = true
+        if reverseWrapActive {
+            reverseWrapBackward(count: 1)
+        } else {
+            restrictCursor()
+            cursorBackward(count: 1)
+        }""")
+    method("cmdCursorForwardTab", """cursorStartsNewGrapheme = true
+        guard cols > 1 else { return }
+        buffer.x = buffer.nextTabStop(marginMode: marginMode, count: pars.isEmpty ? 1 : pars[0])""")
+    method("cmdCursorBackwardTab", """cursorStartsNewGrapheme = true
+        buffer.x = buffer.previousTabStop(count: pars.isEmpty ? 1 : pars[0])""")
+    for name in ("nextTabStop", "previousTabStop"):
+        method(name, target="Buffer.swift")
+    bridge = (Path(__file__).parent / "phantom/Commands.swift").read_text()
+    for section in bridge.split("// MARK: ")[1:]:
+        name, code = section.split("\n", 1)
+        files[name + ".swift"] += "\n" + code
+
+
 def prepare(scratch, reference_store=False, reference_grid=False):
     root = scratch.resolve() / "checkouts/SwiftTerm/Sources/SwiftTerm"
     files = {"CircularList.swift": ring(checked(root / "CircularList.swift", LIST)),
@@ -237,6 +277,7 @@ def prepare(scratch, reference_store=False, reference_grid=False):
              "ProgramStatus.swift": status(checked(root / "ProgramStatus.swift", STATUS), reference_store)}
     if not reference_grid:
         files.update(grid(root))
+    commands(root, files)
     digest = hashlib.sha256("".join(files.values()).encode()).hexdigest()[:20]
     folder = scratch.resolve() / "phantom-terminal" / digest
     folder.mkdir(exist_ok=True, parents=True)

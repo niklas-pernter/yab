@@ -347,12 +347,48 @@ size_t phantom_sources(const PhantomSource *, size_t count, size_t *changed);
 size_t phantom_core_after_close(const PhantomCore *, PhantomID leaving, const PhantomID *source,
                                 bool consecutive, bool mail, size_t *slots, size_t capacity);
 
+// Each terminal owns its stream. Input is borrowed for one call. Bytes
+// and parameters in the event are Rust-owned until the next call. Print
+// and DCS runs refer to the last length bytes consumed from the input.
+typedef struct PhantomParser PhantomParser;
+typedef enum {
+    PhantomPending, PhantomPrint, PhantomExecute, PhantomEscape, PhantomControl,
+    PhantomHook, PhantomData, PhantomUnhook, PhantomOsc, PhantomApc, PhantomInvalid
+} PhantomParserAction;
 typedef struct {
-    size_t length, count, intermediate;
+    PhantomParserAction action;
+    uint8_t terminator;
+    bool reset_before, reset_after;
+    intptr_t code;
+    const uint8_t *bytes;
+    size_t length;
+    const intptr_t *parameters;
+    size_t count;
     uint64_t colons;
-    bool prefix;
-} PhantomCSI;
-PhantomCSI phantom_csi(const uint8_t *, size_t size, intptr_t *parameters, size_t capacity);
+} PhantomParserEvent;
+PhantomParser *phantom_parser_new(size_t max_osc);
+void phantom_parser_free(PhantomParser *);
+PhantomParserEvent phantom_parser_next(PhantomParser *, const uint8_t *, size_t size, size_t *position);
+void phantom_parser_finish(PhantomParser *);
+
+// SGR color kind 0 preserves the current value, 1 restores the default,
+// 2 indexes the palette using r, and 3 supplies RGB channels.
+typedef struct { uint8_t kind, r, g, b; } PhantomColor;
+typedef struct {
+    PhantomColor foreground, background, line;
+    uint8_t style, underline;
+} PhantomRendition;
+PhantomRendition phantom_sgr(const intptr_t *, size_t count, uint64_t colons, uint8_t style, uint8_t underline);
+
+typedef struct {
+    intptr_t x, y, cols, rows, left, right, top, bottom;
+    bool margins, origin;
+} PhantomScreen;
+typedef struct { intptr_t x, y; } PhantomPosition;
+typedef bool (*PhantomWrapped)(void *, intptr_t);
+PhantomPosition phantom_motion(PhantomScreen, uint8_t command, intptr_t p, intptr_t q);
+PhantomPosition phantom_wrap_back(PhantomScreen, intptr_t count, bool pending, bool extended, void *, PhantomWrapped);
+intptr_t phantom_tab_stop(const bool *flags, size_t size, intptr_t from, intptr_t edge, intptr_t count, bool forward);
 
 // OSC 7501. Output holds id, app, title, message in order. A negative
 // length denotes an absent optional string. State zero rejects the report.

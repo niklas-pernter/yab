@@ -31,16 +31,15 @@ and returns just the positions whose eligibility changed.
 
 ## Terminal compatibility
 
-The [parser](../Rust/PhantomTabs/src/vt.rs) decodes complete CSI sequences
-directly into SwiftTerm's parameter buffer. Split or unsupported sequences
-go through SwiftTerm's streaming parser. Agent status reports use OSC 7501.
+The [streaming parser](phantom-terminal.md) decodes complete and split
+CSI sequences in Rust. Agent status reports use OSC 7501.
 Rust checks IDs, repeated fields, progress, base64 and UTF-8 before SwiftTerm
 updates an agent's record. The [status index](phantom-reports.md) keeps
 validated IDs and flags for live records.
 
 The [replay](../evals/phantom/terminal-buffer.sh) compares the original and
 Phantom builds of the pinned SwiftTerm dependency. The outputs matched for
-283 cursor and formatting frames, 16 reports and a 2,048-line scrollback
+521 cursor and formatting frames, 16 reports and a 2,048-line scrollback
 replay covering rollover, the alternate screen, trimming, reflow and clear.
 The replay includes sequences split across reads, invalid IDs and malformed
 text. SwiftTerm manages the PTY and drawing. The [grid bridge](phantom-grid.md) now handles bulk cell writes and reflow in Rust.

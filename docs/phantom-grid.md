@@ -8,7 +8,7 @@ SwiftTerm source files must be reviewed before their hashes are updated.
 
 ## Following a print run
 
-1. The existing parser separates text from terminal control sequences.
+1. The [Rust parser](phantom-terminal.md) separates text from control sequences.
    ASCII text can go directly into an initialized row. For mixed text,
    [Rust](../Rust/PhantomTabs/src/grid.rs) reads bytes from the current
    buffer and up to three pending bytes from the preceding read. A split

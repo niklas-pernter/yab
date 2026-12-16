@@ -38,7 +38,7 @@ the existing session files. The core keeps no second on-disk database.
 | --- | --- | --- |
 | Persistent tab state | Current and parked rows, incremental insertions and removals, focus and recency | Tab objects, window lifetime and edits |
 | Switching and activation | Linked and new tab placement, keyboard navigation, activation attempts, close order and Back button availability | Input, permissions, focus, waking and page attachment |
-| [Terminal emulation and scrollback](phantom-grid.md) | Byte scans, complete CSI commands, OSC 7501 reports, UTF-8 print runs, packed writes, trimming, wrap lengths and ring slots | PTY, streaming control parser, cursor and scroll callbacks, combined graphemes, cell storage, images and rendering |
+| [Terminal emulation and scrollback](phantom-grid.md) | [Streaming VT parser](phantom-terminal.md), SGR styles and colors, cursor motion, reverse wrapping, tab stops, OSC 7501 reports, UTF-8 runs, packed writes, trimming, wrap lengths and ring slots | PTY, dispatch to terminal handlers, line feeds, screen edits, combined graphemes, cell storage, images and rendering |
 | Terminal monitoring | Foreground changes, prompt checks, [status indexing and priority](phantom-reports.md), title filtering and timer deduplication | One shared timer, process queries and shell lifetime |
 | [Background tasks](phantom-sleep.md) | Awake-time index, opener lookup, recent tab protection, pending and running probes, cancellation and concurrency limits | Timer delivery, tab references and live page safety checks |
 | [Previews](phantom-frames.md) | Capture attempts, viewport matching, frame ownership, recency, pressure eviction, reduction and residency changes | URL equality, WebKit snapshots, IOSurface operations, scaling and display |
@@ -54,7 +54,8 @@ the existing session files. The core keeps no second on-disk database.
 
 Use the [Phantom build](phantom.md). The Rust crate has no external
 dependencies. The C interface borrows inputs for one synchronous call.
-Rust owns window handles, the frame cache index, terminal status indexes, extension indexes, detached
+Rust owns window handles, the frame cache index, terminal parsers,
+terminal status indexes, extension indexes, detached
 events, download queues, Dock totals, tab search records, bookmark
 prefix indexes, encoded buffers, decoded rows and compiled filter lists until
 Swift releases them. No pointer to an input buffer survives the call.
@@ -63,13 +64,13 @@ writing. A rejected encoding goes through JSONEncoder. Keep the session
 parity test in sync when changing Session.Entry. See [session restoration](phantom-sessions.md)
 for the read fallback, shared windows and recovery checks.
 
-The Phantom builder verifies the SHA-256 hashes of eleven pinned SwiftTerm
+The Phantom builder verifies the SHA-256 hashes of twelve pinned SwiftTerm
 1.99.6 files and generates a Swift compiler file overlay in the scratch
 directory. The dependency checkout stays unchanged. Review the substitutions
 and rerun the replay check before updating the pin. Raw terminal bytes may
-contain sensitive data. Rust borrows each input buffer synchronously. Only
-validated OSC 7501 record IDs and flags persist in the terminal index.
-SwiftTerm continues partial sequences across reads.
+contain sensitive data. Rust borrows each input buffer synchronously and
+retains the partial command state needed across reads. The separate
+status index holds validated OSC 7501 record IDs and flags.
 The [transition checks](phantom-transitions.md) compare the two parsers
 and exercise the same terminal jobs across workspace moves.
 
