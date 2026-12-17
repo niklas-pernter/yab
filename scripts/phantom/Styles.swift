@@ -1,5 +1,14 @@
 // Appended to the pinned Terminal.swift when the Rust cell arena is active.
 extension Terminal {
+    // Rust returns only cached attributes with the current erase background.
+    private func applyOutputPen(_ pen: PhantomPen) {
+        parser._parsColonMask = pen.colons
+        if pen.style != curStyleID {
+            curAttr = cellArena.attribute(for: pen.style)
+            curStyleID = pen.style
+        }
+    }
+
     final func printStyled(_ data: Span<UInt8>, input: UnsafeBufferPointer<UInt8>,
                            position: inout Int, first: PhantomParserEvent,
                            runs: inout [PhantomStyledRun], activeBuffer: inout Buffer) -> Bool {

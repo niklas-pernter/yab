@@ -1369,8 +1369,15 @@ PhantomScrollPlan phantom_scroll(PhantomScreen, PhantomScrollState);
 // Plain line feed with full-width margins, history and a following viewer.
 // A zero count asks the caller to use the general path.
 typedef struct { PhantomRing ring; size_t base; bool recycle; } PhantomScrollFeed;
+typedef struct { uint64_t colons; uint16_t style; uint8_t semantic; } PhantomPen;
+typedef struct { PhantomScrollFeed feed; size_t columns, writes; } PhantomTailRow;
+typedef struct { size_t rows, bytes; PhantomPen pen; } PhantomOutput;
+PhantomOutput phantom_output_plan(PhantomArena *, PhantomScrollState, size_t cols, size_t rows, PhantomPen,
+                                  const intptr_t *params, size_t count, const uint8_t *input, size_t size,
+                                  PhantomTailRow *, size_t capacity);
+bool phantom_output_write(const PhantomArena *, const PhantomCells *, const PhantomTailRow *, size_t count);
 size_t phantom_tail_plan(PhantomScrollState, size_t cols, size_t rows, const PhantomPrintRun *,
-                         size_t count, PhantomScrollFeed *);
+                         size_t count, PhantomTailRow *);
 size_t phantom_tail_write(const PhantomCells *, const PhantomPrintRun *, size_t count,
                           const uint8_t *, size_t size, uint16_t style, uint8_t semantic);
 PhantomScrollFeed phantom_scroll_feed(size_t head, size_t count, size_t capacity, size_t base,
@@ -1386,9 +1393,9 @@ typedef struct {
     size_t start, end, changes;
     bool edge, wrap, mode, following, refresh;
 } PhantomErased;
-typedef struct { PhantomErased edit; size_t consumed, x; bool pending; } PhantomRedraw;
+typedef struct { PhantomErased edit; size_t consumed, x; bool pending; PhantomPen pen; } PhantomRedraw;
 PhantomRedraw phantom_redraw(PhantomCells, PhantomScreen, intptr_t row, uint8_t first,
-                             intptr_t p, intptr_t q, uint64_t blank, uint16_t style, uint8_t semantic,
+                             intptr_t p, intptr_t q, uint64_t blank, const PhantomArena *, PhantomPen,
                              const uint8_t *suffix, size_t size);
 typedef struct { PhantomCells page; PhantomErased edit; } PhantomEraseRow;
 typedef struct {

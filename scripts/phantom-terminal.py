@@ -453,6 +453,14 @@ def commands(root, files, reference_screen, reference_scroll):
             "                case PhantomControl:\n",
             "                case PhantomControl:\n"
             "                    if terminal.redraw(event, input: input, position: &position) { break }\n", 1)
+        if not reference_scroll:
+            parser = files["EscapeSequenceParser.swift"]
+            for action in ("PhantomPrint", "PhantomControl"):
+                label = f"                case {action}:\n"
+                guard = "" if action == "PhantomPrint" else "event.code == 0x6d && event.length == 0, "
+                parser = parser.replace(label, label +
+                    f"                    if {guard}terminal.printRichTail(event, input: input, position: &position) {{ break }}\n", 1)
+            files["EscapeSequenceParser.swift"] = parser
     output(files, use_screen, use_screen and not reference_scroll)
     bridge = (Path(__file__).parent / "phantom/Commands.swift").read_text()
     for section in bridge.split("// MARK: ")[1:]:

@@ -303,7 +303,7 @@ pub(super) fn styled_cells(
 // ending between a head and tail erases the orphaned tail. Preserve
 // background, style, protection, hyperlink and OSC 133 semantic bits.
 #[inline]
-fn repair(row: &mut [u64], start: usize, end: usize) {
+pub(super) fn repair(row: &mut [u64], start: usize, end: usize) {
     if start > 0 && row[start] & WIDTH == TAIL {
         row[start - 1] &= BLANK;
     }
@@ -451,12 +451,17 @@ pub unsafe extern "C" fn phantom_reflow(
 }
 
 #[cfg(test)]
+pub(super) fn test_unicode() {
+    TABLES.get_or_init(tests::tables);
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     // Unicode tables in the production process are lent by SwiftTerm. The
     // miniature fixture includes narrow, wide, combining and control values.
-    fn tables() -> Unicode {
+    pub(super) fn tables() -> Unicode {
         let mut wi = [0; PAGES];
         let mut bi = [0; PAGES];
         wi[0x4e] = 1;

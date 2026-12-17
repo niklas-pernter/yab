@@ -1,8 +1,10 @@
 //! VT erasure and rectangular operations. Pages remain under the terminal
 //! lock. The host applies image, bidi, wrap and damage metadata after edits.
+use super::arena::Arena;
 use super::cells::{seam, Cells};
 use super::grid::BLANK;
 use super::motion::Screen;
+use super::output::{self, Pen};
 use super::{read, write};
 
 const PROTECTED: u64 = 1 << 44;
@@ -93,6 +95,7 @@ pub struct Redraw {
     consumed: usize,
     x: usize,
     pending: bool,
+    pen: Pen,
 }
 
 // A progress line often arrives as CUP, EL and a replacement string.
@@ -109,13 +112,13 @@ pub unsafe extern "C" fn phantom_redraw(
     p: isize,
     q: isize,
     blank: u64,
-    style: u16,
-    semantic: u8,
+    arena: &Arena,
+    pen: Pen,
     suffix: *const u8,
     size: usize,
 ) -> Redraw {
     let miss = Redraw::default();
-    if s.margins || s.cols <= 0 || s.cols as usize > page.count || semantic >= 7 {
+    if s.margins || s.cols <= 0 || s.cols as usize > page.count || pen.semantic >= 7 {
         return miss;
     }
     let input = unsafe { read(suffix, size) };
@@ -138,19 +141,17 @@ pub unsafe extern "C" fn phantom_redraw(
             }
             if input.starts_with(b"\x1b[") {
                 let mut args = [0];
-                let Some(seq) = super::vt::csi(input, &mut args) else {
-                    return miss;
-                };
-                let op = input[seq.length - 1];
-                if seq.prefix
-                    || seq.colons != 0
-                    || seq.intermediate + 1 != seq.length
-                    || !matches!(op, b'K' | b'X')
-                {
-                    return miss;
+                if let Some(seq) = super::vt::csi(input, &mut args) {
+                    let op = input[seq.length - 1];
+                    if !seq.prefix
+                        && seq.colons == 0
+                        && seq.intermediate + 1 == seq.length
+                        && matches!(op, b'K' | b'X')
+                    {
+                        clear = Some((op, args[0]));
+                        skip = seq.length;
+                    }
                 }
-                clear = Some((op, args[0]));
-                skip = seq.length;
             }
             cursor.x
         }
@@ -163,9 +164,33 @@ pub unsafe extern "C" fn phantom_redraw(
     let room = cols - x;
     let text = &input[skip..];
     let (n, ascii) = super::stream::print_span(&text[..text.len().min(room + 1)]);
-    if n == 0 || n > room || n != ascii {
+    if ascii > room {
         return miss;
     }
+    let mut scratch;
+    let (line, composed) = if n > 0 && n == ascii && !text[n..].starts_with(b"\x1b[") {
+        (
+            output::Line {
+                bytes: n,
+                columns: n,
+                writes: 1,
+                pen,
+            },
+            None,
+        )
+    } else {
+        scratch = [0u64; output::MAX_COLUMNS];
+        let width = room.min(scratch.len());
+        let fresh = x == 0 || !matches!(first, b'K' | b'X');
+        let Some(line) = output::compose(arena, pen, text, &mut scratch[..width], fresh) else {
+            return miss;
+        };
+        if line.columns == 0 {
+            return miss;
+        }
+        let cells = &scratch[..line.columns];
+        (line, Some(cells))
+    };
     let mut edit = if let Some((op, count)) = clear {
         unsafe { phantom_erase_line(page, cols, x, op, count, false, false, blank) }
     } else {
@@ -174,15 +199,20 @@ pub unsafe extern "C" fn phantom_redraw(
             ..Erased::default()
         }
     };
-    let bits = (u64::from(style) << 26) | (u64::from(semantic) << 61);
-    super::grid::ascii_cells(unsafe { write(page.base, page.count) }, x, &text[..n], bits);
-    edit.end = edit.end.max(x + n);
-    edit.changes += 1;
+    let cells = unsafe { write(page.base, page.count) };
+    if let Some(composed) = composed {
+        output::commit(cells, x, composed);
+    } else {
+        super::grid::ascii_cells(cells, x, &text[..n], pen.bits());
+    }
+    edit.end = edit.end.max(x + line.columns);
+    edit.changes += line.writes;
     Redraw {
         edit,
-        consumed: skip + n,
-        x: (x + n).min(cols - 1),
-        pending: n == room,
+        consumed: skip + line.bytes,
+        x: (x + line.columns).min(cols - 1),
+        pending: line.columns == room,
+        pen: line.pen,
     }
 }
 
@@ -475,6 +505,7 @@ mod tests {
             margins: false,
             ..screen()
         };
+        let arena = Arena::new(10, 1);
         let run = |row: &mut [u64], bytes: &[u8]| unsafe {
             phantom_redraw(
                 page(row),
@@ -484,8 +515,12 @@ mod tests {
                 3,
                 2,
                 0,
-                7,
-                2,
+                &arena,
+                Pen {
+                    style: 7,
+                    semantic: 2,
+                    ..Pen::default()
+                },
                 bytes.as_ptr(),
                 bytes.len(),
             )
@@ -507,6 +542,56 @@ mod tests {
         assert!(ok.edit.edge && ok.edit.refresh);
         assert_eq!(row[0], 0);
         assert_eq!(row[1], (2 << 61) | (7 << 26) | (u64::from(b'h') << 2));
+    }
+
+    #[test]
+    fn colored_progress_redraw_is_atomic_and_resumes_at_the_next_control() {
+        crate::grid::test_unicode();
+        let mut arena = Arena::new(10, 1);
+        assert_eq!(
+            crate::arena::phantom_arena_style(&mut arena, 0x0200_0001, 0),
+            1
+        );
+        let s = Screen {
+            margins: false,
+            ..screen()
+        };
+        let run = |row: &mut [u64], text: &[u8]| unsafe {
+            phantom_redraw(
+                page(row),
+                s,
+                2,
+                b'H',
+                3,
+                2,
+                0,
+                &arena,
+                Pen::default(),
+                text.as_ptr(),
+                text.len(),
+            )
+        };
+        let mut row = [84; 6];
+        for text in [
+            &b"\x1b[2K\x1b[31mnew\xc3"[..],
+            "\x1b[2K\x1b[31m1234中".as_bytes(),
+            "\x1b[2K\x1b[31me\u{301}".as_bytes(),
+            b"\x1b[2K\x1b[32muncached",
+        ] {
+            assert_eq!(run(&mut row, text).consumed, 0);
+            assert_eq!(row, [84; 6]);
+        }
+        let text = "\x1b[2K\x1b[31m中\x1b[0m ok\x1b[2G".as_bytes();
+        let hit = run(&mut row, text);
+        assert_eq!(&text[hit.consumed..], b"\x1b[2G");
+        assert_eq!(
+            (hit.x, hit.pending, hit.pen.style, hit.edit.changes),
+            (5, true, 0, 3)
+        );
+        assert_eq!((row[1] >> 26) & 65535, 1);
+        assert_eq!(row[5], u64::from(b'k') << 2);
+        let update = run(&mut row, b"\x1b[31mx");
+        assert_eq!((update.consumed, update.pen.style), (6, 1));
     }
 
     #[test]

@@ -104,17 +104,26 @@ use the existing decoding paths. Rust accounts for a carriage return
 before checking whether the cursor is inside the scrolling margins.
 SwiftTerm continues to update the scrollback and shell prompt marks.
 
-At the bottom of a full-width screen, Rust plans a batch of ASCII rows
-ending in CRLF. Swift installs or recycles the native line objects, then
-Rust writes their cells together. The batch ends before any borrowed row
-could be recycled again. Selection, scrollback reading, prompt marks that
+At the bottom of a full-width screen, Rust batches complete CRLF rows.
+Plain ASCII uses the parser's descriptors directly. For colored and Unicode
+logs, the [line composer](../Rust/PhantomTabs/src/output.rs) stages up to
+32 rows of at most 512 columns in the terminal's live arena. It carries
+cached styles across line breaks and only publishes the style at the last
+accepted break. Partial lines stay with the parser. Render snapshots never
+copy this scratch space.
+
+Swift installs or recycles the native line objects, then Rust writes the
+cells together. The batch ends before any borrowed row could be recycled
+again. Selection, scrollback reading, prompt marks that
 need stamping, images, links and special input modes retain the individual
 line path. Scroll notifications are delivered after parsing.
 
 The [redraw handler](../Rust/PhantomTabs/src/erase.rs) can combine cursor
-positioning, a line erase and replacement text in one row edit. A partial
-command, unsupported mode, non-ASCII run or wrap falls back before the
-first cell changes. Frame preparation compares a rewritten row with its
+positioning, a line erase and several colored text spans in one row edit.
+It uses the same composer to validate character widths before erasing.
+Incomplete scalars, possible grapheme joins and wraps stay with SwiftTerm.
+An unsupported escape ends the edit before that command.
+Frame preparation compares a rewritten row with its
 snapshot using the same arena, metadata and packed cells. A standalone
 line with identical contents keeps its revision. A change in wrapping
 restores paragraph-wide layout checks, including offscreen neighbors.
@@ -122,7 +131,7 @@ restores paragraph-wide layout checks, including offscreen neighbors.
 For colored output, the [style planner](../Rust/PhantomTabs/src/styled.rs)
 looks ahead through up to 32 consecutive SGR commands and their text.
 It resolves existing style IDs in the live arena. A new style, a changed
-background or a different control returns to ordinary dispatch. For ASCII
+background or a different control returns to ordinary dispatch. For styled
 text that fits on one line, the [row writer](../Rust/PhantomTabs/src/styled_row.rs)
 commits several cached styles during one exclusive borrow. It preserves
 wide character boundaries and counts each nonempty write. A wrap, an
@@ -156,12 +165,12 @@ the debug parser diagnostics differ. It exercises 521 command splits,
 nested OSC callbacks, interrupted resume commands, scroll margins,
 reverse wrap, tab stops, 2,048 lines of scrollback, resize and both screens.
 
-For signed build 202612161015 the replay output matched the ordinary build
-byte for byte, including 16 status reports, 274 status checkpoints, 554
-grid checks, eight resizes, 28 character edit frames and 96 screen
-snapshots plus 48 output cases. This replay uses synthetic terminal input.
-The [CPU comparison](phantom-grid.md#output-batching-on-december-16-2026)
-measures the terminal as it consumes those kinds of commands.
+For Phantom build 202612171450 the replay output matched the ordinary
+build byte for byte. It covered 138 output cases, 1,152 scroll checks,
+16 status reports, 274 status checkpoints, 554 grid checks, eight resizes,
+28 character edit frames and 96 screen snapshots. The fixture uses
+synthetic terminal input. The [earlier CPU comparison](phantom-grid.md#output-batching-on-december-16-2026)
+predates the colored scrollback and redraw changes.
 
 SwiftTerm still invokes commands, processes keyboard and mouse input,
 delivers scroll notifications, tracks prompt marks, segments combined characters,

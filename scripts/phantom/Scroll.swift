@@ -55,12 +55,36 @@ extension BufferLine {
 
 // MARK: Terminal
 extension Terminal {
+    // Ground-state print events borrow their entire input. For a leading
+    // SGR, the parser has already consumed the command and lends its args.
+    final func printRichTail(_ event: PhantomParserEvent, input: UnsafeBufferPointer<UInt8>,
+                             position: inout Int) -> Bool {
+        let b = _buffer
+        guard b.y == _rows - 1, b.x == 0 else { return false }
+        var start = position
+        if event.action == PhantomPrint {
+            guard event.count > 0, let runs = event.runs else { return false }
+            let first = runs[0]
+            // Prefer the existing descriptor-only path for plain logs.
+            if first.ending == 1 || (first.ending == 0 && position == input.count) { return false }
+            if first.ending == 2, event.count > 1, first.length == first.ascii,
+               runs[1].ending == 2, runs[1].length == runs[1].ascii { return false }
+            start -= event.length
+        }
+        guard input.count - start >= 4 else { return false }
+        let batch = printTail(b, runs: UnsafeBufferPointer(start: nil, count: 0),
+                              input: UnsafeBufferPointer(rebasing: input[start...]), rich: event)
+        guard batch.rows > 0 else { return false }
+        position = start + batch.bytes
+        return true
+    }
+
     /// CRLF output at the bottom of the normal screen. No scroll delegate
     /// can run until parseDepth drops to zero. Swift owns the ring's row
     /// objects, Rust plans the changes and fills the resulting cell pages.
     private func printTail(_ b: borrowing Buffer, runs: UnsafeBufferPointer<PhantomPrintRun>,
-                           input: UnsafeBufferPointer<UInt8>) -> (rows: Int, bytes: Int) {
-        guard runs.count >= 2, !marginMode, b.cols == _cols, b.x == 0, !b.pendingWrap, b.y == _rows - 1,
+                           input: UnsafeBufferPointer<UInt8>, rich: PhantomParserEvent? = nil) -> (rows: Int, bytes: Int) {
+        guard runs.count >= 2 || rich != nil, !marginMode, b.cols == _cols, b.x == 0, !b.pendingWrap, b.y == _rows - 1,
               b.scrollTop == 0, b.scrollBottom == b.y, b.hasScrollback, parseDepth > 0,
               !userScrolling, !hasKittyPlacements, activeSelectionCount == 0,
               b.allowsBulkInsert, charset == nil, activeHyperlink == nil,
@@ -74,10 +98,27 @@ extension Terminal {
                                        base: b.yBase, display: b.yDisp, history: true, reading: false,
                                        selecting: false, images: false)
         let semantic = CellArena.semanticContentCode(for: b.semanticContent)
-        return withUnsafeTemporaryAllocation(of: PhantomScrollFeed.self, capacity: runs.count) { feeds in
-            feeds.initialize(repeating: PhantomScrollFeed())
-            let n = phantom_tail_plan(state, _cols, _rows, runs.baseAddress, runs.count, feeds.baseAddress)
-            guard n >= 2, semantic < 7 else { return (0, 0) }
+        guard semantic < 7 else { return (0, 0) }
+        let capacity = rich == nil ? runs.count : 32
+        return withUnsafeTemporaryAllocation(of: PhantomTailRow.self, capacity: capacity) { feeds in
+            feeds.initialize(repeating: PhantomTailRow())
+            let batch: PhantomOutput?
+            let n: Int
+            if let rich {
+                guard Terminal.phantomTables else { return (0, 0) }
+                let sgr = rich.action == PhantomControl
+                let pen = PhantomPen(colons: sgr ? rich.colons : parser._parsColonMask,
+                                     style: curStyleID, semantic: semantic)
+                let result = phantom_output_plan(cellArena.raw, state, _cols, _rows, pen,
+                                                 sgr ? rich.parameters : nil, sgr ? rich.count : 0,
+                                                 input.baseAddress, input.count, feeds.baseAddress, capacity)
+                n = result.rows
+                batch = result
+            } else {
+                n = phantom_tail_plan(state, _cols, _rows, runs.baseAddress, runs.count, feeds.baseAddress)
+                batch = nil
+            }
+            guard n >= 2 else { return (0, 0) }
             // At resize boundaries the oldest history rows can still have
             // their former width. Check every reused destination before
             // changing the first ring slot. The last feed leaves a blank.
@@ -93,14 +134,14 @@ extension Terminal {
                 var expected = 0
                 for i in 0..<n {
                     let line = lines[lines.count - 1]
-                    let length = runs[i].length
+                    let length = feeds[i].columns
                     pages.initializeElement(at: i, to: line.erasePage)
                     if length > 0 {
                         b.clearTextOverwrittenImagesFromLine(line)
-                        line.shiftedColumns(from: 0, through: length - 1, steps: 1)
+                        line.shiftedColumns(from: 0, through: length - 1, steps: feeds[i].writes)
                     }
                     expected += length + 2
-                    let plan = feeds[i]
+                    let plan = feeds[i].feed
                     if plan.recycle {
                         lines.recycleForScroll(plan.ring, owner: b, fill: currentEraseBlankCell,
                                                wrap: .none, bidi: _currentBidiState)
@@ -111,10 +152,17 @@ extension Terminal {
                         lines.appendForScroll(plan.ring, line: blank)
                     }
                 }
-                let used = phantom_tail_write(pages.baseAddress, runs.baseAddress, n,
+                let used: Int
+                if let batch {
+                    precondition(phantom_output_write(cellArena.raw, pages.baseAddress, feeds.baseAddress, n))
+                    applyOutputPen(batch.pen)
+                    used = batch.bytes
+                } else {
+                    used = phantom_tail_write(pages.baseAddress, runs.baseAddress, n,
                                               input.baseAddress, input.count, curStyleID, semantic)
-                precondition(used == expected)
-                b.yBase = feeds[n - 1].base
+                    precondition(used == expected)
+                }
+                b.yBase = feeds[n - 1].feed.base
                 b.yDisp = b.yBase
                 if recycled > 0 {
                     b.linesTop += recycled

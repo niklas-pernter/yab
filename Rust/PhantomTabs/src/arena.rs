@@ -31,6 +31,8 @@ fn cache_slot(key: Key) -> usize {
 }
 
 pub struct Arena {
+    // Scratch for the parser's current batch. Render snapshots never copy it.
+    pub(super) output: Vec<u64>,
     identity: Arc<()>,
     source: Option<Arc<()>>,
     index: Option<Index>,
@@ -48,6 +50,7 @@ impl Arena {
             identity: Arc::new(()),
             source: None,
             index: Some(Index::default()),
+            output: Vec::new(),
             styles: 0,
             blinking: Vec::new(),
             style_limit: styles.min(u16::MAX as usize),
@@ -61,6 +64,7 @@ impl Arena {
             identity: Arc::new(()),
             source: Some(self.identity.clone()),
             index: None,
+            output: Vec::new(),
             styles: self.styles,
             blinking: self.blinking.clone(),
             style_limit: self.style_limit,

@@ -33,6 +33,7 @@ mod media_polls;
 mod motion;
 mod navigation;
 mod offers;
+mod output;
 mod page_activation;
 mod page_recovery;
 mod page_updates;

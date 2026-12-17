@@ -45,11 +45,10 @@ extension Terminal {
         }
         let next = input[position]
         if next == 27 {
-            guard event.code != 75, event.code != 88,
-                  position + 2 < input.count, input[position + 1] == 91 else { return false }
+            guard position + 2 < input.count, input[position + 1] == 91 else { return false }
             let final = input[position + 2]
-            guard final == 75 || final == 88 || (48...57).contains(final) else { return false }
-        } else if !(32..<128).contains(next) {
+            guard final == 75 || final == 88 || final == 109 || final == 59 || (48...57).contains(final) else { return false }
+        } else if next < 32 {
             return false
         }
         guard !marginMode, charset == nil, activeHyperlink == nil,
@@ -65,11 +64,14 @@ extension Terminal {
         guard index >= 0, index < b.lines.count else { return false }
         let line = b.lines[index]
         guard line.images == nil, line.cellArena === cellArena else { return false }
+        guard Terminal.phantomTables else { return false }
+        let pen = PhantomPen(colons: parser._parsColonMask, style: curStyleID,
+                             semantic: CellArena.semanticContentCode(for: b.semanticContent))
         let result = phantom_redraw(line.erasePage, screen(b), y, UInt8(event.code), p, q,
-                                    currentEraseBlankCell.rawValue, curStyleID,
-                                    CellArena.semanticContentCode(for: b.semanticContent),
+                                    currentEraseBlankCell.rawValue, cellArena.raw, pen,
                                     input.baseAddress!.advanced(by: position), input.count - position)
         guard result.consumed != 0 else { return false }
+        applyOutputPen(result.pen)
         line.recordErase(result.edit)
         if result.edit.edge { b.resetScreenEdgeWrap(after: index) }
         if event.code == 72 {

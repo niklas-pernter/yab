@@ -1,7 +1,7 @@
 // The overlay keeps SwiftTerm's pinned PackedCell conversions and native
 // Attribute values. Rust owns identifier assignment and all row allocations.
 final class CellArena {
-    fileprivate let raw: OpaquePointer
+    let raw: OpaquePointer
     private var attributes: ContiguousArray<Attribute> = [CharData.defaultAttr]
     let attributeLimit: Int
     let graphemeLimit: Int

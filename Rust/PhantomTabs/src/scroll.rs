@@ -1,8 +1,10 @@
 //! Scrollback changes for LF, automatic wraps, IND and CSI S. All row
 //! coordinates in the result refer to the pre-scroll buffer except insert,
 //! which is the target in the ring after the append and possible eviction.
+use crate::arena::Arena;
 use crate::cells::Cells;
 use crate::motion::Screen;
+use crate::output::{self, Pen};
 use crate::stream::{phantom_ring, Ring};
 use crate::{read, write};
 
@@ -49,6 +51,40 @@ pub struct Feed {
     recycle: bool,
 }
 
+#[repr(C)]
+#[derive(Default)]
+pub struct TailRow {
+    feed: Feed,
+    columns: usize,
+    writes: usize,
+}
+
+impl State {
+    fn can_batch(&self, cols: usize, rows: usize) -> bool {
+        rows > 0 && cols > 0 && self.history && !self.reading && !self.selecting && !self.images
+    }
+
+    fn next_feed(&mut self, rows: usize) -> Option<Feed> {
+        let next = phantom_scroll_feed(
+            self.head,
+            self.count,
+            self.capacity,
+            self.base,
+            rows - 1,
+            rows,
+            0,
+            rows - 1,
+        );
+        if next.ring.count == 0 {
+            return None;
+        }
+        self.head = next.ring.head;
+        self.count = next.ring.count;
+        self.base = next.base;
+        Some(next)
+    }
+}
+
 /// Plan a complete prefix of plain CRLF rows in one pass. Leave at least
 /// one slot between the original cursor and the end of the batch so no
 /// row can be recycled before its text is committed.
@@ -61,10 +97,9 @@ pub unsafe extern "C" fn phantom_tail_plan(
     rows: usize,
     runs: *const super::parser::PrintRun,
     count: usize,
-    feeds: *mut Feed,
+    feeds: *mut TailRow,
 ) -> usize {
-    if rows == 0 || cols == 0 || !state.history || state.reading || state.selecting || state.images
-    {
+    if !state.can_batch(cols, rows) {
         return 0;
     }
     let mut used = 0;
@@ -76,23 +111,14 @@ pub unsafe extern "C" fn phantom_tail_plan(
         if run.ending != 2 || run.ascii != run.length || run.length > cols {
             break;
         }
-        let next = phantom_scroll_feed(
-            state.head,
-            state.count,
-            state.capacity,
-            state.base,
-            rows - 1,
-            rows,
-            0,
-            rows - 1,
-        );
-        if next.ring.count == 0 {
+        let Some(feed) = state.next_feed(rows) else {
             break;
-        }
-        state.head = next.ring.head;
-        state.count = next.ring.count;
-        state.base = next.base;
-        plans[used] = next;
+        };
+        plans[used] = TailRow {
+            feed,
+            columns: run.length,
+            writes: usize::from(run.length != 0),
+        };
         used += 1;
     }
     used
@@ -141,6 +167,129 @@ pub unsafe extern "C" fn phantom_tail_write(
         offset = end + 2;
     }
     offset
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct Output {
+    rows: usize,
+    bytes: usize,
+    pen: Pen,
+}
+
+// The parser already consumed the initial SGR, if any. All other commands
+// are speculative until a CRLF is reached. A rejected row cannot leak its
+// style into the committed prefix. The parser resumes at the first miss.
+/// # Safety
+/// Borrow the live arena exclusively and lend disjoint parameters, bytes
+/// and writable row descriptors. Commit under the same terminal lock.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_output_plan(
+    arena: &mut Arena,
+    mut state: State,
+    cols: usize,
+    rows: usize,
+    mut pen: Pen,
+    params: *const isize,
+    count: usize,
+    input: *const u8,
+    size: usize,
+    feeds: *mut TailRow,
+    capacity: usize,
+) -> Output {
+    let limit = capacity.min(32).min(state.capacity.saturating_sub(1));
+    if limit < 2 || size < 4 || pen.semantic >= 7 || count > 24 || !state.can_batch(cols, rows) {
+        return Output::default();
+    }
+    if count != 0 {
+        let Some(first) = pen.change(arena, unsafe { read(params, count) }, pen.colons) else {
+            return Output::default();
+        };
+        pen = first;
+    }
+    // Avoid decoding lone prompts and short interactive updates twice.
+    let bytes = unsafe { read(input, size.min(65536)) };
+    if bytes
+        .iter()
+        .take(4096)
+        .filter(|&&v| v == b'\n')
+        .nth(1)
+        .is_none()
+    {
+        return Output::default();
+    }
+    let mut result = Output {
+        pen,
+        ..Output::default()
+    };
+    let mut cells = std::mem::take(&mut arena.output);
+    cells.clear();
+    let width = cols.min(output::MAX_COLUMNS);
+    let mut used = 0;
+    for slot in unsafe { write(feeds, limit) } {
+        cells.resize(used + width, 0);
+        let tail = &bytes[result.bytes..];
+        let Some(line) = output::compose(arena, result.pen, tail, &mut cells[used..], true) else {
+            break;
+        };
+        if !tail[line.bytes..].starts_with(b"\r\n") {
+            break;
+        }
+        let Some(feed) = state.next_feed(rows) else {
+            break;
+        };
+        *slot = TailRow {
+            feed,
+            columns: line.columns,
+            writes: line.writes,
+        };
+        used += line.columns;
+        result.rows += 1;
+        result.bytes += line.bytes + 2;
+        result.pen = line.pen;
+    }
+    cells.truncate(used);
+    arena.output = cells;
+    if result.rows >= 2 {
+        result
+    } else {
+        Output::default()
+    }
+}
+
+/// # Safety
+/// Lend the accepted descriptors from the last output plan and exclusive
+/// page storage for each. No parser calls or observers may intervene.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_output_write(
+    arena: &Arena,
+    pages: *const Cells,
+    feeds: *const TailRow,
+    count: usize,
+) -> bool {
+    if !(2..=32).contains(&count) {
+        return false;
+    }
+    let pairs = unsafe { read(pages, count) }
+        .iter()
+        .zip(unsafe { read(feeds, count) });
+    let mut total = 0;
+    for (page, row) in pairs.clone() {
+        if row.columns > page.count || row.columns > output::MAX_COLUMNS {
+            return false;
+        }
+        total += row.columns;
+    }
+    if total != arena.output.len() {
+        return false;
+    }
+    let mut cells = arena.output.as_slice();
+    for (page, row) in pairs {
+        let (line, remaining) = cells.split_at(row.columns);
+        output::commit(unsafe { write(page.base, page.count) }, 0, line);
+        cells = remaining;
+    }
+    true
 }
 
 // The hot LF/CRLF path needs neither a cursor plan nor the full region
@@ -280,7 +429,7 @@ mod tests {
             history: true,
             ..State::default()
         };
-        let mut plans: [Feed; 5] = std::array::from_fn(|_| Feed::default());
+        let mut plans: [TailRow; 5] = std::array::from_fn(|_| TailRow::default());
         let mut runs = [PrintRun {
             length: 1,
             ascii: 1,
@@ -289,8 +438,8 @@ mod tests {
         let n =
             unsafe { phantom_tail_plan(s, 5, 3, runs.as_ptr(), runs.len(), plans.as_mut_ptr()) };
         assert_eq!(n, 3);
-        assert!(!plans[0].recycle && plans[1].recycle && plans[2].recycle);
-        assert_eq!((plans[2].base, plans[2].ring.head), (1, 2));
+        assert!(!plans[0].feed.recycle && plans[1].feed.recycle && plans[2].feed.recycle);
+        assert_eq!((plans[2].feed.base, plans[2].feed.ring.head), (1, 2));
         let mut data = [[0u64; 5]; 3];
         let pages = data.each_mut().map(|row| Cells {
             base: row.as_mut_ptr(),
@@ -332,6 +481,82 @@ mod tests {
             },
             0
         );
+    }
+
+    #[test]
+    fn styled_tail_keeps_the_pen_and_ring_at_the_last_complete_row() {
+        crate::grid::test_unicode();
+        let mut arena = Arena::new(10, 1);
+        assert_eq!(
+            crate::arena::phantom_arena_style(&mut arena, 0x0200_0001, 0),
+            1
+        );
+        let s = State {
+            count: 3,
+            capacity: 5,
+            history: true,
+            ..State::default()
+        };
+        let mut plans: [TailRow; 8] = std::array::from_fn(|_| TailRow::default());
+        let params = [31];
+        let mut plan = |arena: &mut Arena, state, text: &[u8]| unsafe {
+            phantom_output_plan(
+                arena,
+                state,
+                5,
+                3,
+                Pen::default(),
+                params.as_ptr(),
+                1,
+                text.as_ptr(),
+                text.len(),
+                plans.as_mut_ptr(),
+                plans.len(),
+            )
+        };
+        for bytes in [
+            &b"x\r\n\x1b[44mnext\r\n"[..],
+            b"x\r\n123456\r\n",
+            b"x\r\n\xe2\x82\r\n",
+            b"x\r\n\x1b[32mnext\r\n",
+        ] {
+            assert_eq!(plan(&mut arena, s, bytes).rows, 0);
+        }
+        let text = "a中\x1b[0mb\r\n\r\n\x1b[31m✓\r\n\x1b[0mend".as_bytes();
+        assert_eq!(
+            plan(
+                &mut arena,
+                State {
+                    selecting: true,
+                    ..s
+                },
+                text
+            )
+            .rows,
+            0
+        );
+        let result = plan(&mut arena, s, text);
+        assert_eq!((result.rows, result.pen.style), (3, 1));
+        assert_eq!(&text[result.bytes..], b"\x1b[0mend");
+        assert_eq!(
+            (plans[0].columns, plans[0].writes, plans[1].columns),
+            (4, 2, 0)
+        );
+        assert!(plans[2].feed.recycle);
+        let mut data = [[84u64; 5]; 3];
+        let mut pages = data.each_mut().map(|row| Cells {
+            base: row.as_mut_ptr(),
+            count: row.len(),
+        });
+        pages[2].count = 0;
+        assert!(!unsafe { phantom_output_write(&arena, pages.as_ptr(), plans.as_ptr(), 3) });
+        assert_eq!(data, [[84u64; 5]; 3]);
+        pages[2].count = 5;
+        assert!(unsafe { phantom_output_write(&arena, pages.as_ptr(), plans.as_ptr(), 3) });
+        assert_eq!(data[0][0], (1 << 26) | (u64::from(b'a') << 2));
+        assert_eq!(data[0][3], u64::from(b'b') << 2);
+        assert_eq!(data[1], [84; 5]);
+        assert_eq!(data[2][0], (1 << 26) | (('✓' as u64) << 2));
     }
 
     fn screen() -> Screen {

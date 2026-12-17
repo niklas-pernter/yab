@@ -299,7 +299,7 @@ if [ "$PHANTOM" = 1 ]; then
     _phantom_core_picks _phantom_core_range _phantom_core_bulk _phantom_tidy_answer _phantom_tidy_plan \
     _phantom_watch _phantom_watch_delay _phantom_program _phantom_terminal_publish _phantom_terminal_take _phantom_motion_run \
     _phantom_reports_find _phantom_workspace_asks \
-    _phantom_redraw _phantom_tail_plan _phantom_tail_write _phantom_same_row \
+    _phantom_redraw _phantom_output_plan _phantom_output_write _phantom_tail_plan _phantom_tail_write _phantom_same_row \
     _phantom_page_probe _phantom_caption_delay \
     _phantom_undo_row _phantom_undo_same_tabs _phantom_undo_pick \
     _phantom_put_away _phantom_reopen _phantom_refold _phantom_kept_spot \

@@ -55,7 +55,7 @@ def check_bundle(app):
                            "arena_new", "arena_snapshot", "arena_free", "arena_sync", "arena_covers",
                            "arena_style", "style_runs", "styled_row", "arena_intern", "arena_count", "arena_cluster",
                            "cells_new", "cells_free", "cells_fill", "cells_copy", "cells_any", "cells_seam", "cells_shift",
-                           "erase_line", "erase_plan", "erase_rows",
+                           "erase_line", "erase_plan", "erase_rows", "redraw", "tail_plan", "tail_write", "output_plan", "output_write",
                            "rectangle", "rectangle_copy", "rectangle_clear",
                            "paging_follow", "paging_release", "paging_speed", "paging_spring", "paging_rules",
                            "paging_parting", "paging_wheel", "workspace_drag",

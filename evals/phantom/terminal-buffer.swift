@@ -626,7 +626,17 @@ print("links", surviving)
 // Exercise batches that end exactly at capacity and immediately before
 // a mode change. Replaying every byte separately splits every CR/LF pair.
 let plain = String(repeating: "one line\r\n", count: 32)
+let colored = String(repeating: "\(csi)31mjob\(csi)0m 東京 ✓\r\n", count: 35)
+let warm = "\(csi)31mred\(csi)0m\(csi)5;1H"
 let mixedRows = [
+    warm + colored + "\(csi)31mfinished\r\nready\r\nend",
+    warm + "東京\r\n✓\r\n\r\n\(csi)31mnext\r\n\(csi)44mbackground\(csi)0m",
+    warm + colored + "\(csi)31m1234567890123456界\r\ne\u{301}\r\n👨‍👩‍👧‍👦",
+    warm + "\(csi)31mone\r\ntwo\r\n\(csi)0mthree\r\n\(csi)38:2::20:40:60mcolor\r\n\(csi)0m",
+    warm + "\(csi)?1049h\(csi)2;2H\(csi)2K\(csi)31m東京\(csi)0m ✓\(csi)2;3H\(csi)31mok\(csi)0m!",
+    warm + "\(csi)1;1H\(csi)2K\(csi)31m東京\(csi)0m1234567890123X\(csi)3;1H\(csi)4X✓",
+    warm + "\(csi)31ma\r\nb\r\n\u{1b}]8;;https://example.test/\u{7}✓\r\n界\r\n\u{1b}]8;;\u{7}end",
+    warm + "\(csi)2;4r\(csi)4;1H\(csi)31mab\r\n東京\r\n✓\r\n\(csi)0m",
     "\(csi)32mok\(csi)0m✓\(csi)32m東京\(csi)0m café\r\n\(csi)32mok\(csi)0m✓\(csi)32m東京\(csi)0m café",
     "\(csi)31mwide\(csi)0m界\(csi)31me\u{301}\(csi)0m👩‍💻\r\n\(csi)31mwide\(csi)0m界\(csi)31me\u{301}\(csi)0m👩‍💻",
     "\(csi)3;2H\(csi)2Kstatus\(csi)3Dgo\(csi)2G\(csi)4Xnext\(csi)K!\r\n",
@@ -652,6 +662,7 @@ for bytes in mixedRows.map({ [UInt8(0)] + $0.utf8 }) {
         }
         let frame = test.makeRenderSnapshot(scope: .full)
         print("output", outputCases, frame.cursor.x, frame.cursor.y, frame.isAlternateScreen,
+              test.buffer.totalLinesTrimmed, test.currentAttribute.sgrSequence,
               test.getBufferAsData(encoding: .utf8).base64EncodedString())
         for row in frame.lines {
             print(row.isWrapped, row.wrapsToNext)
