@@ -387,8 +387,18 @@ final class PageStills {
         // What it shows now: a page leaving the window draws no more.
         configuration.afterScreenUpdates = false
         let asking = CACurrentMediaTime()
+        #if PHANTOM_RUST
+        let preview = (web as? PageView)?.pageSamples.preview()
+        #endif
         web.takeSnapshot(with: configuration) { [weak self, weak web] image, _ in
             MainActor.assumeIsolated {
+                #if PHANTOM_RUST
+                defer {
+                    if let page = web as? PageView, let preview {
+                        page.pageSamples.finishedPreview(page, ticket: preview)
+                    }
+                }
+                #endif
                 guard let self else { return }
                 let heard = CACurrentMediaTime()
                 defer { self.mainMs.append((CACurrentMediaTime() - heard) * 1000) }

@@ -55,6 +55,32 @@ extension Terminal {
         moveCursor(code, pars.isEmpty ? 1 : pars[0], pars.count > 1 ? pars[1] : 1)
     }
 
+    final func moveCursorRun(_ event: PhantomParserEvent, input: UnsafeBufferPointer<UInt8>,
+                             position: inout Int) -> Bool {
+        guard event.length == 0, event.colons == 0, event.count <= 2,
+              position + 2 < input.count, input[position] == 27, input[position + 1] == 91 else { return false }
+        switch event.code {
+        case 65...72, 96, 97, 100...102: break
+        default: return false
+        }
+        let b = buffer
+        let run = phantom_motion_run(screen(b), UInt8(event.code),
+                                     event.count > 0 ? event.parameters[0] : 1,
+                                     event.count > 1 ? event.parameters[1] : 1,
+                                     reverseWrapActive, input.baseAddress!.advanced(by: position),
+                                     input.count - position)
+        guard run.consumed > 0 else { return false }
+        cursorStartsNewGrapheme = true
+        b.x = run.x
+        b.y = run.y
+        if run.last_dirty >= 0 {
+            updateRange(borrowing: b, run.first_dirty)
+            updateRange(borrowing: b, run.last_dirty)
+        }
+        position += run.consumed
+        return true
+    }
+
     func restrictCursor() {
         let b = buffer
         let next = phantom_motion(screen(b), 0, 0, 0)

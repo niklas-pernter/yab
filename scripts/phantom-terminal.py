@@ -494,7 +494,18 @@ def snapshot_scroll(source):
     source = source[:i] + bridge + "\n\n" + source[i:]
     source = source.replace("        let line: BufferLine\n", """        private(set) var line: BufferLine
         var shifted = false
+        var hasBlink = false
+        var featureWidth = -1
 """, 1)
+    source = source.replace("    var cols = 0\n", "    private var clusterColumns: [Int] = []\n    var cols = 0\n", 1)
+    # Both the live and external frame paths use the same packed-row metadata.
+    for width in ("cols", "columns"):
+        marker = "                let limit = min(" + width + ", source.count)\n"
+        start = source.rindex("                destination.resolvedCharacters.removeAll", 0, source.index(marker))
+        end = source.index("\n                }", source.index(marker)) + len("\n                }")
+        source = source[:start] + f"                resolveFeatures(destination, from: source, width: {width})" + source[end:]
+        i = source.rindex("destination.sourceGeneration != source.generation", 0, start)
+        source = source[:i] + f"destination.featureWidth != {width} || " + source[i:]
     source = source.replace("        if cellArenaSnapshot?.synchronizeSnapshotPrefix(from: sourceArena) != true {",
                             """        let sameArena = cellArenaSnapshot?.synchronizeSnapshotPrefix(from: sourceArena) == true
         if !sameArena {""", 1)
@@ -518,10 +529,19 @@ def paint(root, files):
     checked(root / "EmbeddedSupport.swift", "678517460af318b7356a747c054d399a51e9ddd1ad01db13e368cf2565b98f92")
     snapshot = checked(root / "Apple/TerminalSnapshot.swift", "f93b044a114b056629263d48d54fd18a7cc3f206cabbaa7aedeac20992641331")
     files["Apple/TerminalSnapshot.swift"] = snapshot_scroll(snapshot)
+    owner = checked(root / "Apple/TerminalRenderOwner.swift",
+                    "0cd8751fbdd08f8c0337d0bd886f7c51f679426ce6db7f7d292119fee994ea70")
+    i = owner.index("            let limit =", owner.index("private static func blinkRows"))
+    j = owner.index("                result.append(", i)
+    files["Apple/TerminalRenderOwner.swift"] = owner[:i] + "            if row.hasBlink {\n" + owner[j:]
     view = checked(root / "Apple/AppleTerminalView.swift", "13dddfcb801d4d27943113156d0c120bda47380bb35be4e14a9372f463f6f7b1")
     checked(root / "Apple/Metal/PlainTextFont.swift", "8c085a50d97cf10143cd2b01ed778bd99dcadc31339d380220e17b1facf42939")
     search = checked(root / "SearchLineCache.swift", "24eaa00f041336e30fee8fcd9c40981ed3164136ea040374ee3856354c2e2c5e")
     builder = checked(root / "Apple/SnapshotTextBuilder.swift", "f1ca772d414eed3a4ebb4a184475d614186bc09c7973921a275bf1354ef2e05a")
+    # Borrow the renderer's buffers for this call only. A reentrant build
+    # gets its own storage, and a returned PlainRow retains its own bytes.
+    builder = builder.replace("final class SnapshotTextBuilder {", """final class SnapshotTextBuilder {
+    private var paintScratch: PhantomPaintRow?""", 1)
     i = search.index("            var string = buffer.translateBufferLineToString(")
     j = search.index("            if lineWrapsToNext,", i)
     files["SearchLineCache.swift"] = search[:i] + """            var string = line.displayText(trim: !lineWrapsToNext && trimRight)
@@ -545,8 +565,11 @@ def paint(root, files):
     j = builder.index("        var col = 0", i)
     builder = builder[:i] + """        let matches = context.searchMatchColumns(forRow: absoluteRow)
         var searchMatches = SearchMatchCursor(matches)
+        let scratch = paintScratch ?? PhantomPaintRow()
+        paintScratch = nil
+        defer { paintScratch = scratch }
         let spans = snapshotRow.bidiLayout == nil && context.glyphFallbackProvider == nil
-            ? PhantomPaintRow(line, absoluteRow, context, selectionColumns, matches) : nil
+            ? scratch.prepare(line, absoluteRow, context, selectionColumns, matches) : nil
 """ + builder[j:]
     i = builder.index("            // Render Powerline separators independently")
     builder = builder[:i] + """            if let spans {
@@ -565,9 +588,13 @@ def paint(root, files):
     j = builder.index("        var runs: [PlainRun]", i)
     builder = builder[:i] + """        let matches = context.searchMatchColumns(forRow: absoluteRow)
         var searchMatches = SearchMatchCursor(matches)
-        guard let spans = PhantomPaintRow(line, absoluteRow, context, selectionColumns, matches),
+        let scratch = paintScratch ?? PhantomPaintRow()
+        paintScratch = nil
+        defer { paintScratch = scratch }
+        guard let spans = scratch.prepare(line, absoluteRow, context, selectionColumns, matches),
               spans.plain else { return nil }
         var codes = spans.bytes
+        spans.bytes = []
 """ + builder[j:]
     i = builder.index("        for col in 0..<cols {", builder.index("    func plainRow ("))
     j = builder.index("            let styleKey = cell.attributeKey", i)

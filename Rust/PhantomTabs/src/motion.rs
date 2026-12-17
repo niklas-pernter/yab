@@ -107,6 +107,71 @@ pub extern "C" fn phantom_motion(screen: Screen, command: u8, p: isize, q: isize
 
 type Wrapped = unsafe extern "C" fn(*mut c_void, isize) -> bool;
 
+#[repr(C)]
+#[derive(Default)]
+pub struct MotionRun {
+    consumed: usize,
+    x: isize,
+    y: isize,
+    first_dirty: isize,
+    last_dirty: isize,
+}
+
+/// Apply consecutive, complete cursor commands to one screen. The parser
+/// already owns the first command. Stop before any command with callbacks,
+/// reverse wrapping, a private prefix, or a partial escape sequence.
+///
+/// # Safety
+/// The suffix after the first CSI is readable for length bytes.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_motion_run(
+    mut screen: Screen,
+    first: u8,
+    p: isize,
+    q: isize,
+    reverse_wrap: bool,
+    suffix: *const u8,
+    length: usize,
+) -> MotionRun {
+    let bytes = unsafe { read(suffix, length) };
+    let mut result = MotionRun {
+        first_dirty: isize::MAX,
+        last_dirty: -1,
+        ..MotionRun::default()
+    };
+    let mut command = (first, p, q, 0);
+    loop {
+        let (code, a, b, size) = command;
+        let next = match code {
+            b'D' if reverse_wrap => break,
+            b'H' => {
+                let next = phantom_motion(screen, code, a.max(1) - 1, b.max(1) - 1);
+                result.first_dirty = result.first_dirty.min(screen.y).min(next.y);
+                result.last_dirty = result.last_dirty.max(screen.y).max(next.y);
+                next
+            }
+            b'A'..=b'G' | b'a' | b'd'..=b'f' => phantom_motion(screen, code, a, b),
+            b'\x60' => phantom_motion(screen, b'G', a, b),
+            _ => break,
+        };
+        screen.x = next.x;
+        screen.y = next.y;
+        result.consumed += size;
+        let rest = &bytes[result.consumed..];
+        let mut args = [0; 2];
+        let Some(seq) = super::vt::csi(rest, &mut args) else {
+            break;
+        };
+        if seq.prefix || seq.colons != 0 || seq.intermediate + 1 != seq.length {
+            break;
+        }
+        command = (rest[seq.length - 1], args[0], args[1], seq.length);
+    }
+    result.x = screen.x;
+    result.y = screen.y;
+    result
+}
+
 /// # Safety
 /// The host lends its active buffer for synchronous wrapped-line queries.
 /// A query is made only when crossing a row boundary in DEC mode 45.
@@ -207,6 +272,29 @@ mod tests {
         margins: true,
         origin: true,
     };
+
+    #[test]
+    fn cursor_batch_respects_margins_dirty_extents_and_parser_boundaries() {
+        let run = |bytes: &[u8], reverse| unsafe {
+            phantom_motion_run(DISPLAY, b'A', 1, 0, reverse, bytes.as_ptr(), bytes.len())
+        };
+        let prefix = b"\x1b[3;8H\x1b[2D\x1b[5B";
+        let result = run(b"\x1b[3;8H\x1b[2D\x1b[5B\x1b[2Ktext", false);
+        assert_eq!((result.x, result.y), (9, 9));
+        assert_eq!((result.first_dirty, result.last_dirty), (2, 4));
+        assert_eq!(result.consumed, prefix.len());
+        assert_eq!(run(prefix, true).consumed, b"\x1b[3;8H".len());
+        for tail in [
+            b"\x1b[?" as &[u8],
+            b"\x1b[2",
+            b"\x1b[2 A",
+            b"\x1b[?2H",
+            b"\x1b[5:2f",
+            b"\x1b[31m",
+        ] {
+            assert_eq!(run(tail, false).consumed, 0);
+        }
+    }
 
     #[test]
     fn relative_moves_respect_the_starting_region() {

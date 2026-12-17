@@ -70,6 +70,22 @@ struct PhantomTests {
         #expect(Web.inactivePolicy(slow: false, saving: true) == .suspend)
     }
 
+    #if PHANTOM_RUST
+    @Test func aNewSessionWakesAParkedClock() throws {
+        final class Session: NSObject {}
+        let monitor = TerminalMonitor<Session>(delay: { _, _ in 4 }) { _ in }
+        let first = Session()
+        monitor.insert(first)
+        let timer = try #require(monitor.timer)
+        defer { timer.invalidate() }
+        withExtendedLifetime(first) { timer.fire() }
+        #expect(timer.fireDate.timeIntervalSinceNow > 2)
+        monitor.insert(Session())
+        #expect(monitor.timer === timer)
+        #expect(timer.fireDate.timeIntervalSinceNow <= 1)
+    }
+    #endif
+
     @Test func oneClockForAllOpenShellsAndNoneAfterClosing() throws {
         final class Session: NSObject { var polls = 0 }
         let monitor = TerminalMonitor<Session> { $0.polls += 1 }

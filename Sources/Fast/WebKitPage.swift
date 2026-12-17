@@ -111,6 +111,19 @@ extension PageView: PageHandle {
 }
 
 extension PageHandle {
+    /// Only replaceable toolbar samples use this queue. Screenshots, exports
+    /// and automation requests still receive an individual response.
+    @MainActor func sampleToolbar(_ shot: PageShot, color: Bool,
+                                 done: @escaping @MainActor (NSImage?, Error?) -> Void) {
+        #if PHANTOM_RUST
+        if let page = webKit {
+            page.pageSamples.submit(shot, color: color, page: page, reply: done)
+            return
+        }
+        #endif
+        snapshot(shot, done: done)
+    }
+
     /// The WebKit view under the seam, for what only WebKit has (its
     /// configuration, private calls, the inspector); nil for a page another
     /// engine draws. Every use is listed in docs/page-engine.md.

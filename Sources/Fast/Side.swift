@@ -3147,7 +3147,7 @@ struct SpaceName: View {
             ZStack {
                 Group {
                     if space.workspace == true, let browser {
-                        WorkspaceState(browser: browser, space: space, on: true)
+                        WorkspaceState(leader: browser.loudest(in: space.id), on: true)
                     } else {
                         SpaceMark(icon: space.icon, size: 11.5)
                     }

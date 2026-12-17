@@ -35,6 +35,8 @@ pub struct Arena {
     source: Option<Arc<()>>,
     index: Option<Index>,
     styles: usize,
+    // Mirrors style IDs (one-based), including in read-only frame snapshots.
+    blinking: Vec<bool>,
     style_limit: usize,
     cluster_limit: usize,
     clusters: Vec<Cluster>,
@@ -47,6 +49,7 @@ impl Arena {
             source: None,
             index: Some(Index::default()),
             styles: 0,
+            blinking: Vec::new(),
             style_limit: styles.min(u16::MAX as usize),
             cluster_limit: clusters.min(MAX_CLUSTER),
             clusters: Vec::new(),
@@ -59,6 +62,7 @@ impl Arena {
             source: Some(self.identity.clone()),
             index: None,
             styles: self.styles,
+            blinking: self.blinking.clone(),
             style_limit: self.style_limit,
             cluster_limit: self.cluster_limit,
             clusters: self.clusters.clone(),
@@ -80,8 +84,14 @@ impl Arena {
         }
         self.clusters
             .extend_from_slice(&live.clusters[self.clusters.len()..]);
+        self.blinking
+            .extend_from_slice(&live.blinking[self.styles..]);
         self.styles = live.styles;
         true
+    }
+
+    pub(super) fn blinks(&self, id: u16) -> bool {
+        id != 0 && self.blinking.get(id as usize - 1) == Some(&true)
     }
 
     pub(super) fn key(&self, id: u16) -> Option<Key> {
@@ -125,6 +135,8 @@ impl Arena {
             let id = self.styles as u16;
             index.styles.insert(key, id);
             index.keys.push(key);
+            self.blinking
+                .push((key[0] >> 52) as u8 & super::rendition::BLINK != 0);
             id
         };
         *slot = Slot { key, id };

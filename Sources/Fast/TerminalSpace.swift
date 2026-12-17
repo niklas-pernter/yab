@@ -187,7 +187,26 @@ extension Browser {
     /// How many of Terminal's pages have an agent asking for you: the count
     /// on its mark in the foot.
     var terminalAsks: Int {
+        #if PHANTOM_RUST
+        var states: [UInt8] = []
+        func append(_ id: UUID) {
+            let active = spaceID == id
+            let row = active ? tabs : parked[id]?.tabs ?? []
+            for tab in row where !active || !travels(tab) {
+                if let pose = tab.terminal?.pose {
+                    states.append(PhantomTerminals.State(pose: pose).rawValue)
+                }
+            }
+            states.append(.max)
+        }
+        append(Space.terminalID)
+        if TerminalSpace.on {
+            for space in spaces where space.workspace == true { append(space.id) }
+        }
+        return phantom_workspace_asks(states, states.count)
+        #else
         ([Space.terminalID] + workspaces.map(\.id)).filter { loudest(in: $0)?.terminal?.pose == .hand }.count
+        #endif
     }
 
     /// How many rows stand over a page of Terminal's own rows: its word,
@@ -414,14 +433,13 @@ struct TerminalWord: View {
 /// A workspace's state as a mark: the face of the agent in it that says
 /// most, a dot while none says anything.
 struct WorkspaceState: View {
-    let browser: Browser
-    let space: Space
+    let leader: Tab?
     var on = false
     var size: CGFloat = 13
     @Environment(\.tone) private var tone
 
     var body: some View {
-        if let tab = browser.loudest(in: space.id) {
+        if let tab = leader {
             AgentFace(tab: tab, size: size, tint: on || tab.terminal?.pose == .hand ? Palette.strong(on: tone) : Palette.muted(on: tone), tip: false)
         } else {
             Circle()
@@ -440,6 +458,7 @@ struct WorkspaceMark: View {
     @State private var hovering = false
 
     var body: some View {
+        let leader = browser.loudest(in: space.id)
         Button { browser.switchSpace(to: space.id) } label: {
             ZStack {
                 if !small {
@@ -448,10 +467,10 @@ struct WorkspaceMark: View {
                 }
                 if small {
                     Circle()
-                        .fill(on || browser.loudest(in: space.id)?.terminal?.pose == .hand ? Palette.strong(on: tone) : Palette.ink.opacity(SpaceSlot.dim))
+                        .fill(on || leader?.terminal?.pose == .hand ? Palette.strong(on: tone) : Palette.ink.opacity(SpaceSlot.dim))
                         .frame(width: on ? 6 : 4, height: on ? 6 : 4)
                 } else {
-                    WorkspaceState(browser: browser, space: space, on: on)
+                    WorkspaceState(leader: leader, on: on)
                 }
             }
             .frame(width: small ? 10 : 22, height: 22)
@@ -463,7 +482,7 @@ struct WorkspaceMark: View {
         .keyTip(space.name, side: .below)
         .steadyMenu(actions: true) { TerminalMenu(browser: browser, space: space) }
         .accessibilityLabel(space.name)
-        .accessibilityValue([TerminalSpace.said(browser.loudest(in: space.id)?.terminal?.pose), on ? "On screen" : ""].filter { !$0.isEmpty }.joined(separator: ", "))
+        .accessibilityValue([TerminalSpace.said(leader?.terminal?.pose), on ? "On screen" : ""].filter { !$0.isEmpty }.joined(separator: ", "))
     }
 }
 
@@ -526,12 +545,13 @@ struct WorkspaceRow: View {
     @ObservedObject private var drop = SpaceDrop.shared
 
     var body: some View {
-        let pose = browser.loudest(in: space.id)?.terminal?.pose
+        let leader = browser.loudest(in: space.id)
+        let pose = leader?.terminal?.pose
         // A tab in the hand over it, as over a space in the foot (SpaceDrop).
         let held = drop.slot == space.id
         Button { browser.switchSpace(to: space.id) } label: {
             HStack(spacing: SideBar.markGap) {
-                WorkspaceState(browser: browser, space: space, on: pose == .hand)
+                WorkspaceState(leader: leader, on: pose == .hand)
                     .frame(width: SideBar.mark, height: SideBar.mark)
                 Text(space.name).lineLimit(1)
                     .foregroundStyle(TerminalSpace.unnamed(space.name) ? Palette.muted(on: tone) : Palette.strong(on: tone))

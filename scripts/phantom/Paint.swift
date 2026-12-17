@@ -3,6 +3,13 @@
 
 // MARK: CellStorage
 extension CellStoragePage {
+    func rowFeatures(_ cols: Int, columns: inout [Int]) -> PhantomRowFeatures {
+        precondition(cols >= 0 && cols <= columns.count)
+        return withExtendedLifetime(self) {
+            phantom_row_features(cells, arena.raw, cols, &columns)
+        }
+    }
+
     func rowText(from start: Int, to end: Int, trim: Bool, skipWide: Bool, spaces: Bool) -> String {
         let limit = end == -1 ? count : min(end, count)
         guard start >= 0, start < limit else { return "" }
@@ -32,6 +39,10 @@ extension CellStoragePage {
 
 // MARK: BufferLine
 extension BufferLine {
+    func rowFeatures(_ cols: Int, columns: inout [Int]) -> PhantomRowFeatures {
+        storage.rowFeatures(cols, columns: &columns)
+    }
+
     func displayText(trim: Bool, from start: Int = 0, to end: Int = -1) -> String {
         storage.rowText(from: start, to: end, trim: trim, skipWide: true, spaces: true)
     }
@@ -46,16 +57,17 @@ extension BufferLine {
 /// A row is borrowed only during the FFI call. A run never crosses a
 /// selection, search match or hovered link boundary. Native rendering
 /// still chooses the attributes for its first column.
-private struct PhantomPaintRow {
-    var bytes: [UInt8]
-    var lengths: [Int]
-    let plain: Bool
+private final class PhantomPaintRow {
+    var bytes: [UInt8] = []
+    var lengths: [Int] = []
+    private var edges: [Int] = []
+    private(set) var plain = false
 
-    init?(_ line: BufferLine, _ row: Int, _ context: SnapshotRenderContext,
-          _ selection: Range<Int>?, _ matches: [Range<Int>]) {
+    func prepare(_ line: BufferLine, _ row: Int, _ context: SnapshotRenderContext,
+                 _ selection: Range<Int>?, _ matches: [Range<Int>]) -> PhantomPaintRow? {
         let cols = context.cols
         guard cols > 0, cols <= line.count else { return nil }
-        var edges: [Int] = []
+        edges.removeAll(keepingCapacity: true)
         func split(_ range: Range<Int>) {
             if range.lowerBound > 0 && range.lowerBound < cols { edges.append(range.lowerBound) }
             if range.upperBound > 0 && range.upperBound < cols { edges.append(range.upperBound) }
@@ -65,9 +77,10 @@ private struct PhantomPaintRow {
         if let links = context.linkHighlightRange {
             for link in links where link.row == row { split(link.range) }
         }
-        bytes = [UInt8](repeating: 0, count: cols)
-        lengths = [Int](repeating: 0, count: cols)
+        if bytes.count != cols { bytes = [UInt8](repeating: 0, count: cols) }
+        if lengths.count != cols { lengths = [Int](repeating: 0, count: cols) }
         plain = line.paintSpans(cols, edges, bytes: &bytes, lengths: &lengths)
+        return self
     }
 
     func append(_ col: Int, hidden: Bool, to text: inout String, lengths units: inout PhantomCellLengths) -> Int {

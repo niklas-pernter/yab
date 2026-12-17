@@ -296,7 +296,8 @@ if [ "$PHANTOM" = 1 ]; then
     _phantom_agent_cleanup_acted _phantom_agent_cleanup_reply _phantom_agent_awake \
     _phantom_advance_line _phantom_line_shift _phantom_rotate_lines _phantom_shift_columns \
     _phantom_core_picks _phantom_core_range _phantom_core_bulk _phantom_tidy_answer _phantom_tidy_plan \
-    _phantom_watch _phantom_program _phantom_terminal_publish _phantom_terminal_take \
+    _phantom_watch _phantom_watch_delay _phantom_program _phantom_terminal_publish _phantom_terminal_take _phantom_motion_run \
+    _phantom_reports_find _phantom_workspace_asks \
     _phantom_undo_row _phantom_undo_same_tabs _phantom_undo_pick \
     _phantom_put_away _phantom_reopen _phantom_refold _phantom_kept_spot \
     _phantom_pin_order _phantom_pin_match _phantom_pin_pairs \
@@ -310,7 +311,7 @@ if [ "$PHANTOM" = 1 ]; then
     _phantom_window_move _phantom_handoff_match _phantom_handoff_landing _phantom_window_arrival _phantom_window_focus \
     _phantom_restore_rows _phantom_restore_path \
     _phantom_skip_parts _phantom_skip_steps _phantom_skip_index _phantom_skip_free _phantom_skip_candidates _phantom_skip_transform \
-    _phantom_paint_spans _phantom_cell_ordinals _phantom_snapshot_scroll _phantom_row_utf8 \
+    _phantom_paint_spans _phantom_row_features _phantom_cell_ordinals _phantom_snapshot_scroll _phantom_row_utf8 \
     _phantom_player_new _phantom_player_free _phantom_player_rules _phantom_player_heard \
     _phantom_player_promote _phantom_player_sources _phantom_player_plan \
     _phantom_stuck_probe _phantom_stuck_front _phantom_stuck_memory _phantom_stuck_window \
@@ -321,7 +322,7 @@ if [ "$PHANTOM" = 1 ]; then
     _phantom_media_tick _phantom_media_captions _phantom_media_read _phantom_media_settle \
     _phantom_media_tracks _phantom_media_reset _phantom_tune_page _phantom_tune_native \
     _phantom_query_walk_new _phantom_query_walk_free _phantom_query_walk_match \
-    _phantom_page_update _phantom_page_lightness _phantom_page_tone \
+    _phantom_page_update _phantom_page_sample _phantom_page_lightness _phantom_page_tone \
     _phantom_saves_new _phantom_saves_free _phantom_saves_offer _phantom_saves_pending _phantom_saves_seal _phantom_saves_count _phantom_saves_take _phantom_saves_finished \
     _phantom_folder_settle _phantom_folder_slots _phantom_switch_walk_new _phantom_switch_walk_free \
     _phantom_switch_walk_open _phantom_switch_walk_drop _phantom_switch_walk_page \

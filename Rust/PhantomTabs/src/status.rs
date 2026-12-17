@@ -1,12 +1,13 @@
 //! OSC 7501 record index. SwiftTerm keeps the actual values and publishes
 //! copy-on-write snapshots. Only validated IDs and flags live here.
 use super::{read, vt::valid_id};
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 const MAX_RECORDS: usize = 256;
 
 struct Entry {
-    id: Box<[u8]>,
+    id: Arc<[u8]>,
+    slot: usize,
     active: bool,
     named: bool,
 }
@@ -14,6 +15,10 @@ struct Entry {
 #[derive(Default)]
 pub struct Reports {
     rows: Vec<Entry>,
+    // Slot IDs stay stable across progress updates. Moving a row changes
+    // only small offsets, never the hash of every sibling that shifted.
+    slots: HashMap<Arc<[u8]>, usize>,
+    offsets: Vec<usize>,
     removed: Vec<u16>,
     bindings: Vec<Binding>,
 }
@@ -65,31 +70,27 @@ impl Reports {
         }
     }
 
-    // A changed or evicted ancestor can affect a whole branch. Resolve
-    // against the final order because a provider can follow its children.
+    fn find(&self, id: &[u8]) -> Option<usize> {
+        self.slots.get(id).map(|&slot| self.offsets[slot])
+    }
+
+    fn provider(&self, mut id: &[u8]) -> Option<usize> {
+        while !id.is_empty() {
+            id = parent(id);
+            if let Some(at) = self.find(id).filter(|&at| self.rows[at].named) {
+                return Some(at);
+            }
+        }
+        None
+    }
+
+    // Providers can come after their children in publication order.
     fn resolve(&mut self, affected: impl Fn(&[u8]) -> bool) {
-        let mut names = None;
         for (i, row) in self.rows.iter().enumerate() {
             if row.named || !affected(&row.id) {
                 continue;
             }
-            let providers = names.get_or_insert_with(|| {
-                self.rows
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, r)| r.named)
-                    .map(|(at, r)| (&*r.id, at as i16))
-                    .collect::<HashMap<_, _>>()
-            });
-            let mut id = &*row.id;
-            let mut provider = -1;
-            while !id.is_empty() {
-                id = parent(id);
-                if let Some(at) = providers.get(id) {
-                    provider = *at;
-                    break;
-                }
-            }
+            let provider = self.provider(&row.id).map_or(-1, |at| at as i16);
             self.bindings.push(Binding {
                 row: i as u16,
                 provider,
@@ -103,43 +104,44 @@ impl Reports {
             return Edit::default();
         }
         let index = self
-            .rows
-            .iter()
-            .position(|r| &*r.id == id)
+            .find(id)
             .or_else(|| (self.rows.len() == MAX_RECORDS).then_some(0));
         let mut evicted = None;
         let mut changed_name = named;
-        let key = if let Some(i) = index {
+        let (key, slot) = if let Some(i) = index {
             self.removed.push(i as u16);
             let old = self.rows.remove(i);
+            for (at, row) in self.rows.iter().enumerate().skip(i) {
+                self.offsets[row.slot] = at;
+            }
             if &*old.id == id {
                 changed_name |= old.named;
-                old.id
+                (old.id, old.slot)
             } else {
+                self.slots.remove(&old.id);
                 if old.named {
                     evicted = Some(old.id);
                 }
-                id.into()
+                let key: Arc<[u8]> = id.into();
+                self.slots.insert(key.clone(), old.slot);
+                (key, old.slot)
             }
         } else {
-            id.into()
+            let slot = self.rows.len();
+            self.offsets.push(slot);
+            let key: Arc<[u8]> = id.into();
+            self.slots.insert(key.clone(), slot);
+            (key, slot)
         };
+        self.offsets[slot] = self.rows.len();
         self.rows.push(Entry {
             id: key,
+            slot,
             active,
             named,
         });
-
-        // New values start with effectiveApp equal to their own app.
-        // Resolve just the appended value for ordinary progress updates.
-        if !named && !id.is_empty() {
-            if let Some((at, _)) = self
-                .rows
-                .iter()
-                .enumerate()
-                .filter(|(_, r)| r.named && below(id, &r.id))
-                .max_by_key(|(_, r)| r.id.len())
-            {
+        if !named {
+            if let Some(at) = self.provider(id) {
                 self.bindings.push(Binding {
                     row: (self.rows.len() - 1) as u16,
                     provider: at as i16,
@@ -177,6 +179,15 @@ impl Reports {
             !remove
         });
         self.removed.reverse();
+        if !self.removed.is_empty() {
+            self.slots.clear();
+            self.offsets.clear();
+            for (i, row) in self.rows.iter_mut().enumerate() {
+                row.slot = i;
+                self.offsets.push(i);
+                self.slots.insert(row.id.clone(), i);
+            }
+        }
         // Clearing a subtree takes every dependent with it. A process
         // exit keeps completed records even when their parent was active.
         if exiting && lost_provider {
@@ -189,6 +200,19 @@ impl Reports {
 #[no_mangle]
 pub extern "C" fn phantom_reports_new() -> *mut Reports {
     Box::into_raw(Box::<Reports>::default())
+}
+
+/// # Safety
+/// Lend length bytes and a live index. Negative means the record is absent.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_reports_find(
+    store: &Reports,
+    id: *const u8,
+    length: usize,
+) -> isize {
+    store
+        .find(unsafe { read(id, length) })
+        .map_or(-1, |at| at as isize)
 }
 
 /// # Safety
@@ -228,7 +252,11 @@ pub unsafe extern "C" fn phantom_reports_clear(
 
 // Swift's Unicode tables classify non-ASCII scalars, including invisible
 // direction marks. Keep combining marks, internal spaces and later symbols.
-pub(super) fn clean_title(input: &str, classify: impl Fn(u32) -> u8, mut append: impl FnMut(&[u8])) {
+pub(super) fn clean_title(
+    input: &str,
+    classify: impl Fn(u32) -> u8,
+    mut append: impl FnMut(&[u8]),
+) {
     let mut used = 0;
     let mut start = 0;
     for (at, ch) in input.char_indices() {
@@ -380,6 +408,10 @@ mod tests {
                 apply(edit, &mut published, Some(row));
             }
             refresh(&mut expected);
+            assert_eq!(store.slots.len(), expected.len());
+            for (at, row) in expected.iter().enumerate() {
+                assert_eq!(store.find(row.id.as_bytes()), Some(at));
+            }
             assert_eq!(published, expected, "publication {step}");
         }
     }

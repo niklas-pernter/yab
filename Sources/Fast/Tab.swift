@@ -452,7 +452,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         #if !PHANTOM_RUST
         retoneArrival &+= 1
         #endif
-        toneGate.invalidate()
+        invalidateTone()
         discard()
         // WebKit configurations can share a content controller with a popup.
         // Retire the old handlers before constructing the replacement, while
@@ -1031,8 +1031,8 @@ final class Tab: ObservableObject, Identifiable, Relaying {
                       // change (the veil gone, the screen given back) asks
                       // again (site-tone.js's watch).
                       !read.covered else { return }
-                @MainActor func offer(_ color: NSColor?) {
-                    guard let color, self.builtPage === web, self.toneGate.current(ticket) else { return }
+                let offer: @MainActor (NSColor?) -> Void = { [weak self, weak web] color in
+                    guard let self, let web, let color, self.builtPage === web, self.toneGate.current(ticket) else { return }
                     if self.toneGate.offer(color, ticket: ticket, now: CACurrentMediaTime()) {
                         if self.tone != color { self.tone = color }
                     } else if !confirming {
@@ -1051,9 +1051,9 @@ final class Tab: ObservableObject, Identifiable, Relaying {
                 }
                 if let color = read.color { offer(color); return }
                 let shot = PageShot(rect: read.rect, width: 384, afterUpdates: fresh)
-                web.snapshot(shot) { [weak self] image, _ in
+                web.sampleToolbar(shot, color: true) { [weak self, weak web] image, _ in
                     MainActor.assumeIsolated {
-                        guard let self, self.builtPage === web, self.toneGate.current(ticket), read.href == web.url?.absoluteString else { return }
+                        guard let self, let web, self.builtPage === web, self.toneGate.current(ticket), read.href == web.url?.absoluteString else { return }
                         let row = image?.cgImage(forProposedRect: nil, context: nil, hints: nil)
                             .map(NSBitmapImageRep.init(cgImage:))
                         offer(row.flatMap(Tone.settle))
@@ -1126,9 +1126,9 @@ final class Tab: ObservableObject, Identifiable, Relaying {
             }
             return
         }
-        web.snapshot(PageShot(width: 16, afterUpdates: fresh)) { [weak self] image, _ in
+        web.sampleToolbar(PageShot(width: 16, afterUpdates: fresh), color: false) { [weak self, weak web] image, _ in
             MainActor.assumeIsolated {
-                guard let self, self.builtPage === web, self.toneGate.document == document, !self.isBlank,
+                guard let self, let web, self.builtPage === web, self.toneGate.document == document, !self.isBlank,
                       let picture = image?.cgImage(forProposedRect: nil, context: nil, hints: nil),
                       let light = Tab.lightness(of: picture)
                 else { return }
@@ -1356,6 +1356,13 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     @ObservationIgnored private var retoneArrival = 0
     #endif
     @ObservationIgnored private var toneGate = PageToneGate()
+
+    private func invalidateTone() {
+        toneGate.invalidate()
+        #if PHANTOM_RUST
+        built?.pageSamples.reset()
+        #endif
+    }
 
     /// Remembered for the site, not for the tab: setting a paper's type to
     /// 125% once should be the last time you think about it.
@@ -3347,7 +3354,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         if !awaitingDocumentMetadata { prepareDocumentMetadata(for: nil) }
         standingAtFailure = false
         if videoOpening.navigationStarted() { built?.endVideoOpening() }
-        toneGate.invalidate()
+        invalidateTone()
         #if PHANTOM_RUST
         toneReads = nil
         #else
@@ -3369,7 +3376,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
 
     func navigationCommitted(_ navigation: PageNavigation?, behind: Bool = false) {
         documentMetadataCommitted()
-        toneGate.invalidate()
+        invalidateTone()
         #if PHANTOM_RUST
         toneReads?.supersede()
         #endif
@@ -5475,7 +5482,7 @@ extension Tab: PageStateEvents {
             }
         case .url(let value):
             if value != engineURL {
-                toneGate.invalidate()
+                invalidateTone()
                 #if PHANTOM_RUST
                 toneReads?.supersede()
                 #endif

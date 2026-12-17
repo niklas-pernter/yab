@@ -136,6 +136,9 @@ final class PageView: QuietWebView, NSTextContent {
     /// Once, the next time the view is put in a window (Tab.loadAndVerify).
     var onWindow: (() -> Void)?
     var pendingTone: (() -> Void)?
+    #if PHANTOM_RUST
+    let pageSamples = PhantomPageSamples()
+    #endif
     var videoOpeningWatches: Set<AnyCancellable> = []
 
     override func layout() {

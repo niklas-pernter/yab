@@ -3,6 +3,54 @@ import AppKit
 import PhantomTabs
 import QuartzCore
 
+/// Decorative snapshots have no external callers waiting for a reply. Each
+/// page holds just the newest pending shot of each kind. A tab preview can
+/// take precedence before WebKit loses the page's backing surface.
+@MainActor
+final class PhantomPageSamples {
+    typealias Reply = @MainActor (NSImage?, Error?) -> Void
+    private struct Request {
+        var shot: PageShot
+        let reply: Reply
+    }
+    private var waiting: [UInt8: Request] = [:]
+    private var state = PhantomSampleState()
+
+    func reset() {
+        waiting.removeAll(keepingCapacity: true)
+        _ = phantom_page_sample(&state, 4, 0, CACurrentMediaTime())
+    }
+
+    func preview() -> UInt64 {
+        phantom_page_sample(&state, 3, 0, CACurrentMediaTime()).ticket
+    }
+
+    func finishedPreview(_ page: PageView, ticket: UInt64) {
+        let plan = phantom_page_sample(&state, 0, ticket, CACurrentMediaTime())
+        start(plan, page: page)
+    }
+
+    func submit(_ shot: PageShot, color: Bool, page: PageView, reply: @escaping Reply) {
+        let kind: UInt8 = color ? 2 : 1
+        var latest = shot
+        if waiting[kind]?.shot.afterUpdates == true { latest.afterUpdates = true }
+        waiting[kind] = Request(shot: latest, reply: reply)
+        let plan = phantom_page_sample(&state, kind, 0, CACurrentMediaTime())
+        start(plan, page: page)
+    }
+
+    private func start(_ plan: PhantomSamplePlan, page: PageView) {
+        guard plan.start != 0, let request = waiting.removeValue(forKey: plan.start) else { return }
+        guard page.window != nil else { reset(); return }
+        page.snapshot(request.shot) { [weak self, weak page] image, error in
+            guard let self, let page else { return }
+            let next = phantom_page_sample(&self.state, 0, plan.ticket, CACurrentMediaTime())
+            self.start(next, page: page)
+            if next.accept { request.reply(image, error) }
+        }
+    }
+}
+
 /// The policy consumes monotonic times and premultiplied sRGB samples.
 /// ColorSync, page ownership and the native snapshot stay with the host.
 struct PhantomPageUpdates {

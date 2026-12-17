@@ -152,9 +152,74 @@ pub unsafe extern "C" fn phantom_cells_shift(
     repairs
 }
 
+#[repr(C)]
+#[derive(Default, Debug, PartialEq)]
+pub struct RowFeatures {
+    clusters: usize,
+    blink: bool,
+}
+
+/// # Safety
+/// Borrow a readable row and arena, with exclusive output for cols indices.
+/// Snapshot copies only change on a new row identity or content generation.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_row_features(
+    page: Cells,
+    arena: &Arena,
+    cols: usize,
+    columns: *mut usize,
+) -> RowFeatures {
+    let mut result = RowFeatures::default();
+    let limit = cols.min(page.count);
+    let row = unsafe { read(page.base, limit) };
+    let output = unsafe { write(columns, limit) };
+    let mut skip = false;
+    for (i, &cell) in row.iter().enumerate() {
+        // Palette and RGB background cells encode their own attributes.
+        if !result.blink && cell & 2 == 0 {
+            result.blink = arena.blinks((cell >> 26) as u16);
+        }
+        if skip {
+            skip = false;
+            continue;
+        }
+        if cell & 3 == 1 {
+            output[result.clusters] = i;
+            result.clusters += 1;
+        }
+        skip = cell & WIDTH == WIDE;
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dirty_rows_find_blink_and_cluster_heads_without_scanning_padding() {
+        let mut arena = Arena::new(3, 0);
+        let key = (crate::rendition::BLINK as u64) << 52;
+        let style = (crate::arena::phantom_arena_style(&mut arena, key, 0) as u64) << 26;
+        let mut row = [style | 2, WIDE | 1, TAIL, 1, style];
+        let page = Cells {
+            base: row.as_mut_ptr(),
+            count: row.len(),
+        };
+        let mut columns = [0usize; 5];
+        let summary = unsafe { phantom_row_features(page, &arena, 4, columns.as_mut_ptr()) };
+        assert_eq!(
+            summary,
+            RowFeatures {
+                clusters: 2,
+                blink: false
+            }
+        );
+        assert_eq!(columns[..2], [1, 3]);
+        let full = unsafe { phantom_row_features(page, &arena, 5, columns.as_mut_ptr()) };
+        assert!(full.blink);
+        assert_eq!(full.clusters, 2);
+    }
 
     #[test]
     fn page_growth_copy_overlap_and_bounds() {

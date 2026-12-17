@@ -54,6 +54,7 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
     /// was when `said` came: a prompt's own title is not a program's.
     #if PHANTOM_RUST
     @ObservationIgnored private var watch = PhantomWatch()
+    @ObservationIgnored private var jobExit: TerminalJobExit?
     @ObservationIgnored private var display = PhantomTerminalDisplay()
     private var titleSource: PhantomTerminalDisplay.Source = .folder
     private var statusTitle: String?
@@ -108,9 +109,18 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
         }
     }
 
-    /// Keep the one-second fallback for shells without status events. All
-    /// sessions share the same main run-loop turn, including hidden ones.
+    #if PHANTOM_RUST
+    private static let monitor = TerminalMonitor<TerminalSession>(delay: { session, now in
+        phantom_watch_delay(&session.watch, now, session.view.window == nil, session.jobExit != nil)
+    }) { $0.look(periodic: true) }
+
+    func returnedToWindow() {
+        Self.monitor.wakeSoon()
+        look(periodic: true)
+    }
+    #else
     private static let monitor = TerminalMonitor<TerminalSession> { $0.look(periodic: true) }
+    #endif
 
     deinit {
         let view = view
@@ -205,7 +215,12 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
         let shell = process.shellPid
         #if PHANTOM_RUST
         let unresolved = command?.isEmpty == true
-        let source: UInt8 = periodic ? (view.window == nil ? 2 : 1) : (progress ? 3 : 0)
+        let source: UInt8
+        if periodic {
+            source = view.window != nil ? 1 : (jobExit == nil ? 2 : 4)
+        } else {
+            source = progress ? 3 : 0
+        }
         let plan = phantom_watch(&watch, shell, process.childfd, ProcessInfo.processInfo.systemUptime,
                                  source, unresolved, tcgetpgrp)
         let readDirectory = plan.directory
@@ -219,6 +234,17 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
         if readDirectory, let here = sampledFolder(of: shell), here != folder { folder = here }
         #if PHANTOM_RUST
         if plan.command {
+            jobExit = nil
+            if plan.group > 0 {
+                let group = plan.group
+                jobExit = TerminalJobExit(group: group) { [weak self] in
+                    guard let self, self.watch.group == group else { return }
+                    self.jobExit = nil
+                    Self.monitor.wakeSoon()
+                    self.look()
+                }
+            }
+            Self.monitor.wakeSoon()
             let next = plan.group == 0 ? nil : PhantomTerminals.program(Self.arguments(of: plan.group))
             if agent != next?.agent { agent = next?.agent }
             if command != next?.command { command = next?.command }
@@ -412,7 +438,13 @@ private struct TerminalRoom: NSViewRepresentable {
             term.bottomAnchor.constraint(equalTo: room.bottomAnchor),
         ])
         // The keys go to the shell as soon as the tab shows.
-        DispatchQueue.main.async { term.window?.makeFirstResponder(term) }
+        DispatchQueue.main.async { [weak tab] in
+            guard let window = term.window else { return }
+            window.makeFirstResponder(term)
+            #if PHANTOM_RUST
+            tab?.terminalSession?.returnedToWindow()
+            #endif
+        }
         return room
     }
 

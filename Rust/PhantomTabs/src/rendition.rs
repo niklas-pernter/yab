@@ -5,7 +5,7 @@ use super::read;
 // SwiftTerm's CharacterStyle bits. The overlay pins CharData.swift.
 const BOLD: u8 = 1;
 const UNDERLINE: u8 = 2;
-const BLINK: u8 = 4;
+pub(super) const BLINK: u8 = 4;
 const INVERSE: u8 = 8;
 const INVISIBLE: u8 = 16;
 const DIM: u8 = 32;

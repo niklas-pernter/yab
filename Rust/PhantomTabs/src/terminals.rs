@@ -59,6 +59,28 @@ pub unsafe extern "C" fn phantom_lead(states: *const u8, count: usize) -> usize 
     lead(unsafe { read(states, count) })
 }
 
+/// # Safety
+/// Borrow count status bytes, with 255 separating successive workspaces.
+/// Rank each workspace exactly as its mark does. Two blocked jobs in one
+/// workspace contribute just one request to the Terminal badge.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_workspace_asks(states: *const u8, count: usize) -> usize {
+    unsafe { read(states, count) }
+        .split(|&s| s == u8::MAX)
+        .filter(|row| row.get(lead(row)) == Some(&1))
+        .count()
+}
+
+#[test]
+fn workspace_badge_counts_asking_workspaces_once() {
+    let states = [255, 1, 1, 4, 255, 255, 2, 3, 4, 255, 4, 1];
+    assert_eq!(
+        unsafe { phantom_workspace_asks(states.as_ptr(), states.len()) },
+        2
+    );
+    assert_eq!(unsafe { phantom_workspace_asks(std::ptr::null(), 0) }, 0);
+}
+
 #[repr(C)]
 pub struct Indicator {
     pub(super) unseen: bool,

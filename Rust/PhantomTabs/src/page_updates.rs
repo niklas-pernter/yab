@@ -2,6 +2,134 @@
 //! No URL, host, page handle or pixel buffer survives a call.
 use crate::read;
 
+// A preview may be the last opportunity to capture a departing page.
+// It starts immediately. Decorative reads wait behind it and keep only
+// the latest request per kind. Never retain a native image or callback.
+const SHADE: u8 = 1;
+const TONE: u8 = 2;
+const PREVIEW: u8 = 3;
+const RESET: u8 = 4;
+
+#[repr(C)]
+#[derive(Default)]
+pub struct Samples {
+    serial: u64,
+    preview: u64,
+    reading: u64,
+    preview_at: f64,
+    reading_at: f64,
+    kind: u8,
+    waiting: u8,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct SamplePlan {
+    ticket: u64,
+    start: u8,
+    accept: bool,
+}
+
+impl Samples {
+    fn issue(&mut self) -> u64 {
+        self.serial = self.serial.wrapping_add(1).max(1);
+        self.serial
+    }
+
+    fn update(&mut self, event: u8, ticket: u64, now: f64) -> SamplePlan {
+        let mut plan = SamplePlan::default();
+        match event {
+            RESET => {
+                *self = Self {
+                    serial: self.serial,
+                    ..Self::default()
+                };
+                return plan;
+            }
+            PREVIEW => {
+                self.preview = self.issue();
+                self.preview_at = now;
+                return SamplePlan {
+                    ticket: self.preview,
+                    start: PREVIEW,
+                    accept: false,
+                };
+            }
+            SHADE | TONE => self.waiting |= event,
+            0 if ticket != 0 && ticket == self.preview => self.preview = 0,
+            0 if ticket != 0 && ticket == self.reading => {
+                plan.accept = self.waiting & self.kind == 0;
+                self.reading = 0;
+            }
+            _ => return plan,
+        }
+        // A web process can disappear without a response. Future requests
+        // must recover without a periodic timer or accepting the late reply.
+        if now - self.preview_at >= 2.0 {
+            self.preview = 0;
+        }
+        if now - self.reading_at >= 2.0 {
+            self.reading = 0;
+        }
+        if self.waiting != 0 && self.preview == 0 && self.reading == 0 {
+            // Alternate when both kinds are waiting during continuous scroll.
+            self.kind = if self.waiting == (SHADE | TONE) {
+                if self.kind == SHADE {
+                    TONE
+                } else {
+                    SHADE
+                }
+            } else {
+                self.waiting
+            };
+            self.waiting &= !self.kind;
+            self.reading = self.issue();
+            self.reading_at = now;
+            plan.ticket = self.reading;
+            plan.start = self.kind;
+        }
+        plan
+    }
+}
+
+/// # Safety
+/// Borrow one page's exclusive sampling state for the duration of this event.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_page_sample(
+    state: *mut Samples,
+    event: u8,
+    ticket: u64,
+    now: f64,
+) -> SamplePlan {
+    unsafe { &mut *state }.update(event, ticket, now)
+}
+
+#[test]
+fn preview_preempts_decorations_and_navigation_retires_stale_replies() {
+    let mut s = Samples::default();
+    let a = s.update(SHADE, 0, 1.);
+    let preview = s.update(PREVIEW, 0, 1.1);
+    assert_eq!(preview.start, PREVIEW);
+    for event in [SHADE, TONE, SHADE] {
+        assert_eq!(s.update(event, 0, 1.2).start, 0);
+    }
+    let old = s.update(0, a.ticket, 1.3);
+    assert!(!old.accept && old.start == 0);
+    let tone = s.update(0, preview.ticket, 1.4);
+    assert_eq!(tone.start, TONE);
+    let shade = s.update(0, tone.ticket, 1.5);
+    assert!(shade.accept && shade.start == SHADE);
+    s.update(RESET, 0, 1.6);
+    let new = s.update(SHADE, 0, 1.7);
+    assert!(!s.update(0, shade.ticket, 1.8).accept);
+    assert!(s.update(0, new.ticket, 1.9).accept);
+    let lost = s.update(TONE, 0, 2.);
+    let retry = s.update(TONE, 0, 5.);
+    assert_eq!(retry.start, TONE);
+    assert!(!s.update(0, lost.ticket, 5.1).accept);
+    assert!(s.update(0, retry.ticket, 5.2).accept);
+}
+
 const WAKE: u8 = 0;
 const WEBKIT: u8 = 1;
 const CHROMIUM: u8 = 2;

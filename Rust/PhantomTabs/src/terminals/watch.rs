@@ -14,6 +14,29 @@ pub struct Watch {
 const CLOCK: u8 = 1;
 const PARKED_CLOCK: u8 = 2;
 const PROGRESS: u8 = 3;
+const EXIT_WATCHED_CLOCK: u8 = 4;
+const PARKED_INTERVAL: f64 = 4.0;
+
+/// # Safety
+/// Read one initialized watch. Only back off once the host has an exit
+/// notification for the current foreground process. A suspended job may
+/// return to the prompt without exiting, so keep a bounded fallback.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_watch_delay(
+    watch: *const Watch,
+    now: f64,
+    parked: bool,
+    observing_exit: bool,
+) -> f64 {
+    let watch = unsafe { &*watch };
+    if parked && observing_exit && watch.group > 0 && !watch.retry {
+        let age = now - watch.sampled;
+        if (0.0..PARKED_INTERVAL).contains(&age) {
+            return (PARKED_INTERVAL - age).max(1.0);
+        }
+    }
+    1.0
+}
 
 /// # Safety
 /// Pass exclusive initialized state and a PTY query which cannot reenter this watch.
@@ -37,8 +60,17 @@ pub unsafe extern "C" fn phantom_watch(
     // A newly launched program can publish its first title before its
     // arguments are available. Retry once on the shared clock, never on
     // every title or progress event.
-    let periodic = matches!(source, CLOCK | PARKED_CLOCK);
+    let periodic = matches!(source, CLOCK | PARKED_CLOCK | EXIT_WATCHED_CLOCK);
     let retry = periodic && unresolved && watch.retry;
+    if source == EXIT_WATCHED_CLOCK
+        && !replaced
+        && !unresolved
+        && !watch.retry
+        && watch.group > 0
+        && (0.0..PARKED_INTERVAL - 0.05).contains(&(now - watch.sampled))
+    {
+        return idle;
+    }
     // Repeated progress from the same running job can reuse a recent PTY
     // sample. The report itself still reaches the tab immediately.
     let reusable = periodic || (source == PROGRESS && watch.group != 0 && !unresolved);
@@ -63,9 +95,9 @@ pub unsafe extern "C" fn phantom_watch(
     }
     // Keep detecting foreground jobs every tick. Only the separate directory
     // lookup for a parked, unchanged prompt can wait until the next refresh.
-    if source == PARKED_CLOCK
+    if matches!(source, PARKED_CLOCK | EXIT_WATCHED_CLOCK)
         && !plan.command
-        && (0.0..4.0).contains(&(now - watch.directory_sampled))
+        && (0.0..PARKED_INTERVAL).contains(&(now - watch.directory_sampled))
     {
         plan.directory = false;
     }
@@ -164,6 +196,26 @@ mod tests {
         missing: bool,
     ) -> Foreground {
         unsafe { phantom_watch(watch, 10, reported, time, u8::from(periodic), missing, echo) }
+    }
+
+    #[test]
+    fn watched_job_backs_off_only_while_detached_and_events_still_win() {
+        let mut w = Watch::default();
+        poll(&mut w, 25, 1., false, false);
+        assert_eq!(unsafe { phantom_watch_delay(&w, 1., true, true) }, 1.);
+        poll(&mut w, 25, 2., true, false);
+        assert_eq!(unsafe { phantom_watch_delay(&w, 2., true, true) }, 4.);
+        assert_eq!(unsafe { phantom_watch_delay(&w, 2., false, true) }, 1.);
+        assert_eq!(unsafe { phantom_watch_delay(&w, 2., true, false) }, 1.);
+        let skipped = unsafe { phantom_watch(&mut w, 10, 10, 3., EXIT_WATCHED_CLOCK, false, echo) };
+        assert_eq!(skipped.group, 25);
+        let resumed = unsafe { phantom_watch(&mut w, 10, 10, 6., EXIT_WATCHED_CLOCK, false, echo) };
+        assert!(resumed.command && resumed.directory);
+        poll(&mut w, 25, 7., false, false);
+        poll(&mut w, 25, 8., true, false);
+        let exit = poll(&mut w, 10, 8.01, false, false);
+        assert!(exit.command && exit.directory);
+        assert_eq!(unsafe { phantom_watch_delay(&w, 8.01, true, true) }, 1.);
     }
 
     #[test]

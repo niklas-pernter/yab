@@ -7,12 +7,30 @@ extension TerminalSnapshot.Row {
         Swift.swap(&sourceGeneration, &donor.sourceGeneration)
         Swift.swap(&resolvedCharacters, &donor.resolvedCharacters)
         Swift.swap(&resolvedText, &donor.resolvedText)
+        Swift.swap(&hasBlink, &donor.hasBlink)
+        Swift.swap(&featureWidth, &donor.featureWidth)
         shifted = true
         donor.shifted = true
     }
 }
 
 private extension TerminalSnapshot {
+    func resolveFeatures(_ destination: Row, from source: BufferLine, width: Int) {
+        let limit = min(width, source.count)
+        if clusterColumns.count < limit { clusterColumns = Array(repeating: 0, count: limit) }
+        let features = source.rowFeatures(limit, columns: &clusterColumns)
+        destination.featureWidth = width
+        destination.hasBlink = features.blink
+        destination.resolvedCharacters.removeAll(keepingCapacity: true)
+        destination.resolvedText.removeAll(keepingCapacity: true)
+        for i in 0..<features.clusters {
+            let col = clusterColumns[i]
+            let text = source.packedView(at: col).getText()
+            destination.resolvedCharacters[col] = text.first
+            destination.resolvedText[col] = text
+        }
+    }
+
     func reuseScrolledRows(_ buffer: Buffer, arena: CellArena) {
         let count = rows.count
         guard firstRow != buffer.yDisp || totalLinesTrimmed != buffer.totalLinesTrimmed,

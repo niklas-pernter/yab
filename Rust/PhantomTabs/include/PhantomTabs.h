@@ -445,7 +445,8 @@ PhantomForeground phantom_foreground(int32_t previous, int32_t shell, int32_t gr
 // Zero-initialize one watch per terminal. The callback reads the live PTY group.
 typedef struct { double sampled, directory_sampled; int32_t shell, group; bool retry; } PhantomWatch;
 typedef int32_t (*PhantomGetGroup)(int32_t);
-// Source: 0 event, 1 clock, 2 detached clock, 3 same-job progress.
+// Source: 0 event, 1 clock, 2 detached clock, 3 same-job progress, 4 detached with exit notifications.
+double phantom_watch_delay(const PhantomWatch *, double now, bool parked, bool observing_exit);
 PhantomForeground phantom_watch(PhantomWatch *, int32_t shell, int32_t fd, double now,
                                  uint8_t source, bool unresolved, PhantomGetGroup);
 // Command bytes replace the start of a KERN_PROCARGS2 response. Agents are
@@ -454,6 +455,8 @@ typedef struct { size_t length; uint8_t agent; } PhantomProgram;
 PhantomProgram phantom_program(uint8_t *bytes, size_t count);
 // States: 0 absent, 1 blocked, 2 working, 3 done, 4 failed, 5 idle.
 size_t phantom_lead(const uint8_t *states, size_t count);
+// 255 separates rows of terminal status codes.
+size_t phantom_workspace_asks(const uint8_t *states, size_t count);
 typedef struct { bool unseen; uint8_t state; } PhantomIndicator;
 PhantomIndicator phantom_indicator(uint8_t previous, uint8_t current, bool active, bool running, bool unseen);
 typedef struct { bool first, terminal, workspace, current; } PhantomSpace;
@@ -648,6 +651,8 @@ void phantom_cells_free(PhantomCells);
 bool phantom_cells_fill(PhantomCells, size_t start, size_t n, uint64_t fill);
 bool phantom_cells_copy(PhantomCells dst, size_t to, PhantomCells src, size_t from, size_t n);
 bool phantom_cells_any(PhantomCells, const PhantomArena *);
+typedef struct { size_t clusters; bool blink; } PhantomRowFeatures;
+PhantomRowFeatures phantom_row_features(PhantomCells, const PhantomArena *, size_t cols, size_t *columns);
 bool phantom_cells_seam(PhantomCells, size_t column);
 intptr_t phantom_cells_shift(PhantomCells, size_t pos, size_t n, size_t margin, uint64_t fill, bool insert);
 size_t phantom_text_end(const uint64_t *, size_t width, const PhantomArena *);
@@ -907,6 +912,14 @@ typedef struct {
 } PhantomPageUpdateState;
 typedef struct { double deadline; bool arrival, scroll, confirm; } PhantomPageUpdate;
 PhantomPageUpdate phantom_page_update(PhantomPageUpdateState *, uint8_t event, double now);
+typedef struct {
+    uint64_t serial, preview, reading;
+    double preview_at, reading_at;
+    uint8_t kind, waiting;
+} PhantomSampleState;
+typedef struct { uint64_t ticket; uint8_t start; bool accept; } PhantomSamplePlan;
+// 0 reply, 1 lightness, 2 color strip, 3 immediate preview, 4 navigation.
+PhantomSamplePlan phantom_page_sample(PhantomSampleState *, uint8_t event, uint64_t ticket, double now);
 // Premultiplied sRGB RGBA, sampled synchronously. NaN means no shade.
 double phantom_page_lightness(const uint8_t *rgba, size_t bytes);
 typedef struct { double red, green, blue; bool valid; } PhantomPageRGB;
@@ -1363,6 +1376,9 @@ PhantomRectangle phantom_rectangle_copy(PhantomScreen, const intptr_t *, size_t 
 // SIZE_MAX changes requires native background color conversion for this row.
 PhantomErased phantom_rectangle_clear(PhantomCells, size_t left, size_t width, bool iso);
 PhantomPosition phantom_motion(PhantomScreen, uint8_t command, intptr_t p, intptr_t q);
+typedef struct { size_t consumed; intptr_t x, y, first_dirty, last_dirty; } PhantomMotionRun;
+PhantomMotionRun phantom_motion_run(PhantomScreen, uint8_t first, intptr_t p, intptr_t q,
+                                    bool reverse_wrap, const uint8_t *suffix, size_t length);
 PhantomPosition phantom_wrap_back(PhantomScreen, intptr_t count, bool pending, bool extended, void *, PhantomWrapped);
 intptr_t phantom_tab_stop(const bool *flags, size_t size, intptr_t from, intptr_t edge, intptr_t count, bool forward);
 
@@ -1386,6 +1402,7 @@ typedef struct {
     bool accepted;
 } PhantomReportEdit;
 PhantomReports *phantom_reports_new(void);
+intptr_t phantom_reports_find(const PhantomReports *, const uint8_t *id, size_t length);
 void phantom_reports_free(PhantomReports *);
 PhantomReportEdit phantom_reports_replace(PhantomReports *, const uint8_t *id, size_t length, bool active, bool named);
 PhantomReportEdit phantom_reports_clear(PhantomReports *, const uint8_t *id, size_t length, bool exiting);

@@ -64,6 +64,7 @@ final class EscapeSequenceParser {
                 case PhantomEscape:
                     dispatchEsc(collect: copy(event), code: UInt8(event.code), terminal)
                 case PhantomControl:
+                    if terminal.moveCursorRun(event, input: input, position: &position) { break }
                     if event.code == 0x6d { _parsColonMask = event.colons }
                     if event.code == 0x6d && event.length == 0,
                        terminal.printStyled(data, input: input, position: &position, first: event,

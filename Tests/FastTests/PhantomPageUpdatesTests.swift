@@ -1,10 +1,40 @@
 #if PHANTOM_RUST
 import AppKit
 import Testing
+import WebKit
 @testable import Fast
 
 @MainActor
 struct PhantomPageUpdatesTests {
+    @Test func previewReleasesOnlyTheLatestToolbarSamples() async throws {
+        let rect = NSRect(x: 0, y: 0, width: 240, height: 160)
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let page = PageView(frame: rect, configuration: config)
+        let window = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = page
+        defer { page.stopLoading(); window.close() }
+        page.loadHTMLString("<html><body>local</body></html>", baseURL: nil)
+        for _ in 0..<150 where page.isLoading { try await Task.sleep(for: .milliseconds(20)) }
+        try #require(!page.isLoading)
+        var received: [Int] = []
+        let samples = page.pageSamples
+        let old = samples.preview()
+        page.sampleToolbar(PageShot(width: 16, afterUpdates: false), color: false) { _, _ in received.append(0) }
+        samples.reset()
+        let active = samples.preview()
+        for i in 1...3 {
+            page.sampleToolbar(PageShot(width: 16, afterUpdates: false), color: false) { _, _ in received.append(i) }
+        }
+        page.sampleToolbar(PageShot(width: 64, afterUpdates: false), color: true) { _, _ in received.append(4) }
+        samples.finishedPreview(page, ticket: old)
+        #expect(received.isEmpty)
+        samples.finishedPreview(page, ticket: active)
+        for _ in 0..<150 where received.count < 2 { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(received == [3, 4])
+    }
+
     @Test func latestURLAndColorConfirmationHaveIndependentDeadlines() {
         var clock = PhantomPageUpdates()
         let first = clock.update(.webKit, at: 2)

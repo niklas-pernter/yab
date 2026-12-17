@@ -12,7 +12,9 @@ final class TerminalProgramStatusStore {
     deinit { phantom_reports_free(index) }
 
     func snapshot(id: String) -> TerminalProgramStatus? {
-        snapshots.first { $0.id == id }
+        var key = id.utf8.allSatisfy({ $0 < 128 }) ? id : id.precomposedStringWithCanonicalMapping
+        let at = key.withUTF8 { phantom_reports_find(index, $0.baseAddress, $0.count) }
+        return at >= 0 ? snapshots[at] : nil
     }
 
     func replace(_ record: TerminalProgramStatus) {
@@ -39,10 +41,15 @@ final class TerminalProgramStatusStore {
     @discardableResult
     private func apply(_ edit: PhantomReportEdit, replacement: TerminalProgramStatus? = nil) -> Bool {
         guard edit.accepted else { return false }
-        for position in UnsafeBufferPointer(start: edit.removed, count: edit.removals) {
-            snapshots.remove(at: Int(position))
+        if let replacement, edit.removals == 1, let last = snapshots.indices.last,
+           Int(edit.removed[0]) == last {
+            snapshots[last] = replacement
+        } else {
+            for position in UnsafeBufferPointer(start: edit.removed, count: edit.removals) {
+                snapshots.remove(at: Int(position))
+            }
+            if let replacement { snapshots.append(replacement) }
         }
-        if let replacement { snapshots.append(replacement) }
         for binding in UnsafeBufferPointer(start: edit.bindings, count: edit.changes) {
             let app = binding.provider < 0 ? nil : snapshots[Int(binding.provider)].app
             snapshots[Int(binding.row)].effectiveApp = app
