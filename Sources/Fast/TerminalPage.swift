@@ -42,7 +42,7 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
     private(set) var folder = FileManager.default.homeDirectoryForCurrentUser.path
     /// The program in front of the shell, as it was started; nil at the prompt.
     private(set) var command: String?
-    /// That program is an agent: the name its icon is kept under (AgentIcons).
+    /// The foreground coding agent, by its CLI name.
     private(set) var agent: String?
     /// The title the program in front gave its window.
     private(set) var said: String?
@@ -67,7 +67,7 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
     #endif
 
     /// How each agent is started, and what its tab is called until it says.
-    static let agents = ["claude": "Claude Code", "codex": "Codex", "gemini": "Gemini"]
+    static let agents = ["claude": "Claude Code", "codex": "Codex", "gemini": "Gemini", "agy": "Antigravity"]
 
     static func of(_ tab: Tab) -> TerminalSession? {
         // An outgoing workspace can still mount its view during the
@@ -90,13 +90,19 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
         view.nativeForegroundColor = Palette.NS.ink
         #if PHANTOM_RUST
         view.deferHiddenPresentation()
+        if TerminalSpace.on, PhantomShellLaunch.eligible(tab) {
+            let reader = PhantomPullReader { [weak self] group, link in
+                self?.receivePull(group, link: link)
+            }
+            view.process.observePhantomOutput { bytes, fd in reader.feed(bytes, fd: fd) }
+        }
         #endif
         // A test world's window is often behind others, and its pictures
         // are taken there: drawn all the same.
         if Store.testing { view.suspendsRenderingWhenNotVisible = false }
         let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
-        // A login shell, so PATH is the person's own and claude, codex and
-        // gemini are found as they are in any other terminal.
+        // A login shell, so PATH is the person's own and claude, codex, agy
+        // and gemini are found as they are in any other terminal.
         let environment = Terminal.getEnvironmentVariables(termName: "xterm-256color")
         #if PHANTOM_RUST
         if let helper = PhantomShellLaunch.helperPath, PhantomShellLaunch.eligible(tab) {
@@ -110,7 +116,8 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
             Task {
                 let connection = await Task.detached(priority: .userInitiated) { launch.connect() }.value
                 if connection.pid > 0 {
-                    view.process.attachPhantomShell(pid: connection.pid, master: connection.master, output: connection.output)
+                    view.process.attachPhantomShell(pid: connection.pid, master: connection.master,
+                                                      output: connection.output, replay: connection.replay)
                     if closed { view.process.endPhantomShell() }
                     else { returnedToWindow() }
                 } else if !closed {
@@ -141,6 +148,16 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
     }
 
     #if PHANTOM_RUST
+    private func receivePull(_ group: pid_t, link: String) {
+        guard !closed, let tab, tab.terminalSession === self, !tab.gone,
+              let browser = tab.delegate as? Browser else { return }
+        // A link can precede the first title or clock tick. Never attribute a
+        // queued event to a new job that has since taken over this terminal.
+        look()
+        guard watch.group == group, agent != nil, let url = URL(string: link) else { return }
+        browser.keepTerminalPull(url, from: tab)
+    }
+
     func closeShell() {
         closed = true
         view.process.endPhantomShell()
@@ -189,7 +206,7 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
     var place: String { (folder as NSString).abbreviatingWithTildeInPath }
 
     /// The agent's own mark in the prompt's place, while one is in front.
-    var icon: NSImage? { agent.flatMap(AgentIcons.bundled) }
+    var icon: NSImage? { agent.flatMap { AgentIcons.bundled($0 == "agy" ? "gemini" : $0) } }
 
     #if PHANTOM_RUST
     // Observe each visible value independently. Token counts and changing

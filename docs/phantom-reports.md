@@ -55,9 +55,33 @@ job in place until a successful sample.
 Swift queries Darwin on a foreground change. Rust compacts the argument
 basenames into the same temporary buffer. It counts empty arguments
 and stops after the declared argument count, before the environment.
-Only the first two names can identify an agent, including a script
-launched by an interpreter. The host decodes the returned prefix once.
+The executable can identify Codex, Claude Code, Antigravity (`agy`) or
+Gemini. A recognized launcher such as Node or Bash can identify the agent
+through its first script argument. A filename passed to `cat` cannot.
+The host decodes the returned prefix once.
 At the prompt, the tab shows the shell's current directory again.
+Working, blocked and completed states depend on the program sending
+status reports. Recognizing its executable alone supplies no such state.
+
+## Pull requests in Terminal workspaces
+
+While an agent is in front, a GitHub pull request URL in live output
+creates a Kept tab in the terminal's own workspace. For example,
+`https://github.com/example/project/pull/42/files` creates the sleeping
+row `example/project #42`. It stays above the divider until you remove it.
+The terminal keeps focus, including when its workspace is parked.
+
+The [Rust scanner](../Rust/PhantomTabs/src/terminals/pulls.rs) accepts
+complete HTTPS links on github.com in ordinary text or OSC 8 hyperlinks.
+It discards subpages, queries and fragments. The [browser](../Sources/Fast/PhantomPulls.swift)
+checks the foreground job again, skips private and automation terminals,
+and reuses matching tabs by home or current URL. Existing folders and
+split pairs stay together. Only the first 16 distinct links per foreground
+job are considered, so a redraw cannot keep adding tabs.
+
+Detection uses the link itself. It does not run Git, fetch a branch's
+PRs or check whether GitHub considers a linked PR open. A linked
+historical PR can be kept too. The page loads when selected.
 
 ## Reproduce
 

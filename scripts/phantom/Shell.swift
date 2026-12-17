@@ -3,6 +3,12 @@
 // paste checks, foreground-process sampling and window-size implementation.
 #if os(macOS) && !SWIFTTERM_EMBEDDED
 extension LocalProcess {
+    /// The borrowed read runs under the session lock. It must not reenter
+    /// LocalProcess or retain the pointer beyond the call.
+    public func observePhantomOutput(_ read: @escaping @Sendable (UnsafeBufferPointer<UInt8>, Int32) -> Void) {
+        session.withLock { $0.phantomRead = read }
+    }
+
     public func awaitPhantomShell() {
         session.withLock { $0.phantomInput = [] }
     }
@@ -16,7 +22,7 @@ extension LocalProcess {
         }
     }
 
-    public func attachPhantomShell(pid: pid_t, master: Int32, output: Int32) {
+    public func attachPhantomShell(pid: pid_t, master: Int32, output: Int32, replay: Int) {
         let channel = DispatchIO(type: .stream, fileDescriptor: master, queue: writeQueue) { _ in
             Darwin.close(master)
         }
@@ -27,6 +33,7 @@ extension LocalProcess {
             state.shellPid = pid
             state.childfd = master
             state.phantomOutput = output
+            state.phantomReplay = replay
             state.writeChannel = channel
             state.pipeline = pipeline
         }

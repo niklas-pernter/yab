@@ -689,7 +689,19 @@ def local_process(root):
                      "a33848a085fa5778f55c70157ec758e0fe03b6c3bb25bd2ca45f26e058617417")
     source = source.replace("    var childfd: Int32 = -1", """    var childfd: Int32 = -1
     var phantomOutput: Int32 = -1
-    var phantomInput: [UInt8]?""", 1)
+    var phantomInput: [UInt8]?
+    var phantomReplay = 0
+    var phantomRead: (@Sendable (UnsafeBufferPointer<UInt8>, Int32) -> Void)?""", 1)
+    source = source.replace("            return (debugTotal, logPath)", """            if let read = state.phantomRead {
+                let skip = min(state.phantomReplay, data.count)
+                state.phantomReplay -= skip
+                if skip < data.count {
+                    data.withUnsafeBufferPointer { bytes in
+                        read(UnsafeBufferPointer(rebasing: bytes[skip...]), state.childfd)
+                    }
+                }
+            }
+            return (debugTotal, logPath)""", 1)
     source = source.replace("    public func send (data: ArraySlice<UInt8>) {", """    public func send (data: ArraySlice<UInt8>) {
         if session.withLock({ state in
             guard state.phantomInput != nil else { return false }

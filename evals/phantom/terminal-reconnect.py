@@ -22,7 +22,7 @@ def alive(pid):
         return False
 
 
-def exercise(app, baseline):
+def exercise(app, baseline, upgrade_from=None):
     workday.configure_probe()
     profile = Path(workday.load["FOLDER"])
     world = workday.load["WORLD"]
@@ -32,7 +32,7 @@ def exercise(app, baseline):
     with tempfile.TemporaryDirectory(prefix="phantom-reconnect-") as path:
         folder = Path(path)
         fixture = script(folder, 1, 1)
-        pid = workday.start_app(app, fixture, False, None, watchdog=False)
+        pid = workday.start_app(upgrade_from or app, fixture, False, None, watchdog=False)
 
         def rows():
             return {tab["id"]: tab["row"] for tab in ask({"do": "tabs"})["tabs"]
@@ -124,6 +124,9 @@ def exercise(app, baseline):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", type=Path)
-    parser.add_argument("--baseline", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--baseline", action="store_true")
+    mode.add_argument("--upgrade-from", type=Path, help="Start jobs with the previous app's terminal helper")
     args = parser.parse_args()
-    exercise(args.app.resolve(strict=True), args.baseline)
+    exercise(args.app.resolve(strict=True), args.baseline,
+             args.upgrade_from.resolve(strict=True) if args.upgrade_from else None)

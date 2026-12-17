@@ -72,6 +72,7 @@ enum PhantomTerminals {
             case 1: agent = "claude"
             case 2: agent = "codex"
             case 3: agent = "gemini"
+            case 4: agent = "agy"
             default: agent = nil
             }
             return (String(decoding: bytes.prefix(parsed.length), as: UTF8.self), agent)

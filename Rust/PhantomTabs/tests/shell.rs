@@ -26,7 +26,7 @@ fn connect(key: &CString) -> shell::Shell {
     }
 }
 
-fn attach(key: &CString) -> (i32, File, UnixStream) {
+fn attach(key: &CString) -> (i32, File, UnixStream, usize) {
     let session = connect(key);
     assert!(session.pid > 1, "{}", std::io::Error::last_os_error());
     unsafe {
@@ -34,6 +34,7 @@ fn attach(key: &CString) -> (i32, File, UnixStream) {
             session.pid,
             File::from_raw_fd(session.master),
             UnixStream::from_raw_fd(session.output),
+            session.replay,
         )
     }
 }
@@ -76,7 +77,7 @@ fn helper_cannot_hold_the_browser_profile_lock() {
     // must release it before the first terminal handshake completes.
     const F_SETFD: i32 = 2;
     assert_eq!(unsafe { fcntl(lock.as_raw_fd(), F_SETFD, 0i32) }, 0);
-    let (_, _input, mut output) = attach(&key);
+    let (_, _input, mut output, _) = attach(&key);
     drop(lock);
     let result = replacement.try_lock();
     output.write_all(b"S").unwrap();
@@ -87,7 +88,8 @@ fn helper_cannot_hold_the_browser_profile_lock() {
 fn exit_and_closing_a_dormant_tab_both_release_the_socket() {
     for explicit in [false, true] {
         let key = unique_key();
-        let (pid, mut input, mut output) = attach(&key);
+        let (pid, mut input, mut output, initial) = attach(&key);
+        assert_eq!(initial, 0);
         writeln!(input, "echo hello-$$").unwrap();
         until(&mut output, &format!("hello-{pid}"));
         if explicit {
@@ -114,7 +116,8 @@ fn live_pty_replays_detached_output_and_accepts_input_after_reconnect() {
     let key = unique_key();
     let exists = || unsafe { shell::phantom_shell_exists(key.as_ptr()) };
     assert!(!exists());
-    let (pid, mut input, mut output) = attach(&key);
+    let (pid, mut input, mut output, initial) = attach(&key);
+    assert_eq!(initial, 0);
     writeln!(input, "stty -echo; v=durable; echo start-$$").unwrap();
     until(&mut output, &format!("start-{pid}"));
     assert_eq!(
@@ -130,9 +133,11 @@ fn live_pty_replays_detached_output_and_accepts_input_after_reconnect() {
     until(&mut output, &format!("live-{pid}"));
     drop((input, output));
     std::thread::sleep(Duration::from_millis(450));
-    let (same, mut input, mut output) = attach(&key);
+    let (same, mut input, mut output, replay) = attach(&key);
     assert_eq!(same, pid);
-    let bytes = until(&mut output, &format!("detached-{pid}"));
+    let mut bytes = vec![0; replay];
+    output.read_exact(&mut bytes).unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains(&format!("detached-{pid}")));
     assert!(!bytes.windows(4).any(|b| b == b"YmFk"));
     writeln!(input, "echo $v-$$").unwrap();
     until(&mut output, &format!("durable-{pid}"));

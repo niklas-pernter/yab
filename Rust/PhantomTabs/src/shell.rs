@@ -29,6 +29,7 @@ pub struct Shell {
     pub pid: i32,
     pub master: i32,
     pub output: i32,
+    pub replay: usize,
 }
 
 fn endpoint(key: &[u8], create: bool) -> io::Result<PathBuf> {
@@ -111,8 +112,27 @@ fn open(path: &Path, launch: Launch<'_>) -> io::Result<Shell> {
     // after a helper crash. A busy or unresponsive helper is never replaced.
     let lock = File::open(path.parent().unwrap())?;
     lock.lock()?;
-    let mut stream = match connect(path) {
-        Ok(stream) => stream,
+    let mut replay = 0;
+    let stream = match connect(path) {
+        Ok(mut stream) => {
+            // Ask for an attachment with a replay length. Pre-existing
+            // helpers close unknown requests, so retry their original
+            // attachment protocol without replacing the running shell.
+            stream.write_all(b"R")?;
+            let mut size = [0; 4];
+            match stream.read_exact(&mut size) {
+                Ok(()) => {
+                    replay = u32::from_be_bytes(size) as usize;
+                    stream
+                }
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                    let mut legacy = connect(path)?;
+                    legacy.write_all(b"A")?;
+                    legacy
+                }
+                Err(e) => return Err(e),
+            }
+        }
         Err(err)
             if matches!(
                 err.kind(),
@@ -132,11 +152,12 @@ fn open(path: &Path, launch: Launch<'_>) -> io::Result<Shell> {
                 let _ = fs::remove_file(path);
                 return Err(e);
             }
-            connect(path)?
+            let mut stream = connect(path)?;
+            stream.write_all(b"A")?;
+            stream
         }
         Err(e) => return Err(e),
     };
-    stream.write_all(b"A")?;
     drop(lock);
     let mut pid = 0;
     let master = unsafe { phantom_pty_receive(stream.as_raw_fd(), &mut pid) };
@@ -147,6 +168,7 @@ fn open(path: &Path, launch: Launch<'_>) -> io::Result<Shell> {
         pid,
         master,
         output: stream.into_raw_fd(),
+        replay,
     })
 }
 
@@ -167,6 +189,7 @@ pub unsafe extern "C" fn phantom_shell_open(
         pid: 0,
         master: -1,
         output: -1,
+        replay: 0,
     };
     if key.is_null() || helper.is_null() || shell.is_null() || home.is_null() || env.is_null() {
         return failed;

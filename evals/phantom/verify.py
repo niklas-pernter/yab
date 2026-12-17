@@ -26,7 +26,7 @@ def check_bundle(app):
                           ("index", "lookup", "switch", "back", "idle", "relief", "previews",
                            "lifecycle", "inactive", "sleep_width", "landing", "positions", "folder",
                            "repair", "move", "arrange", "close", "nests", "gather", "layout", "foreground", "lead",
-                           "watch", "program", "shell_open", "shell_exists", "shell_stop",
+                           "watch", "program", "pulls_new", "pulls_free", "pulls_feed", "shell_open", "shell_exists", "shell_stop",
                            "undo_row", "undo_same_tabs", "undo_pick",
                            "pin_order", "pin_match", "pin_pairs", "put_away", "reopen", "refold", "kept_spot",
                            "indicator", "spaces", "transfer", "restore", "groups", "filters", "compile_filters", "filters_free", "progress", "crashes", "overloaded",

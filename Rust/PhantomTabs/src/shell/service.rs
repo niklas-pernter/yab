@@ -156,15 +156,28 @@ pub fn run() -> io::Result<()> {
             deadline = Instant::now() + DETACHED;
         }
         if flags & 1 != 0 {
-            let Some((stream, op)) = request(&listener) else {
+            let Some((mut stream, op)) = request(&listener) else {
                 continue;
             };
             if client.is_none() {
                 if op == b'S' {
                     break;
                 }
-                if op == b'A' && unsafe { phantom_pty_send(stream.as_raw_fd(), master, pid) } != 0 {
-                    pending = history.snapshot();
+                if matches!(op, b'A' | b'R') {
+                    let replay = history.snapshot();
+                    // The browser still renders this prefix. Its link observer
+                    // must not perform actions again when a tab reconnects.
+                    if op == b'R'
+                        && stream
+                            .write_all(&(replay.len() as u32).to_be_bytes())
+                            .is_err()
+                    {
+                        continue;
+                    }
+                    if unsafe { phantom_pty_send(stream.as_raw_fd(), master, pid) } == 0 {
+                        continue;
+                    }
+                    pending = replay;
                     sent = 0;
                     client = Some(stream);
                 }

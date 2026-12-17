@@ -40,6 +40,13 @@ clipboard operations, bells, graphics and device queries. Replay is a
 bounded reconstruction. A full-screen program may need to redraw, and
 older scrollback can be lost. Nothing re-executes a command from history.
 
+On reattachment, new helpers report the replay byte count before handing
+over the terminal descriptor. SwiftTerm draws that prefix while the
+[pull request observer](phantom-reports.md#pull-requests-in-terminal-workspaces)
+skips it. This also skips links printed while detached. Older helpers
+can still reconnect through the original protocol, which lacks this
+boundary and can present old text to the observer.
+
 The [reconnect check](../evals/phantom/terminal-reconnect.py) launches
 two synthetic foreground jobs in a disposable profile. It checks process
 and tab identities across normal quit and forced browser exit, status

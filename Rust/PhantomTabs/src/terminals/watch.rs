@@ -117,19 +117,37 @@ pub struct Program {
     agent: u8,
 }
 
-// Include wrappers like "node /bin/codex.js", ignoring later arguments.
+// Only recognize executable names. A document called codex.md or the
+// argument to "echo agy" must not enable agent-only terminal features.
+fn named(word: &[u8], names: &[&[u8]]) -> bool {
+    names.iter().any(|name| word.eq_ignore_ascii_case(name))
+}
+
 fn agent(name: &[u8]) -> u8 {
-    let end = name.iter().rposition(|&b| b == b'.').unwrap_or(name.len());
-    let stem = &name[..end];
-    if stem.eq_ignore_ascii_case(b"claude") {
+    let stem = match name.iter().rposition(|&b| b == b'.') {
+        Some(i) if named(&name[i + 1..], &[b"js", b"cjs", b"mjs", b"sh", b"exe"]) => &name[..i],
+        _ => name,
+    };
+    if named(stem, &[b"claude", b"claude-code"]) {
         1
-    } else if stem.eq_ignore_ascii_case(b"codex") {
+    } else if named(stem, &[b"codex", b"codex-cli"]) {
         2
-    } else if stem.eq_ignore_ascii_case(b"gemini") {
+    } else if named(stem, &[b"gemini", b"gemini-cli"]) {
         3
+    } else if named(stem, &[b"agy", b"antigravity", b"antigravity-cli"]) {
+        4
     } else {
         0
     }
+}
+
+fn launcher(name: &[u8]) -> bool {
+    named(
+        name,
+        &[
+            b"node", b"nodejs", b"npx", b"bun", b"bunx", b"deno", b"bash", b"sh", b"zsh", b"env",
+        ],
+    )
 }
 
 fn basename(word: &[u8]) -> std::ops::Range<usize> {
@@ -154,12 +172,15 @@ fn command(bytes: &mut [u8]) -> Option<Program> {
         return None;
     }
     let mut result = Program::default();
+    let mut wrapper = false;
     for index in 0..argc {
         let end = start + bytes[start..].iter().position(|&b| b == 0)?;
         let name = basename(&bytes[start..end]);
         let source = start + name.start..start + name.end;
-        if index < 2 && result.agent == 0 {
-            result.agent = agent(&bytes[source.clone()]);
+        if index == 0 || (index == 1 && wrapper) {
+            let word = &bytes[source.clone()];
+            result.agent = agent(word);
+            wrapper = result.agent == 0 && launcher(word);
         }
         if index != 0 {
             bytes[result.length] = b' ';
@@ -302,6 +323,14 @@ mod tests {
             ("CLAUDE\0/run/\0", "CLAUDE run", 1),
             ("node\0/usr/bin/gemini.mjs\0", "node gemini.mjs", 3),
             ("python\0/.codex\0", "python .codex", 0),
+            ("/home/u/.local/bin/agy\0resume\0", "agy resume", 4),
+            ("node\0/opt/AGY.js\0", "node AGY.js", 4),
+            ("antigravity\0-p\0", "antigravity -p", 4),
+            ("npx\0@anthropic-ai/claude-code\0", "npx claude-code", 1),
+            ("npx\0@openai/codex\0", "npx codex", 2),
+            ("cat\0/opt/codex.js\0", "cat codex.js", 0),
+            ("echo\0agy\0", "echo agy", 0),
+            ("node\0codex.md\0", "node codex.md", 0),
             ("cd\0///\0", "cd /", 0),
             ("echo\0/tmp/東京\0", "echo 東京", 0),
         ] {

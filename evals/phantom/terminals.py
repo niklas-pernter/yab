@@ -34,11 +34,26 @@ for i in range(1200):
     return shell
 
 
+COMMANDS = (("CLAUDE", "Claude Code"), ("codex.js", "Codex"), ("gemini", "Gemini"),
+            ("agy", "Antigravity"), ("report", "bash report  end"))
+
+
 def command_shell(folder):
     """No agent binaries or accounts. A shell waits for each label check."""
     lines = ["#!/bin/bash", "set -m", "cd " + shlex.quote(str(folder))]
-    for name in ("CLAUDE", "codex.js", "gemini", "report"):
-        (folder / name).write_text('while [ ! -f "$0.next" ]; do /bin/sleep 0.1; done\n')
+    for index, (name, _) in enumerate(COMMANDS, 1):
+        # OSC 8, a split plain URL, a repaint and an untrusted host.
+        url = f"https://github.com/example/phantom-test/pull/{index}"
+        payload = f"""while [ ! -f "$0.links" ]; do /bin/sleep 0.05; done
+printf '\\033]8;;{url}/files?ignored=1\\033\\\\PR\\033]8;;\\033\\\\\\n'
+printf 'https://github.com/example/phantom-test/pull/8'
+/bin/sleep 0.05
+printf '{index}\\n{url}#issuecomment-123\\nhttps://github.com.fake/o/r/pull/9\\n'
+printf '\\033]7501;state=blocked:kind=permission\\007'
+while [ ! -f "$0.next" ]; do /bin/sleep 0.05; done
+printf '\\033]7501;state=clear\\007'
+"""
+        (folder / name).write_text(payload)
         lines.append(shlex.join(["/bin/bash", name, "", "/local/end"]))
     lines.append("read -r response")
     shell = folder / "command-shell"
@@ -50,6 +65,7 @@ def command_shell(folder):
 def exercise_commands(folder):
     ask = workday.ask
     time.sleep(2)
+    workspace = ask({"do": "space", "workspace": True})["current"]
     ask({"do": "flood", "urls": ["yab://terminal"]})
     tab, = [t["id"] for t in ask({"do": "tabs"})["tabs"] if t["url"].startswith("yab://terminal")]
     ask({"do": "select", "id": tab})
@@ -57,14 +73,31 @@ def exercise_commands(folder):
     def label():
         return next(t["label"] for t in ask({"do": "tabs"})["tabs"] if t["id"] == tab)
 
-    for name, expected in (("CLAUDE", "Claude Code"), ("codex.js", "Codex"),
-                           ("gemini", "Gemini"), ("report", "bash report  end")):
+    links = set()
+    for index, (name, expected) in enumerate(COMMANDS, 1):
         # Never log unexpected command text. Older builds can include
         # a process environment entry when an argument is empty.
         wait_for(lambda: label() == expected, f"Unexpected terminal label during {name}")
+        if name == "agy":
+            other = ask({"do": "space", "workspace": True})["current"]
+        (folder / (name + ".links")).touch()
+        wait_for(lambda: ask({"do": "space"})["asks"] == 1, f"Missing status during {name}")
+        if name == "agy":
+            assert ask({"do": "space"})["current"] == other
+            assert not any(t["kept"] for t in ask({"do": "tabs"})["tabs"])
+            ask({"do": "space", "to": workspace})
+        if name != "report":
+            links.update(f"https://github.com/example/phantom-test/pull/{number}" for number in (index, 80 + index))
+        row = ask({"do": "tabs"})["tabs"]
+        kept = [t for t in row if t["kept"]]
+        assert [t["id"] for t in row if t["active"]] == [tab], f"Focus moved during {name}"
+        assert len(kept) == len(links) and {t["url"] for t in kept} == links, f"Wrong PR tabs during {name}"
+        assert all(t["asleep"] and t["pid"] == 0 and t["url"] == t["home"] for t in kept)
         (folder / (name + ".next")).touch()
+        wait_for(lambda: ask({"do": "space"})["asks"] == 0, f"Uncleared status after {name}")
     wait_for(lambda: label() == folder.name, "Prompt label did not return to the current directory")
-    return {"wrapped_agents": 3, "empty_argument_preserved": True, "prompt_restored": True}
+    return {"wrapped_agents": len(COMMANDS) - 1, "empty_argument_preserved": True, "prompt_restored": True,
+            "sleeping_pr_tabs": len(links), "parked_workspace": True, "focus_preserved": True}
 
 
 def wait_for(predicate, message):

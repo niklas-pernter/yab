@@ -11,7 +11,7 @@ typedef struct { PhantomID first, second; } PhantomPair;
 
 // Two caller-owned descriptors on success. Output is the stream read by
 // the parser. The master is for input, size, tty settings and job control.
-typedef struct { int32_t pid, master, output; } PhantomShell;
+typedef struct { int32_t pid, master, output; size_t replay; } PhantomShell;
 PhantomShell phantom_shell_open(const char *key, const char *helper, const char *shell, const char *home,
                                 const uint8_t *env, size_t length, uint16_t rows, uint16_t cols);
 bool phantom_shell_exists(const char *key);
@@ -461,6 +461,11 @@ PhantomForeground phantom_watch(PhantomWatch *, int32_t shell, int32_t fd, doubl
 // 0 unknown, 1 Claude Code, 2 Codex, 3 Gemini.
 typedef struct { size_t length; uint8_t agent; } PhantomProgram;
 PhantomProgram phantom_program(uint8_t *bytes, size_t count);
+typedef struct PhantomPulls PhantomPulls;
+PhantomPulls *phantom_pulls_new(void);
+void phantom_pulls_free(PhantomPulls *);
+void phantom_pulls_feed(PhantomPulls *, const uint8_t *, size_t, void *,
+                        void (*)(void *, const uint8_t *, size_t));
 // States: 0 absent, 1 blocked, 2 working, 3 done, 4 failed, 5 idle.
 size_t phantom_lead(const uint8_t *states, size_t count);
 // 255 separates rows of terminal status codes.
