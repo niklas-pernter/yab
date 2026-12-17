@@ -17,6 +17,10 @@ struct PhantomMediaPolls {
         phantom_media_captions(&state, available, visible, enabled)
     }
 
+    mutating func captionDelay(playing: Bool, refresh: Bool = false, at now: Double = CACurrentMediaTime()) -> Double {
+        phantom_caption_delay(&state, now, playing, refresh)
+    }
+
     mutating func read(_ channel: Channel, settling: Double = 0, at now: Double = CACurrentMediaTime()) -> UInt64? {
         let ticket = phantom_media_read(&state, channel.rawValue, now, settling)
         return ticket == 0 ? nil : ticket

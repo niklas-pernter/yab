@@ -49,6 +49,100 @@ pub struct Feed {
     recycle: bool,
 }
 
+/// Plan a complete prefix of plain CRLF rows in one pass. Leave at least
+/// one slot between the original cursor and the end of the batch so no
+/// row can be recycled before its text is committed.
+/// # Safety
+/// Lend count parser descriptors and count exclusive feed slots.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_tail_plan(
+    mut state: State,
+    cols: usize,
+    rows: usize,
+    runs: *const super::parser::PrintRun,
+    count: usize,
+    feeds: *mut Feed,
+) -> usize {
+    if rows == 0 || cols == 0 || !state.history || state.reading || state.selecting || state.images
+    {
+        return 0;
+    }
+    let mut used = 0;
+    let plans = unsafe { write(feeds, count) };
+    for run in unsafe { read(runs, count) }
+        .iter()
+        .take(state.capacity.saturating_sub(1))
+    {
+        if run.ending != 2 || run.ascii != run.length || run.length > cols {
+            break;
+        }
+        let next = phantom_scroll_feed(
+            state.head,
+            state.count,
+            state.capacity,
+            state.base,
+            rows - 1,
+            rows,
+            0,
+            rows - 1,
+        );
+        if next.ring.count == 0 {
+            break;
+        }
+        state.head = next.ring.head;
+        state.count = next.ring.count;
+        state.base = next.base;
+        plans[used] = next;
+        used += 1;
+    }
+    used
+}
+
+/// # Safety
+/// Lend the accepted prefix of parser descriptors, their original bytes
+/// and live, exclusively writable row allocations under the terminal lock.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_tail_write(
+    pages: *const Cells,
+    runs: *const super::parser::PrintRun,
+    count: usize,
+    input: *const u8,
+    size: usize,
+    style: u16,
+    semantic: u8,
+) -> usize {
+    let bytes = unsafe { read(input, size) };
+    let bits = (u64::from(style) << 26) | (u64::from(semantic) << 61);
+    let mut offset = 0;
+    for (page, run) in unsafe { read(pages, count) }
+        .iter()
+        .zip(unsafe { read(runs, count) })
+    {
+        if run.length > page.count
+            || run.length > bytes.len().saturating_sub(offset)
+            || run.length != run.ascii
+            || run.ending != 2
+            || semantic >= 7
+        {
+            break;
+        }
+        let end = offset + run.length;
+        if !bytes[end..].starts_with(b"\r\n") {
+            break;
+        }
+        if run.length > 0 {
+            super::grid::ascii_cells(
+                unsafe { write(page.base, page.count) },
+                0,
+                &bytes[offset..end],
+                bits,
+            );
+        }
+        offset = end + 2;
+    }
+    offset
+}
+
 // The hot LF/CRLF path needs neither a cursor plan nor the full region
 // descriptor. Accept exactly the final row of a history-backed screen.
 // Other feeds still go through the VT margin and cursor rules.
@@ -176,6 +270,69 @@ pub unsafe extern "C" fn phantom_mark_payloads(rows: *const Cells, count: usize,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tail_batch_fills_history_then_recycles_without_aliasing_the_cursor() {
+        use crate::parser::PrintRun;
+        let s = State {
+            count: 3,
+            capacity: 4,
+            history: true,
+            ..State::default()
+        };
+        let mut plans: [Feed; 5] = std::array::from_fn(|_| Feed::default());
+        let mut runs = [PrintRun {
+            length: 1,
+            ascii: 1,
+            ending: 2,
+        }; 5];
+        let n =
+            unsafe { phantom_tail_plan(s, 5, 3, runs.as_ptr(), runs.len(), plans.as_mut_ptr()) };
+        assert_eq!(n, 3);
+        assert!(!plans[0].recycle && plans[1].recycle && plans[2].recycle);
+        assert_eq!((plans[2].base, plans[2].ring.head), (1, 2));
+        let mut data = [[0u64; 5]; 3];
+        let pages = data.each_mut().map(|row| Cells {
+            base: row.as_mut_ptr(),
+            count: row.len(),
+        });
+        let input = b"a\r\nb\r\nc\r\n";
+        let used = unsafe {
+            phantom_tail_write(
+                pages.as_ptr(),
+                runs.as_ptr(),
+                n,
+                input.as_ptr(),
+                input.len(),
+                0,
+                0,
+            )
+        };
+        assert_eq!(used, input.len());
+        assert_eq!(data.map(|row| (row[0] >> 2) as u8), *b"abc");
+        runs[1].ascii = 0;
+        assert_eq!(
+            unsafe { phantom_tail_plan(s, 5, 3, runs.as_ptr(), runs.len(), plans.as_mut_ptr()) },
+            1
+        );
+        let selecting = State {
+            selecting: true,
+            ..s
+        };
+        assert_eq!(
+            unsafe {
+                phantom_tail_plan(
+                    selecting,
+                    5,
+                    3,
+                    runs.as_ptr(),
+                    runs.len(),
+                    plans.as_mut_ptr(),
+                )
+            },
+            0
+        );
+    }
 
     fn screen() -> Screen {
         Screen {

@@ -152,6 +152,13 @@ pub unsafe extern "C" fn phantom_cells_shift(
     repairs
 }
 
+/// # Safety
+/// Lend two live, readable pages whose arenas use the same identifiers.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_same_row(a: Cells, b: Cells) -> bool {
+    a.count == b.count && unsafe { read(a.base, a.count) == read(b.base, b.count) }
+}
+
 #[repr(C)]
 #[derive(Default, Debug, PartialEq)]
 pub struct RowFeatures {

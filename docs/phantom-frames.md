@@ -22,6 +22,21 @@ tab, an unfinished reveal or a preview still on screen prevents that
 timer from capturing another page. Swift checks playback, inspection
 and the page’s data store before asking WebKit for pixels.
 
+## Appearance and playback
+
+Each WebKit page runs one toolbar color probe at a time. Rust merges
+pending requests and retries a blocked follow-up after two seconds.
+Navigation retires old replies. A detached or covered window keeps one
+appearance refresh for when it becomes visible. Hiding the window drops
+pending toolbar samples while preserving the departing tab's preview.
+These decisions leave screenshots and exports independent.
+
+The floating player checks visible captions every 200 ms during playback
+and once per second while paused. An outstanding read moves the next
+wake to its timeout. A reply restores the cadence, and a seek discards
+text from the old playhead. Playback progress and subtitle selection
+have independent tickets.
+
 ## Ownership and asynchronous work
 
 - Rust admits one pending capture per owner. An unanswered request can

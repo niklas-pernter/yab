@@ -11,7 +11,7 @@ The PTY, shell process and view continue to belong to the tab.
    [Rust parser](../Rust/PhantomTabs/src/vt.rs) validates the record ID
    and decodes the fields. SwiftTerm constructs the public value.
 2. One [Rust index](../Rust/PhantomTabs/src/status.rs) per terminal tracks
-   validated record IDs, update order, whether a record is active and
+   validated record IDs, update order, each record's state and
    whether it supplies a program name. Rust retains no titles, messages,
    command lines or terminal output buffers. The index is freed with its
    store and uses the existing terminal lock.
@@ -21,7 +21,10 @@ The PTY, shell process and view continue to belong to the tab.
    removal positions and the affected records' nearest named ancestors.
    The Swift bridge applies those edits to a copy-on-write array and
    publishes the full ordered snapshot. A reader of an earlier snapshot
-   keeps its original values.
+   keeps its original values. Rust tracks the highest-priority record,
+   breaking ties in publication order. The view publishes its index and
+   the array under the same lock. If a newer snapshot has overtaken a
+   queued event, the tab ranks the event's own records.
 4. Clearing a path removes it and its descendants at component boundaries.
    Clearing `job/1` leaves `job/10` intact. On process exit only working and
    blocked records are removed. Completed children can fall back to a

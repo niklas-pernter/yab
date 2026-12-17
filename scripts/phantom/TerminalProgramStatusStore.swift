@@ -8,6 +8,7 @@ import PhantomTabs
 final class TerminalProgramStatusStore {
     private let index = phantom_reports_new()!
     private(set) var snapshots: [TerminalProgramStatus] = []
+    private(set) var leader = -1
 
     deinit { phantom_reports_free(index) }
 
@@ -19,8 +20,15 @@ final class TerminalProgramStatusStore {
 
     func replace(_ record: TerminalProgramStatus) {
         var id = record.id
-        let active = record.state == .working || record.state == .blocked
-        let edit = id.withUTF8 { phantom_reports_replace(index, $0.baseAddress, $0.count, active, record.app != nil) }
+        let state: UInt8
+        switch record.state {
+        case .blocked: state = 1
+        case .working: state = 2
+        case .done: state = 3
+        case .error: state = 4
+        case .idle: state = 5
+        }
+        let edit = id.withUTF8 { phantom_reports_replace(index, $0.baseAddress, $0.count, state, record.app != nil) }
         apply(edit, replacement: record)
     }
 
@@ -41,6 +49,7 @@ final class TerminalProgramStatusStore {
     @discardableResult
     private func apply(_ edit: PhantomReportEdit, replacement: TerminalProgramStatus? = nil) -> Bool {
         guard edit.accepted else { return false }
+        leader = edit.leader
         if let replacement, edit.removals == 1, let last = snapshots.indices.last,
            Int(edit.removed[0]) == last {
             snapshots[last] = replacement

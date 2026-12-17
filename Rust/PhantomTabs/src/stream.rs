@@ -60,8 +60,8 @@ pub unsafe extern "C" fn phantom_scan(data: *const u8, count: usize, mode: u8, v
 #[derive(Debug, Default, PartialEq)]
 pub struct Ring {
     slot: usize,
-    head: usize,
-    count: usize,
+    pub(super) head: usize,
+    pub(super) count: usize,
 }
 
 // An append into a full ring reuses its oldest row. A trim never consumes

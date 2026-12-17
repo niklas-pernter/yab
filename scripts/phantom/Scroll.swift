@@ -55,6 +55,78 @@ extension BufferLine {
 
 // MARK: Terminal
 extension Terminal {
+    /// CRLF output at the bottom of the normal screen. No scroll delegate
+    /// can run until parseDepth drops to zero. Swift owns the ring's row
+    /// objects, Rust plans the changes and fills the resulting cell pages.
+    private func printTail(_ b: borrowing Buffer, runs: UnsafeBufferPointer<PhantomPrintRun>,
+                           input: UnsafeBufferPointer<UInt8>) -> (rows: Int, bytes: Int) {
+        guard runs.count >= 2, !marginMode, b.cols == _cols, b.x == 0, !b.pendingWrap, b.y == _rows - 1,
+              b.scrollTop == 0, b.scrollBottom == b.y, b.hasScrollback, parseDepth > 0,
+              !userScrolling, !hasKittyPlacements, activeSelectionCount == 0,
+              b.allowsBulkInsert, charset == nil, activeHyperlink == nil,
+              readingBuffer.putbackBuffer.isEmpty, b.cellArena === cellArena else { return (0, 0) }
+        switch b.semanticInput {
+        case .idle, .submitted: break
+        default: return (0, 0)
+        }
+        let lines = b.lines
+        let state = PhantomScrollState(head: lines.getStartIndex(), count: lines.count, capacity: lines.maxLength,
+                                       base: b.yBase, display: b.yDisp, history: true, reading: false,
+                                       selecting: false, images: false)
+        let semantic = CellArena.semanticContentCode(for: b.semanticContent)
+        return withUnsafeTemporaryAllocation(of: PhantomScrollFeed.self, capacity: runs.count) { feeds in
+            feeds.initialize(repeating: PhantomScrollFeed())
+            let n = phantom_tail_plan(state, _cols, _rows, runs.baseAddress, runs.count, feeds.baseAddress)
+            guard n >= 2, semantic < 7 else { return (0, 0) }
+            // At resize boundaries the oldest history rows can still have
+            // their former width. Check every reused destination before
+            // changing the first ring slot. The last feed leaves a blank.
+            let first = lines[lines.count - 1]
+            guard first.count >= _cols, first.cellArena === cellArena else { return (0, 0) }
+            let reused = max(0, n - 1 - (state.capacity - state.count))
+            for i in 0..<reused {
+                let row = lines[i]
+                guard row.count >= _cols, row.cellArena === cellArena else { return (0, 0) }
+            }
+            return withUnsafeTemporaryAllocation(of: PhantomCells.self, capacity: n) { pages in
+                var recycled = 0
+                var expected = 0
+                for i in 0..<n {
+                    let line = lines[lines.count - 1]
+                    let length = runs[i].length
+                    pages.initializeElement(at: i, to: line.erasePage)
+                    if length > 0 {
+                        b.clearTextOverwrittenImagesFromLine(line)
+                        line.shiftedColumns(from: 0, through: length - 1, steps: 1)
+                    }
+                    expected += length + 2
+                    let plan = feeds[i]
+                    if plan.recycle {
+                        lines.recycleForScroll(plan.ring, owner: b, fill: currentEraseBlankCell,
+                                               wrap: .none, bidi: _currentBidiState)
+                        recycled += 1
+                    } else {
+                        let blank = b.getBlankLine(packedBlank: currentEraseBlankCell, isWrapped: false,
+                                                   bidiState: _currentBidiState)
+                        lines.appendForScroll(plan.ring, line: blank)
+                    }
+                }
+                let used = phantom_tail_write(pages.baseAddress, runs.baseAddress, n,
+                                              input.baseAddress, input.count, curStyleID, semantic)
+                precondition(used == expected)
+                b.yBase = feeds[n - 1].base
+                b.yDisp = b.yBase
+                if recycled > 0 {
+                    b.linesTop += recycled
+                    updateRange(borrowing: b, startLine: 0, endLine: _rows - 1, scrolling: true)
+                }
+                cursorStartsNewGrapheme = true
+                recordScrollNotification()
+                return (n, used)
+            }
+        }
+    }
+
     // The ordinary output stream can advance and resolve the ring in a
     // single call. Only this caller knows whether native observers need
     // the full path. Soft wraps and explicit scroll commands use scroll().

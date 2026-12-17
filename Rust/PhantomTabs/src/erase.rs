@@ -87,6 +87,106 @@ pub unsafe extern "C" fn phantom_erase_line(
 }
 
 #[repr(C)]
+#[derive(Default)]
+pub struct Redraw {
+    edit: Erased,
+    consumed: usize,
+    x: usize,
+    pending: bool,
+}
+
+// A progress line often arrives as CUP, EL and a replacement string.
+// Only commit after validating the entire printable span. A miss leaves
+// the parser and row untouched, even for a partial UTF-8 sequence.
+/// # Safety
+/// Lend an exclusive cursor row and a disjoint suffix after the first CSI.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_redraw(
+    page: Cells,
+    s: Screen,
+    row: isize,
+    first: u8,
+    p: isize,
+    q: isize,
+    blank: u64,
+    style: u16,
+    semantic: u8,
+    suffix: *const u8,
+    size: usize,
+) -> Redraw {
+    let miss = Redraw::default();
+    if s.margins || s.cols <= 0 || s.cols as usize > page.count || semantic >= 7 {
+        return miss;
+    }
+    let input = unsafe { read(suffix, size) };
+    let cols = s.cols as usize;
+    let mut skip = 0;
+    let mut clear = None;
+    let x = match first {
+        b'K' | b'X' if row == s.y => {
+            clear = Some((first, p));
+            s.x
+        }
+        b'H' | b'G' | b'C' | b'D' => {
+            let cursor = if first == b'H' {
+                super::motion::phantom_motion(s, first, p.max(1) - 1, q.max(1) - 1)
+            } else {
+                super::motion::phantom_motion(s, first, p, q)
+            };
+            if cursor.y != row {
+                return miss;
+            }
+            if input.starts_with(b"\x1b[") {
+                let mut args = [0];
+                let Some(seq) = super::vt::csi(input, &mut args) else {
+                    return miss;
+                };
+                let op = input[seq.length - 1];
+                if seq.prefix
+                    || seq.colons != 0
+                    || seq.intermediate + 1 != seq.length
+                    || !matches!(op, b'K' | b'X')
+                {
+                    return miss;
+                }
+                clear = Some((op, args[0]));
+                skip = seq.length;
+            }
+            cursor.x
+        }
+        _ => return miss,
+    };
+    if x < 0 || x >= s.cols || matches!(clear, Some((b'K', n)) if !(0..=2).contains(&n)) {
+        return miss;
+    }
+    let x = x as usize;
+    let room = cols - x;
+    let text = &input[skip..];
+    let (n, ascii) = super::stream::print_span(&text[..text.len().min(room + 1)]);
+    if n == 0 || n > room || n != ascii {
+        return miss;
+    }
+    let mut edit = if let Some((op, count)) = clear {
+        unsafe { phantom_erase_line(page, cols, x, op, count, false, false, blank) }
+    } else {
+        Erased {
+            start: x,
+            ..Erased::default()
+        }
+    };
+    let bits = (u64::from(style) << 26) | (u64::from(semantic) << 61);
+    super::grid::ascii_cells(unsafe { write(page.base, page.count) }, x, &text[..n], bits);
+    edit.end = edit.end.max(x + n);
+    edit.changes += 1;
+    Redraw {
+        edit,
+        consumed: skip + n,
+        x: (x + n).min(cols - 1),
+        pending: n == room,
+    }
+}
+
+#[repr(C)]
 pub struct EraseRow {
     page: Cells,
     edit: Erased,
@@ -367,6 +467,46 @@ mod tests {
         assert!(edit.edge && edit.refresh);
         assert_eq!((edit.start, edit.end), (6, 6));
         assert_eq!(row, [PROTECTED | 12, 4, 4, 4, 4, 0]);
+    }
+
+    #[test]
+    fn redraw_commits_once_and_leaves_unsupported_input_untouched() {
+        let s = Screen {
+            margins: false,
+            ..screen()
+        };
+        let run = |row: &mut [u64], bytes: &[u8]| unsafe {
+            phantom_redraw(
+                page(row),
+                s,
+                2,
+                b'H',
+                3,
+                2,
+                0,
+                7,
+                2,
+                bytes.as_ptr(),
+                bytes.len(),
+            )
+        };
+        let mut row = [11; 6];
+        for bytes in [
+            b"\x1b[2Ktoo long" as &[u8],
+            b"\x1b[?2Knew",
+            b"\x1b[2Kx\xc3",
+            b"\x1b[2",
+            b"\x1b[31mx",
+        ] {
+            assert_eq!(run(&mut row, bytes).consumed, 0);
+            assert_eq!(row, [11; 6]);
+        }
+        let ok = run(&mut row, b"\x1b[2Khello\x1b[0m");
+        assert_eq!((ok.consumed, ok.x, ok.pending), (9, 5, true));
+        assert_eq!((ok.edit.start, ok.edit.end, ok.edit.changes), (0, 6, 2));
+        assert!(ok.edit.edge && ok.edit.refresh);
+        assert_eq!(row[0], 0);
+        assert_eq!(row[1], (2 << 61) | (7 << 26) | (u64::from(b'h') << 2));
     }
 
     #[test]

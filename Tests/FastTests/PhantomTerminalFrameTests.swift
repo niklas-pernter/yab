@@ -17,6 +17,76 @@ struct PhantomTerminalFrameTests {
         }
     }
 
+    @Test func mixedRedrawsAndFullScrollbackMatchIndividualWrites() {
+        let batch = makeView(), single = makeView()
+        defer { batch.updateUiClosed(); single.updateUiClosed() }
+        let esc = "\u{1b}["
+        var parts = (0..<91).map { "row \($0)\r\n" }
+        parts += ["\r\n", "0123456789abcdef\r\n", "漢字\r\n", "tail\r\n", "last\r\n"]
+        parts += [esc + "2;3H", esc + "2K", "hello", esc + "2D", "two", esc + "4G",
+                  esc + "4X", "🧪", esc + "3;1H", "0123456789abcdef", "wrap",
+                  esc + "2K", "after", esc + "1;1H", esc + "2"]
+        batch.feed(text: parts.joined())
+        for part in parts { single.feed(text: part) }
+        batch.feed(text: "Kdone")
+        single.feed(text: "Kdone")
+        #expect(batch.getBufferAsData() == single.getBufferAsData())
+        let a = TerminalSnapshot(), b = TerminalSnapshot()
+        refresh(a, from: batch)
+        refresh(b, from: single)
+        #expect(a.totalLinesTrimmed > 0 && a.totalLinesTrimmed == b.totalLinesTrimmed)
+        #expect(a.x == b.x && a.y == b.y && a.yBase == b.yBase && a.yDisp == b.yDisp)
+        #expect(a.rows.map(\.resolvedText) == b.rows.map(\.resolvedText))
+    }
+
+    @Test func identicalRedrawKeepsTheFrameButAnAttributeChangeInvalidatesIt() {
+        let view = makeView()
+        defer { view.updateUiClosed() }
+        let frame = TerminalSnapshot()
+        let text = "\u{1b}[1;1H\u{1b}[2Kworking"
+        view.feed(text: text)
+        refresh(frame, from: view)
+        let revision = frame.rows[0].revision
+        let generation = frame.rows[0].sourceGeneration
+        view.feed(text: text)
+        refresh(frame, from: view)
+        #expect(frame.rows[0].sourceGeneration != generation)
+        #expect(frame.rows[0].revision == revision)
+        view.feed(text: "\u{1b}[5m" + text)
+        refresh(frame, from: view)
+        #expect(frame.rows[0].revision != revision && frame.rows[0].hasBlink)
+    }
+
+    @Test func statusLeaderIsPublishedWithItsOwnRecords() {
+        let view = makeView()
+        defer { view.updateUiClosed() }
+        func report(_ fields: String) { view.feed(text: "\u{1b}]7501;" + fields + "\u{7}") }
+        report("state=working:id=one")
+        report("state=blocked:id=two")
+        let old = view.programStatusRecords
+        #expect(view.leadingProgramStatus(in: old)?.id == "two")
+        report("state=blocked:id=one")
+        #expect(view.leadingProgramStatus(in: view.programStatusRecords)?.id == "two")
+        report("state=working:id=two")
+        #expect(view.leadingProgramStatus(in: old) == nil)
+        #expect(view.leadingProgramStatus(in: view.programStatusRecords)?.id == "one")
+        report("state=clear:id=one")
+        #expect(view.leadingProgramStatus(in: view.programStatusRecords)?.id == "two")
+    }
+
+    @Test func aNewContinuationInvalidatesTheEarlierRow() {
+        let view = makeView()
+        defer { view.updateUiClosed() }
+        let frame = TerminalSnapshot()
+        view.feed(text: "0123456789abcdef")
+        refresh(frame, from: view)
+        let old = frame.rows[0].revision
+        view.feed(text: "א")
+        refresh(frame, from: view)
+        #expect(frame.rows[1].line.isWrapped)
+        #expect(frame.rows[0].revision != old)
+    }
+
     @Test func scrollAndOverwriteMoveBlinkAndGraphemeMetadataWithTheirRows() {
         let view = makeView()
         defer { view.updateUiClosed() }

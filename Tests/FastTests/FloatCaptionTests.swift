@@ -4,6 +4,24 @@ import Testing
 
 struct FloatCaptionTests {
     #if PHANTOM_RUST
+    @Test func captionDelayFollowsPlaybackAndRetiresPreSeekText() throws {
+        var polls = PhantomMediaPolls()
+        let first = polls.read(.words, at: 1)
+        let ticket = try #require(first)
+        let busy = polls.captionDelay(playing: true, at: 1)
+        #expect(busy > 2)
+        let accepted = polls.settle(.words, ticket: ticket)
+        #expect(accepted)
+        let playing = polls.captionDelay(playing: true, at: 1)
+        let paused = polls.captionDelay(playing: false, at: 1)
+        #expect(playing == 0.2 && paused == 1)
+        let next = polls.read(.words, at: 2)
+        let stale = try #require(next)
+        let seek = polls.captionDelay(playing: false, refresh: true, at: 2.1)
+        let ok = polls.settle(.words, ticket: stale)
+        #expect(seek == 0.2 && !ok)
+    }
+
     @Test func hiddenCaptionsRetireOnlyTheirOwnRead() throws {
         var polls = PhantomMediaPolls()
         func ticket(_ channel: PhantomMediaPolls.Channel, at time: Double) throws -> UInt64 {

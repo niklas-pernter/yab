@@ -334,7 +334,8 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
     func programStatusChanged(source: TerminalView, records: [TerminalProgramStatus]) {
         // Of several, the one that most needs you leads: asking, failed, at work, done.
         #if PHANTOM_RUST
-        let lead = PhantomTerminals.lead(in: records)
+        let lead = records.count <= 1 ? records.first :
+            (source.leadingProgramStatus(in: records) ?? PhantomTerminals.lead(in: records))
         let progress = lead?.state == .working && status?.state == .working
             && lead?.id == status?.id && lead?.effectiveApp == status?.effectiveApp
             && lead?.title == status?.title

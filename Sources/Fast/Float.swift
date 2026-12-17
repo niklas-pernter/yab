@@ -597,6 +597,9 @@ final class Floater {
             controls.onPlayPause = { [weak self] in
                 self?.onPlayPause? { playing in
                     self?.controls?.playing = playing
+                    #if PHANTOM_RUST
+                    self?.scheduleWords(refresh: true)
+                    #endif
                 }
             }
             controls.onSkip = { [weak self] seconds in
@@ -778,6 +781,14 @@ final class Floater {
         #endif
     }
 
+    #if PHANTOM_RUST
+    private func scheduleWords(refresh: Bool = false) {
+        guard let listening else { return }
+        let delay = polls.captionDelay(playing: controls?.playing != false, refresh: refresh)
+        listening.fireDate = Date(timeIntervalSinceNow: delay)
+    }
+    #endif
+
     private func startListening() {
         // Subtitles change with speech, and half a second behind it reads as
         // late; a fifth is under what an eye notices against a mouth.
@@ -790,11 +801,13 @@ final class Floater {
                 // Skip invisible local subtitles and overlapping reads on
                 // busy pages. A missed answer eventually allows a retry.
                 guard !self.wordsOff, self.onWords != nil, let ticket = self.polls.read(.words) else { return }
+                self.scheduleWords()
                 #endif
                 self.onWords? { [weak self] words in
                     #if PHANTOM_RUST
                     guard let self, self.polls.settle(.words, ticket: ticket), !self.homing,
                           self.blind?.isHidden != false, self.parked == nil else { return }
+                    self.scheduleWords()
                     #else
                     guard let self, self.blind?.isHidden != false else { return }
                     #endif
@@ -956,7 +969,13 @@ final class Floater {
             // Test runs only: the page's video held up, as fetching holds it.
             if Store.testing, self.benchStall { head.moving = false }
             if Store.testing, self.benchFail { head.error = 2 }
+            #if PHANTOM_RUST
+            let changedPlayback = self.controls?.playing != head.playing
+            #endif
             self.controls?.show(head)
+            #if PHANTOM_RUST
+            if changedPlayback { self.scheduleWords(refresh: true) }
+            #endif
             // A live stream says it waits in words of its own (LiveEdge).
             self.hold.read(held: head.waiting && head.live == nil, error: head.error, at: CACurrentMediaTime())
             self.showHold()
@@ -987,6 +1006,7 @@ final class Floater {
         let plan = polls.tracks(length: head.length, empty: controls.chapters.isEmpty, near: controls.near)
         let fresh = plan.fresh
         if fresh {
+            scheduleWords(refresh: true)
             controls.chapters = []
             controls.subtitles = nil
             controls.heard = false
@@ -1179,6 +1199,7 @@ final class Floater {
         #if PHANTOM_RUST
         // The next reading must belong to the new playhead.
         polls.reset(progressOnly: true)
+        scheduleWords(refresh: true)
         #endif
         hold.seeked(at: CACurrentMediaTime())
         showHold()

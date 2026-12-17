@@ -6,6 +6,57 @@ import WebKit
 
 @MainActor
 struct PhantomPageUpdatesTests {
+    private final class CoveredWindow: NSWindow {
+        var shown = false
+        override var occlusionState: NSWindow.OcclusionState { shown ? .visible : [] }
+    }
+
+    @Test func coveredWindowsResumeOneAppearanceReadWhenVisible() {
+        let rect = NSRect(x: 0, y: 0, width: 240, height: 160)
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let page = PageView(frame: rect, configuration: config)
+        let window = CoveredWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = page
+        defer { window.close() }
+        var reads = 0
+        page.pendingTone = { reads += 1 }
+        page.waitForToneVisibility()
+        page.waitForToneVisibility()
+        let changed = NSWindow.didChangeOcclusionStateNotification
+        NotificationCenter.default.post(name: changed, object: window)
+        #expect(reads == 0)
+        window.shown = true
+        NotificationCenter.default.post(name: changed, object: window)
+        NotificationCenter.default.post(name: changed, object: window)
+        #expect(reads == 1 && page.pendingTone == nil)
+    }
+
+    @Test func hidingThePageDropsItsSamplesAndKeepsAnOutstandingPreview() async throws {
+        let rect = NSRect(x: 0, y: 0, width: 240, height: 160)
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let page = PageView(frame: rect, configuration: config)
+        let window = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = page
+        defer { page.stopLoading(); window.close() }
+        page.loadHTMLString("<body>local</body>", baseURL: nil)
+        for _ in 0..<150 where page.isLoading { try await Task.sleep(for: .milliseconds(20)) }
+        try #require(!page.isLoading)
+        let ticket = page.pageSamples.preview()
+        var replies: [String] = []
+        page.sampleToolbar(PageShot(width: 16, afterUpdates: false), color: true) { _, _ in replies.append("old") }
+        page.pageSamples.reset(hidden: true)
+        page.sampleToolbar(PageShot(width: 16, afterUpdates: false), color: false) { _, _ in replies.append("fresh") }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(replies.isEmpty)
+        page.pageSamples.finishedPreview(page, ticket: ticket)
+        for _ in 0..<150 where replies.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(replies == ["fresh"])
+    }
+
     @Test func previewReleasesOnlyTheLatestToolbarSamples() async throws {
         let rect = NSRect(x: 0, y: 0, width: 240, height: 160)
         let config = WKWebViewConfiguration()

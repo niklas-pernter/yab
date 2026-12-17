@@ -33,6 +33,57 @@ extension CsiParameters {
 
 // MARK: Terminal
 extension Terminal {
+    /// Claim only redraws that can complete under one row borrow. Callbacks,
+    /// pending scalars, special modes and wraps keep their ordinary ordering.
+    final func redraw(_ event: PhantomParserEvent, input: UnsafeBufferPointer<UInt8>,
+                      position: inout Int) -> Bool {
+        guard event.length == 0, event.colons == 0, event.count <= 2, position < input.count else { return false }
+        switch event.code {
+        case 67, 71, 72, 75, 88: break // CUF, CHA, CUP, EL, ECH
+        case 68 where !reverseWrapActive: break
+        default: return false
+        }
+        let next = input[position]
+        if next == 27 {
+            guard event.code != 75, event.code != 88,
+                  position + 2 < input.count, input[position + 1] == 91 else { return false }
+            let final = input[position + 2]
+            guard final == 75 || final == 88 || (48...57).contains(final) else { return false }
+        } else if !(32..<128).contains(next) {
+            return false
+        }
+        guard !marginMode, charset == nil, activeHyperlink == nil,
+              characterProtectionMode != .iso, readingBuffer.putbackBuffer.isEmpty else { return false }
+        let b = _buffer
+        guard b.allowsBulkInsert, b.cellArena === cellArena else { return false }
+        let p = event.count > 0 ? event.parameters[0] : 0
+        let q = event.count > 1 ? event.parameters[1] : 0
+        let old = b.y
+        let y = event.code == 72 ? min((originMode ? b.scrollTop : 0) + max(p, 1) - 1,
+                                      originMode ? b.scrollBottom : _rows - 1) : old
+        let index = y + b.yBase
+        guard index >= 0, index < b.lines.count else { return false }
+        let line = b.lines[index]
+        guard line.images == nil, line.cellArena === cellArena else { return false }
+        let result = phantom_redraw(line.erasePage, screen(b), y, UInt8(event.code), p, q,
+                                    currentEraseBlankCell.rawValue, curStyleID,
+                                    CellArena.semanticContentCode(for: b.semanticContent),
+                                    input.baseAddress!.advanced(by: position), input.count - position)
+        guard result.consumed != 0 else { return false }
+        line.recordErase(result.edit)
+        if result.edit.edge { b.resetScreenEdgeWrap(after: index) }
+        if event.code == 72 {
+            updateRange(borrowing: b, old)
+            b.y = y
+        }
+        if event.code == 72 || result.edit.refresh { updateRange(borrowing: b, y) }
+        b.x = result.x
+        b.pendingWrap = result.pending
+        cursorStartsNewGrapheme = false
+        position += result.consumed
+        return true
+    }
+
     @inline(__always)
     private func eraseLine(_ b: borrowing Buffer, _ command: UInt8, _ pars: CsiParameters, _ collect: cstring) {
         b.pendingWrap = false

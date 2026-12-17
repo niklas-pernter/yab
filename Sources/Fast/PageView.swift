@@ -138,6 +138,26 @@ final class PageView: QuietWebView, NSTextContent {
     var pendingTone: (() -> Void)?
     #if PHANTOM_RUST
     let pageSamples = PhantomPageSamples()
+    let toneProbe = PhantomToneProbe()
+    private var toneVisibility: AnyCancellable?
+
+    /// Keep one pending refresh while attached to a covered window. Moving
+    /// to another window transfers the request through viewDidMoveToWindow.
+    func waitForToneVisibility() {
+        guard let window, toneVisibility == nil, pendingTone != nil else { return }
+        toneVisibility = NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification,
+                                                              object: window)
+            .sink { [weak self, weak window] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let window, self.window === window,
+                          window.occlusionState.contains(.visible) else { return }
+                    self.toneVisibility = nil
+                    let refresh = self.pendingTone
+                    self.pendingTone = nil
+                    refresh?()
+                }
+            }
+    }
     #endif
     var videoOpeningWatches: Set<AnyCancellable> = []
 
@@ -164,6 +184,9 @@ final class PageView: QuietWebView, NSTextContent {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        #if PHANTOM_RUST
+        toneVisibility = nil
+        #endif
         navigationEvents.resumeNetworkLoad()
         windowClick = WindowClick()
         PageFullScreenMove.moved(self)

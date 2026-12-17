@@ -1012,18 +1012,30 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     /// The site's controls choose the bar, not a canvas or a video's glow.
     /// Two agreeing reads settle it; the current document and latest read
     /// alone may write it. Scrolling still updates only lightness (#334).
-    func retone(fresh: Bool = false, color: Bool = true, confirming: Bool = false) {
+    func retone(fresh requestedFresh: Bool = false, color: Bool = true, confirming requestedConfirmation: Bool = false) {
         guard let web = builtPage, !isBlank, web.bounds.width > 0 else { return }
         if deferToneUntilVisible() { return }
-        reshade(web, fresh: fresh)
-        guard color else { return }
+        guard color else { return reshade(web, fresh: requestedFresh) }
         #if PHANTOM_RUST
         toneReads?.supersede()
+        let probe = web.webKit?.toneProbe
+        let plan = probe?.begin(fresh: requestedFresh, confirming: requestedConfirmation, tab: self)
+        if probe != nil && plan == nil { return }
+        let fresh = plan?.fresh ?? requestedFresh
+        let confirming = plan?.confirming ?? requestedConfirmation
+        #else
+        let fresh = requestedFresh, confirming = requestedConfirmation
         #endif
+        reshade(web, fresh: fresh)
         let ticket = toneGate.begin()
         web.run(Tone.probe, in: .yab, gesture: false) { [weak self, weak web] result in
             MainActor.assumeIsolated {
-                guard let self, let web, self.builtPage === web, self.toneGate.current(ticket),
+                guard let self, let web, self.builtPage === web else { return }
+                #if PHANTOM_RUST
+                if let probe, let plan, !probe.finish(plan.ticket, tab: self) { return }
+                if self.deferToneUntilVisible() { return }
+                #endif
+                guard self.toneGate.current(ticket),
                       case .success(let answer) = result,
                       let read = PageToneReading(answer, size: web.bounds.size), read.href == web.url?.absoluteString,
                       // Covered for a moment, its full screen or a modal's
@@ -1067,10 +1079,17 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     /// theme several times before it has a window. One fresh read on attach
     /// covers all of those changes without painting an invisible page.
     private func deferToneUntilVisible() -> Bool {
-        guard Store.phantom, let page = builtPage?.webKit, page.window == nil else { return false }
+        guard Store.phantom, let page = builtPage?.webKit else { return false }
         #if PHANTOM_RUST
+        guard page.window?.occlusionState.contains(.visible) != true else { return false }
         // One fresh read on attach replaces all outstanding deadlines.
         if toneReads != nil { toneReads = nil }
+        if page.pendingTone == nil {
+            page.toneProbe.reset()
+            page.pageSamples.reset(hidden: true)
+        }
+        #else
+        guard page.window == nil else { return false }
         #endif
         if page.pendingTone == nil {
             page.pendingTone = { [weak self, weak page] in
@@ -1078,6 +1097,9 @@ final class Tab: ObservableObject, Identifiable, Relaying {
                 self.retone(fresh: true)
             }
         }
+        #if PHANTOM_RUST
+        page.waitForToneVisibility()
+        #endif
         return true
     }
 
@@ -1361,6 +1383,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
         toneGate.invalidate()
         #if PHANTOM_RUST
         built?.pageSamples.reset()
+        built?.toneProbe.reset()
         #endif
     }
 

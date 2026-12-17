@@ -3,6 +3,46 @@ import AppKit
 import PhantomTabs
 import QuartzCore
 
+/// One outstanding DOM read. Keep a timeout only when an unanswered
+/// request is blocking a newer read. Navigation retires both.
+@MainActor
+final class PhantomToneProbe {
+    private var state = PhantomPageProbe()
+    private var retry: Task<Void, Never>?
+
+    func reset() {
+        retry?.cancel()
+        retry = nil
+        _ = phantom_page_probe(&state, 0, 0, 0, false, false)
+    }
+
+    func begin(fresh: Bool, confirming: Bool, tab: Tab) -> PhantomPageProbePlan? {
+        let plan = phantom_page_probe(&state, 1, 0, CACurrentMediaTime(), fresh, confirming)
+        guard plan.ticket != 0 else { return nil }
+        retry?.cancel()
+        retry = nil
+        if plan.retry_after > 0 {
+            retry = Task { [weak self, weak tab] in
+                do { try await Task.sleep(for: .seconds(plan.retry_after)) } catch { return }
+                guard let self, let tab, !Task.isCancelled else { return }
+                _ = self.finish(plan.ticket, tab: tab, expired: true)
+            }
+            return nil
+        }
+        return plan
+    }
+
+    func finish(_ ticket: UInt64, tab: Tab, expired: Bool = false) -> Bool {
+        let next = phantom_page_probe(&state, expired ? 3 : 2, ticket, CACurrentMediaTime(), false, false)
+        if next.again {
+            retry?.cancel()
+            retry = nil
+            tab.retone(fresh: next.fresh, confirming: next.confirming)
+        }
+        return next.accept
+    }
+}
+
 /// Decorative snapshots have no external callers waiting for a reply. Each
 /// page holds just the newest pending shot of each kind. A tab preview can
 /// take precedence before WebKit loses the page's backing surface.
@@ -16,9 +56,9 @@ final class PhantomPageSamples {
     private var waiting: [UInt8: Request] = [:]
     private var state = PhantomSampleState()
 
-    func reset() {
+    func reset(hidden: Bool = false) {
         waiting.removeAll(keepingCapacity: true)
-        _ = phantom_page_sample(&state, 4, 0, CACurrentMediaTime())
+        _ = phantom_page_sample(&state, hidden ? 5 : 4, 0, CACurrentMediaTime())
     }
 
     func preview() -> UInt64 {

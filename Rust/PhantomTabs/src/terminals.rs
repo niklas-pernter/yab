@@ -33,14 +33,7 @@ fn lead(states: &[u8]) -> usize {
     let mut best = states.len();
     let mut rank = 5;
     for (i, state) in states.iter().enumerate() {
-        let priority = match *state {
-            1 => 0, // blocked
-            2 => 2, // working
-            3 => 3, // done
-            4 => 1, // failed
-            5 => 4, // idle
-            _ => continue,
-        };
+        let priority = status_priority(*state);
         if priority < rank {
             rank = priority;
             best = i;
@@ -50,6 +43,17 @@ fn lead(states: &[u8]) -> usize {
         }
     }
     best
+}
+
+pub(super) fn status_priority(state: u8) -> u8 {
+    match state {
+        1 => 0, // blocked
+        2 => 2, // working
+        3 => 3, // done
+        4 => 1, // failed
+        5 => 4, // idle
+        _ => 5,
+    }
 }
 
 /// # Safety

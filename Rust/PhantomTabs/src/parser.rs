@@ -45,10 +45,10 @@ enum Action {
 
 #[derive(Clone, Copy, Default, Debug)]
 #[repr(C)]
-struct PrintRun {
-    length: usize,
-    ascii: usize,
-    ending: u8,
+pub(super) struct PrintRun {
+    pub(super) length: usize,
+    pub(super) ascii: usize,
+    pub(super) ending: u8,
 }
 
 #[repr(C)]

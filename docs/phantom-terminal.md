@@ -53,6 +53,21 @@ use the existing decoding paths. Rust accounts for a carriage return
 before checking whether the cursor is inside the scrolling margins.
 SwiftTerm continues to update the scrollback and shell prompt marks.
 
+At the bottom of a full-width screen, Rust plans a batch of ASCII rows
+ending in CRLF. Swift installs or recycles the native line objects, then
+Rust writes their cells together. The batch ends before any borrowed row
+could be recycled again. Selection, scrollback reading, prompt marks that
+need stamping, images, links and special input modes retain the individual
+line path. Scroll notifications are delivered after parsing.
+
+The [redraw handler](../Rust/PhantomTabs/src/erase.rs) can combine cursor
+positioning, a line erase and replacement text in one row edit. A partial
+command, unsupported mode, non-ASCII run or wrap falls back before the
+first cell changes. Frame preparation compares a rewritten row with its
+snapshot using the same arena, metadata and packed cells. A standalone
+line with identical contents keeps its revision. A change in wrapping
+restores paragraph-wide layout checks, including offscreen neighbors.
+
 For colored output, the [style planner](../Rust/PhantomTabs/src/styled.rs)
 looks ahead through up to 32 consecutive SGR commands and their text.
 It resolves existing style IDs in the live arena. A new style, a changed

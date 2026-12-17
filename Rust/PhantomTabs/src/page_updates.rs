@@ -2,6 +2,122 @@
 //! No URL, host, page handle or pixel buffer survives a call.
 use crate::read;
 
+// The JavaScript DOM probe precedes any color-strip snapshot. Keep one in
+// flight per document, collapse superseding requests and arm a watchdog
+// only while an actual follow-up is waiting.
+#[repr(C)]
+#[derive(Default)]
+pub struct Probe {
+    serial: u64,
+    running: u64,
+    since: f64,
+    waiting: bool,
+    fresh: bool,
+    confirming: bool,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct ProbePlan {
+    ticket: u64,
+    retry_after: f64,
+    accept: bool,
+    repeat: bool,
+    fresh: bool,
+    confirming: bool,
+}
+
+impl Probe {
+    fn update(
+        &mut self,
+        event: u8,
+        ticket: u64,
+        now: f64,
+        fresh: bool,
+        confirming: bool,
+    ) -> ProbePlan {
+        let mut plan = ProbePlan::default();
+        match event {
+            0 => {
+                *self = Self {
+                    serial: self.serial,
+                    ..Self::default()
+                };
+            }
+            1 => {
+                let age = now - self.since;
+                if self.running != 0 && (0.0..2.0).contains(&age) {
+                    if !self.waiting {
+                        plan.ticket = self.running;
+                        plan.retry_after = 2.0 - age;
+                        self.confirming = true;
+                    }
+                    self.waiting = true;
+                    self.fresh |= fresh;
+                    self.confirming &= confirming;
+                } else {
+                    self.serial = self.serial.wrapping_add(1).max(1);
+                    self.running = self.serial;
+                    self.since = now;
+                    plan.ticket = self.running;
+                    plan.fresh = fresh || self.fresh;
+                    plan.confirming = confirming && (!self.waiting || self.confirming);
+                    self.waiting = false;
+                    self.fresh = false;
+                }
+            }
+            2 | 3 if ticket != 0 && self.running == ticket => {
+                plan.accept = event == 2 && !self.waiting;
+                plan.repeat = self.waiting;
+                plan.fresh = self.fresh;
+                plan.confirming = self.confirming;
+                self.running = 0;
+                self.waiting = false;
+                self.fresh = false;
+            }
+            _ => {}
+        }
+        plan
+    }
+}
+
+/// # Safety
+/// Lend the exclusive state of one page. No URL or script data enters Rust.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_page_probe(
+    state: *mut Probe,
+    event: u8,
+    ticket: u64,
+    now: f64,
+    fresh: bool,
+    confirming: bool,
+) -> ProbePlan {
+    unsafe { &mut *state }.update(event, ticket, now, fresh, confirming)
+}
+
+#[test]
+fn probes_merge_freshness_and_retire_on_timeout_or_navigation() {
+    let mut s = Probe::default();
+    let a = s.update(1, 0, 1., false, false);
+    let b = s.update(1, 0, 1.25, true, true);
+    assert_eq!((b.ticket, b.retry_after), (a.ticket, 1.75));
+    assert_eq!(s.update(1, 0, 1.5, false, false).ticket, 0);
+    let merged = s.update(2, a.ticket, 1.75, false, false);
+    assert!(merged.repeat && merged.fresh && !merged.confirming && !merged.accept);
+    let c = s.update(1, 0, 1.75, true, false);
+    assert!(!s.update(3, a.ticket, 3., false, false).repeat);
+    assert!(s.update(2, c.ticket, 3.1, false, false).accept);
+    let lost = s.update(1, 0, 5., false, false);
+    s.update(1, 0, 5.1, true, true);
+    assert!(s.update(3, lost.ticket, 7., false, false).repeat);
+    assert!(!s.update(2, lost.ticket, 7.1, false, false).accept);
+    let old = s.update(1, 0, 8., true, false);
+    s.update(0, 0, 8.1, false, false);
+    let current = s.update(1, 0, 8.2, true, false);
+    assert!(!s.update(2, old.ticket, 8.3, false, false).accept);
+    assert!(s.update(2, current.ticket, 8.4, false, false).accept);
+}
+
 // A preview may be the last opportunity to capture a departing page.
 // It starts immediately. Decorative reads wait behind it and keep only
 // the latest request per kind. Never retain a native image or callback.
@@ -9,6 +125,7 @@ const SHADE: u8 = 1;
 const TONE: u8 = 2;
 const PREVIEW: u8 = 3;
 const RESET: u8 = 4;
+const HIDDEN: u8 = 5;
 
 #[repr(C)]
 #[derive(Default)]
@@ -39,6 +156,13 @@ impl Samples {
     fn update(&mut self, event: u8, ticket: u64, now: f64) -> SamplePlan {
         let mut plan = SamplePlan::default();
         match event {
+            HIDDEN => {
+                // A page leaving its window can still have a last preview
+                // pending. Invalidate only the decorative requests.
+                self.waiting = 0;
+                self.reading = 0;
+                return plan;
+            }
             RESET => {
                 *self = Self {
                     serial: self.serial,
@@ -102,6 +226,20 @@ pub unsafe extern "C" fn phantom_page_sample(
     now: f64,
 ) -> SamplePlan {
     unsafe { &mut *state }.update(event, ticket, now)
+}
+
+#[test]
+fn hiding_a_window_keeps_preview_priority_but_drops_old_decorations() {
+    let mut s = Samples::default();
+    let old = s.update(TONE, 0, 1.);
+    let preview = s.update(PREVIEW, 0, 1.05);
+    s.update(TONE, 0, 1.1);
+    s.update(HIDDEN, 0, 1.2);
+    assert!(!s.update(0, old.ticket, 1.3).accept);
+    assert_eq!(s.update(SHADE, 0, 1.4).start, 0);
+    let fresh = s.update(0, preview.ticket, 1.5);
+    assert_eq!(fresh.start, SHADE);
+    assert_eq!(s.update(0, fresh.ticket, 1.6).start, 0);
 }
 
 #[test]

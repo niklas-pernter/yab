@@ -1,6 +1,6 @@
 //! OSC 7501 record index. SwiftTerm keeps the actual values and publishes
 //! copy-on-write snapshots. Only validated IDs and flags live here.
-use super::{read, vt::valid_id};
+use super::{read, terminals::status_priority, vt::valid_id};
 use std::{collections::HashMap, sync::Arc};
 
 const MAX_RECORDS: usize = 256;
@@ -8,13 +8,14 @@ const MAX_RECORDS: usize = 256;
 struct Entry {
     id: Arc<[u8]>,
     slot: usize,
-    active: bool,
+    state: u8,
     named: bool,
 }
 
 #[derive(Default)]
 pub struct Reports {
     rows: Vec<Entry>,
+    leader: Option<usize>,
     // Slot IDs stay stable across progress updates. Moving a row changes
     // only small offsets, never the hash of every sibling that shifted.
     slots: HashMap<Arc<[u8]>, usize>,
@@ -37,6 +38,7 @@ pub struct Edit {
     removals: usize,
     bindings: *const Binding,
     changes: usize,
+    leader: isize,
     accepted: bool,
 }
 
@@ -66,6 +68,7 @@ impl Reports {
             removals: self.removed.len(),
             bindings: self.bindings.as_ptr(),
             changes: self.bindings.len(),
+            leader: self.leader.map_or(-1, |i| i as isize),
             accepted: true,
         }
     }
@@ -98,9 +101,18 @@ impl Reports {
         }
     }
 
-    fn replace(&mut self, id: &[u8], active: bool, named: bool) -> Edit {
+    fn rank(&mut self) {
+        self.leader = self
+            .rows
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, r)| status_priority(r.state))
+            .map(|(i, _)| i);
+    }
+
+    fn replace(&mut self, id: &[u8], state: u8, named: bool) -> Edit {
         self.begin();
-        if !id.is_empty() && !valid_id(id) {
+        if status_priority(state) == 5 || (!id.is_empty() && !valid_id(id)) {
             return Edit::default();
         }
         let index = self
@@ -137,9 +149,25 @@ impl Reports {
         self.rows.push(Entry {
             id: key,
             slot,
-            active,
+            state,
             named,
         });
+        // A replacement goes last, including in ties. Reconsider its
+        // siblings only if the old leader was removed.
+        match (self.leader, index) {
+            (Some(best), Some(i)) if best == i => self.rank(),
+            (Some(best), _) => {
+                let at = best - usize::from(index.is_some_and(|i| i < best));
+                self.leader = Some(
+                    if status_priority(state) < status_priority(self.rows[at].state) {
+                        self.rows.len() - 1
+                    } else {
+                        at
+                    },
+                );
+            }
+            (None, _) => self.leader = Some(0),
+        }
         if !named {
             if let Some(at) = self.provider(id) {
                 self.bindings.push(Binding {
@@ -167,7 +195,7 @@ impl Reports {
         let mut lost_provider = false;
         self.rows.retain(|r| {
             let remove = if exiting {
-                r.active
+                matches!(r.state, 1 | 2)
             } else {
                 &*r.id == id || below(&r.id, id)
             };
@@ -180,6 +208,7 @@ impl Reports {
         });
         self.removed.reverse();
         if !self.removed.is_empty() {
+            self.rank();
             self.slots.clear();
             self.offsets.clear();
             for (i, row) in self.rows.iter_mut().enumerate() {
@@ -232,10 +261,10 @@ pub unsafe extern "C" fn phantom_reports_replace(
     store: *mut Reports,
     id: *const u8,
     length: usize,
-    active: bool,
+    state: u8,
     named: bool,
 ) -> Edit {
-    unsafe { (&mut *store).replace(read(id, length), active, named) }
+    unsafe { (&mut *store).replace(read(id, length), state, named) }
 }
 
 /// # Safety
@@ -404,7 +433,8 @@ mod tests {
                     expected.remove(0);
                 }
                 expected.push(row.clone());
-                let edit = store.replace(row.id.as_bytes(), active, app.is_some());
+                let edit =
+                    store.replace(row.id.as_bytes(), if active { 2 } else { 3 }, app.is_some());
                 apply(edit, &mut published, Some(row));
             }
             refresh(&mut expected);
@@ -417,10 +447,35 @@ mod tests {
     }
 
     #[test]
+    fn leader_matches_the_published_order_for_replacements_and_evictions() {
+        let mut r = Reports::default();
+        for i in 0..1600 {
+            let id = format!("job/{}", (i * 17) % 317);
+            let edit = if i % 101 == 99 {
+                r.clear(b"job/15", false)
+            } else if i % 389 == 388 {
+                r.clear(b"", true)
+            } else {
+                r.replace(id.as_bytes(), (i % 5 + 1) as u8, false)
+            };
+            let states: Vec<_> = r.rows.iter().map(|row| row.state).collect();
+            let expected = unsafe { crate::terminals::phantom_lead(states.as_ptr(), states.len()) };
+            assert_eq!(
+                edit.leader,
+                if expected == states.len() {
+                    -1
+                } else {
+                    expected as isize
+                }
+            );
+        }
+    }
+
+    #[test]
     fn invalid_ids_do_not_evict_clear_or_select_the_root() {
         let mut store = Reports::default();
-        store.replace(b"", false, true);
-        store.replace(b"job/a", false, false);
+        store.replace(b"", 3, true);
+        store.replace(b"job/a", 3, false);
         for bad in [
             b"/".as_slice(),
             b"job//a",
@@ -429,7 +484,7 @@ mod tests {
             b"\xff",
             &[b'a'; 129],
         ] {
-            assert!(!store.replace(bad, true, true).accepted);
+            assert!(!store.replace(bad, 2, true).accepted);
             assert!(!store.clear(bad, false).accepted);
             assert_eq!(store.rows.len(), 2);
         }

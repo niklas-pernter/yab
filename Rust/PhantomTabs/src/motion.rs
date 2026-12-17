@@ -21,8 +21,8 @@ pub struct Screen {
 #[repr(C)]
 #[derive(Debug, PartialEq)]
 pub struct Position {
-    x: isize,
-    y: isize,
+    pub(super) x: isize,
+    pub(super) y: isize,
 }
 
 impl Screen {

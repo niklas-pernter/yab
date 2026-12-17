@@ -3,6 +3,10 @@
 
 // MARK: CellStorage
 extension CellStoragePage {
+    func hasSameCells(as other: CellStoragePage) -> Bool {
+        withExtendedLifetime((self, other)) { phantom_same_row(cells, other.cells) }
+    }
+
     func rowFeatures(_ cols: Int, columns: inout [Int]) -> PhantomRowFeatures {
         precondition(cols >= 0 && cols <= columns.count)
         return withExtendedLifetime(self) {
@@ -39,6 +43,12 @@ extension CellStoragePage {
 
 // MARK: BufferLine
 extension BufferLine {
+    func matchesSnapshot(_ other: BufferLine) -> Bool {
+        wrapCause == other.wrapCause && renderMode == other.renderMode && bidiState == other.bidiState &&
+        usedStart == other.usedStart && usedLength == other.usedLength &&
+        tailBlankCell.rawValue == other.tailBlankCell.rawValue && storage.hasSameCells(as: other.storage)
+    }
+
     func rowFeatures(_ cols: Int, columns: inout [Int]) -> PhantomRowFeatures {
         storage.rowFeatures(cols, columns: &columns)
     }

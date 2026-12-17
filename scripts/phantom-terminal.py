@@ -373,7 +373,7 @@ def scroll(files):
 """ + text[j:]
 
 
-def output(files, use_screen):
+def output(files, use_screen, use_tail):
     terminal = files["Terminal.swift"]
     # Direct callers still scan their text. The stream parser already found
     # the ASCII prefix while locating the end of the same printable run.
@@ -382,6 +382,10 @@ def output(files, use_screen):
     method = terminal[i:j].replace("buffer: borrowing Buffer)", "buffer: borrowing Buffer, ascii: Int? = nil)")
     method = method.replace("let end = ByteRunScanner.firstNonASCIIByte", "let end = ascii ?? ByteRunScanner.firstNonASCIIByte")
     bridge = (Path(__file__).parent / "phantom/Output.swift").read_text()
+    if not use_tail:
+        i = bridge.index("        var index = 0")
+        j = bridge.index("            if run.length > 0", i)
+        bridge = bridge[:i] + "        for run in runs {\n" + bridge[j:]
     if not use_screen:
         bridge = bridge.replace("advanceScreen(activeBuffer, feed: true, returning: run.ending == 2)",
                                 "if run.ending == 2 { cmdCarriageReturn() }\n                cmdLineFeedBasic(activeBuffer: &activeBuffer)")
@@ -445,7 +449,11 @@ def commands(root, files, reference_screen, reference_scroll):
     use_screen = "BufferLine.swift" in files and not reference_screen
     if use_screen:
         screen(files, method, reference_scroll)
-    output(files, use_screen)
+        files["EscapeSequenceParser.swift"] = files["EscapeSequenceParser.swift"].replace(
+            "                case PhantomControl:\n",
+            "                case PhantomControl:\n"
+            "                    if terminal.redraw(event, input: input, position: &position) { break }\n", 1)
+    output(files, use_screen, use_screen and not reference_scroll)
     bridge = (Path(__file__).parent / "phantom/Commands.swift").read_text()
     for section in bridge.split("// MARK: ")[1:]:
         name, code = section.split("\n", 1)
@@ -496,6 +504,7 @@ def snapshot_scroll(source):
         var shifted = false
         var hasBlink = false
         var featureWidth = -1
+        var standalone = false
 """, 1)
     source = source.replace("    var cols = 0\n", "    private var clusterColumns: [Int] = []\n    var cols = 0\n", 1)
     # Both the live and external frame paths use the same packed-row metadata.
@@ -519,6 +528,31 @@ def snapshot_scroll(source):
             destination.shifted = false
             if shifted { anyContentChanged = true }
             let bidiChanged = contentChanged || shifted || bidiInputsChanged ||""", 1)
+    # A full repaint by a TUI can overwrite an entire row with the same
+    # cells. Preserve separate checks for cursor, style, bidi and images.
+    i = source.index("            let contentChanged = destination.sourceIdentity")
+    source = source[:i] + """            if sameArena, destination.line.cellArena === snapshotArena,
+               destination.featureWidth == cols, destination.sourceGeneration != source.generation,
+               destination.sourceIdentity == ObjectIdentifier(source.renderIdentity),
+               source.matchesSnapshot(destination.line) {
+                destination.recordSource(source)
+            }
+""" + source[i:]
+    # The default paragraph revision hashes the live generation. For a
+    # single unwrapped line that would invalidate an identical repaint
+    # despite the exact cell comparison above. Wrapped paragraphs retain
+    # SwiftTerm's full dependency check, including offscreen neighbors.
+    i = source.index("            let bidiRevision = TerminalBidi.layoutRevision(", i)
+    j = source.index("            let shifted = destination.shifted", i)
+    source = source[:i] + """            let standalone = !source.isWrapped &&
+                (absoluteRow + 1 >= buffer.lines.count || !buffer.lines[absoluteRow + 1].isWrapped)
+            let bidiRevision = standalone ? 0 : TerminalBidi.layoutRevision(
+                row: absoluteRow, buffer: buffer, maximumRows: maximumBidiParagraphRows)
+            let boundaryChanged = destination.standalone != standalone
+            destination.standalone = standalone
+""" + source[j:]
+    source = source.replace("let bidiChanged = contentChanged || shifted || bidiInputsChanged ||",
+                            "let bidiChanged = contentChanged || shifted || boundaryChanged || bidiInputsChanged ||", 1)
     return "import PhantomTabs\n" + source
 
 
@@ -664,6 +698,30 @@ def prepare(scratch, reference_store=False, reference_grid=False, reference_scre
         files["Terminal.swift"] += "\n" + (Path(__file__).parent / "phantom/Styles.swift").read_text()
     if not reference_grid and not reference_paint:
         paint(root, files)
+        if not reference_store:
+            # Publish the leader and records under the same lock. A queued
+            # callback can be overtaken by another report on the PTY queue.
+            mac = checked(root / "Mac/MacTerminalView.swift",
+                          "d8e3dc5bffd7b947c2855b83a52d6eb7bac919a9ac428026b655837e7c5c0c12")
+            files["Mac/MacTerminalView.swift"] = mac.replace(
+                "programStatusState = Locked<[TerminalProgramStatus]>([])",
+                "programStatusState = Locked<(records: [TerminalProgramStatus], leader: Int)>(([], -1))", 1)
+            view = files["Apple/AppleTerminalView.swift"]
+            view = view.replace("programStatusState.withLock { $0 = records }",
+                                "programStatusState.withLock { $0 = (records, source.programStatusStore.leader) }", 1)
+            files["Apple/AppleTerminalView.swift"] = view.replace(
+                "programStatusState.withLock { $0 }", """programStatusState.withLock { $0.records }
+    }
+
+    public nonisolated func leadingProgramStatus(in records: [TerminalProgramStatus]) -> TerminalProgramStatus? {
+        programStatusState.withLock { current in
+            guard records.indices.contains(current.leader), records.count == current.records.count else { return nil }
+            return records.withUnsafeBufferPointer { sent in
+                current.records.withUnsafeBufferPointer { latest in
+                    sent.baseAddress == latest.baseAddress ? sent[current.leader] : nil
+                }
+            }
+        }""", 1)
     digest = hashlib.sha256("".join(files.values()).encode()).hexdigest()[:20]
     folder = scratch.resolve() / "phantom-terminal" / digest
     folder.mkdir(exist_ok=True, parents=True)

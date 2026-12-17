@@ -6,7 +6,22 @@ extension Terminal {
     final func printOutput(_ data: Span<UInt8>, from start: Int,
                            runs: UnsafeBufferPointer<PhantomPrintRun>, activeBuffer: inout Buffer) {
         var offset = start
-        for run in runs {
+        var index = 0
+        while index < runs.count {
+            let run = runs[index]
+            if run.ending == 2, index + 1 < runs.count, _buffer.y == _rows - 1 {
+                if _buffer !== activeBuffer { activeBuffer = _buffer }
+                let tail = data.withUnsafeBufferPointer { input in
+                    printTail(activeBuffer, runs: UnsafeBufferPointer(rebasing: runs[index...]),
+                              input: UnsafeBufferPointer(rebasing: input[offset...]))
+                }
+                if tail.rows > 0 {
+                    index += tail.rows
+                    offset += tail.bytes
+                    continue
+                }
+            }
+            index += 1
             if run.length > 0 {
                 if _buffer !== activeBuffer { activeBuffer = _buffer }
                 let end = offset + run.length

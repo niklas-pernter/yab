@@ -16,6 +16,7 @@ for mode in regular phantom; do
         for symbol in _phantom_scan _phantom_ring _phantom_parser_new _phantom_parser_free _phantom_parser_next _phantom_parser_finish \
             _phantom_sgr _phantom_motion _phantom_wrap_back _phantom_tab_stop \
             _phantom_status _phantom_reports_replace _phantom_reports_clear _phantom_reports_new _phantom_reports_free \
+            _phantom_redraw _phantom_tail_plan _phantom_tail_write _phantom_same_row \
             _phantom_unicode _phantom_glyphs _phantom_ascii_cells _phantom_put_cells _phantom_text_end _phantom_reflow \
             _phantom_resize_rows _phantom_reflow_compact _phantom_reflow_insert _phantom_reflow_layout _phantom_reflow_seams \
             _phantom_paint_spans _phantom_cell_ordinals _phantom_snapshot_scroll _phantom_row_utf8 \

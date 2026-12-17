@@ -646,6 +646,7 @@ PhantomScalars phantom_arena_cluster(const PhantomArena *, uint32_t id);
 // Each page owns a fixed-size allocation. Only pass the unmodified pair
 // to free, exactly once. Copy permits overlapping ranges in the same page.
 typedef struct { uint64_t *base; size_t count; } PhantomCells;
+bool phantom_same_row(PhantomCells, PhantomCells);
 PhantomCells phantom_cells_new(PhantomCells source, size_t width, uint64_t fill);
 void phantom_cells_free(PhantomCells);
 bool phantom_cells_fill(PhantomCells, size_t start, size_t n, uint64_t fill);
@@ -913,12 +914,25 @@ typedef struct {
 typedef struct { double deadline; bool arrival, scroll, confirm; } PhantomPageUpdate;
 PhantomPageUpdate phantom_page_update(PhantomPageUpdateState *, uint8_t event, double now);
 typedef struct {
+    uint64_t serial, running;
+    double since;
+    bool waiting, fresh, confirming;
+} PhantomPageProbe;
+typedef struct {
+    uint64_t ticket;
+    double retry_after;
+    bool accept, again, fresh, confirming;
+} PhantomPageProbePlan;
+// 0 reset, 1 request, 2 reply, 3 timeout.
+PhantomPageProbePlan phantom_page_probe(PhantomPageProbe *, uint8_t event, uint64_t ticket, double now,
+                                    bool fresh, bool confirming);
+typedef struct {
     uint64_t serial, preview, reading;
     double preview_at, reading_at;
     uint8_t kind, waiting;
 } PhantomSampleState;
 typedef struct { uint64_t ticket; uint8_t start; bool accept; } PhantomSamplePlan;
-// 0 reply, 1 lightness, 2 color strip, 3 immediate preview, 4 navigation.
+// 0 reply, 1 lightness, 2 color strip, 3 immediate preview, 4 navigation, 5 hidden.
 PhantomSamplePlan phantom_page_sample(PhantomSampleState *, uint8_t event, uint64_t ticket, double now);
 // Premultiplied sRGB RGBA, sampled synchronously. NaN means no shade.
 double phantom_page_lightness(const uint8_t *rgba, size_t bytes);
@@ -1051,6 +1065,7 @@ typedef struct {
 } PhantomMediaState;
 typedef struct { uint64_t chapters, subtitles; bool fresh; } PhantomMediaTracks;
 bool phantom_media_tick(PhantomMediaState *, bool watched, bool held);
+double phantom_caption_delay(PhantomMediaState *, double now, bool playing, bool refresh);
 bool phantom_media_captions(PhantomMediaState *, bool available, bool visible, bool enabled);
 // 0 progress, 1 caption text, 2 chapter list, 3 subtitle tracks or choice.
 uint64_t phantom_media_read(PhantomMediaState *, uint8_t channel, double now, double settling);
@@ -1346,6 +1361,10 @@ PhantomScrollPlan phantom_scroll(PhantomScreen, PhantomScrollState);
 // Plain line feed with full-width margins, history and a following viewer.
 // A zero count asks the caller to use the general path.
 typedef struct { PhantomRing ring; size_t base; bool recycle; } PhantomScrollFeed;
+size_t phantom_tail_plan(PhantomScrollState, size_t cols, size_t rows, const PhantomPrintRun *,
+                         size_t count, PhantomScrollFeed *);
+size_t phantom_tail_write(const PhantomCells *, const PhantomPrintRun *, size_t count,
+                          const uint8_t *, size_t size, uint16_t style, uint8_t semantic);
 PhantomScrollFeed phantom_scroll_feed(size_t head, size_t count, size_t capacity, size_t base,
                                       size_t y, size_t rows, size_t top, size_t bottom);
 // Mark the payload IDs of the supplied rows into the existing 65536-bit set.
@@ -1359,6 +1378,10 @@ typedef struct {
     size_t start, end, changes;
     bool edge, wrap, mode, following, refresh;
 } PhantomErased;
+typedef struct { PhantomErased edit; size_t consumed, x; bool pending; } PhantomRedraw;
+PhantomRedraw phantom_redraw(PhantomCells, PhantomScreen, intptr_t row, uint8_t first,
+                             intptr_t p, intptr_t q, uint64_t blank, uint16_t style, uint8_t semantic,
+                             const uint8_t *suffix, size_t size);
 typedef struct { PhantomCells page; PhantomErased edit; } PhantomEraseRow;
 typedef struct {
     size_t first, end, x, y, cols, trim, base, shown;
@@ -1399,12 +1422,13 @@ typedef struct { uint16_t row; int16_t provider; } PhantomAppBinding;
 typedef struct {
     const uint16_t *removed; size_t removals;
     const PhantomAppBinding *bindings; size_t changes;
+    intptr_t leader;
     bool accepted;
 } PhantomReportEdit;
 PhantomReports *phantom_reports_new(void);
 intptr_t phantom_reports_find(const PhantomReports *, const uint8_t *id, size_t length);
 void phantom_reports_free(PhantomReports *);
-PhantomReportEdit phantom_reports_replace(PhantomReports *, const uint8_t *id, size_t length, bool active, bool named);
+PhantomReportEdit phantom_reports_replace(PhantomReports *, const uint8_t *id, size_t length, uint8_t state, bool named);
 PhantomReportEdit phantom_reports_clear(PhantomReports *, const uint8_t *id, size_t length, bool exiting);
 
 // Strip controls, formatting and leading spinner symbols. For non-ASCII

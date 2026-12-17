@@ -129,6 +129,51 @@ pub unsafe extern "C" fn phantom_media_tick(state: *mut State, watched: bool, he
     watched || held || !state.odd
 }
 
+// A slow caption read needs only a timeout wake. The reply restores the
+// normal cadence relative to request time. A paused video still observes
+// track changes, and a seek invalidates text from the previous playhead.
+/// # Safety
+/// Borrow one player's state exclusively for this scheduling decision.
+#[no_mangle]
+pub unsafe extern "C" fn phantom_caption_delay(
+    state: *mut State,
+    now: f64,
+    playing: bool,
+    refresh: bool,
+) -> f64 {
+    let state = unsafe { &mut *state };
+    if refresh {
+        state.words = 0;
+        return 0.2;
+    }
+    let interval = if state.words != 0 {
+        TIMEOUT + 0.01
+    } else if playing {
+        0.2
+    } else {
+        1.0
+    };
+    (interval - (now - state.words_at).max(0.0)).max(0.01)
+}
+
+#[test]
+fn paused_and_busy_caption_reads_leave_the_audio_clock_alone() {
+    let mut s = State::default();
+    let progress = s.read(PROGRESS, 4., 0.);
+    let words = s.read(WORDS, 4., 0.);
+    assert!(unsafe { phantom_caption_delay(&mut s, 4., true, false) } > TIMEOUT);
+    assert!(s.settle(WORDS, words));
+    assert!(unsafe { phantom_caption_delay(&mut s, 4.1, false, false) } > 0.8);
+    assert!(unsafe { phantom_caption_delay(&mut s, 4.1, true, false) } < 0.11);
+    let old = s.read(WORDS, 5., 0.);
+    assert_eq!(
+        unsafe { phantom_caption_delay(&mut s, 5., false, true) },
+        0.2
+    );
+    assert!(!s.settle(WORDS, old));
+    assert!(s.settle(PROGRESS, progress));
+}
+
 /// # Safety
 /// Borrow the window's exclusive media state on caption visibility changes.
 #[no_mangle]
