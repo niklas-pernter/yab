@@ -627,6 +627,8 @@ print("links", surviving)
 // a mode change. Replaying every byte separately splits every CR/LF pair.
 let plain = String(repeating: "one line\r\n", count: 32)
 let mixedRows = [
+    "\(csi)32mok\(csi)0m✓\(csi)32m東京\(csi)0m café\r\n\(csi)32mok\(csi)0m✓\(csi)32m東京\(csi)0m café",
+    "\(csi)31mwide\(csi)0m界\(csi)31me\u{301}\(csi)0m👩‍💻\r\n\(csi)31mwide\(csi)0m界\(csi)31me\u{301}\(csi)0m👩‍💻",
     "\(csi)3;2H\(csi)2Kstatus\(csi)3Dgo\(csi)2G\(csi)4Xnext\(csi)K!\r\n",
     "\(csi)32m\(plain)\(plain)\(csi)0m\(csi)5;1H\(csi)2K12345678901234567X",
     "\(csi)2;1H漢字\(csi)2;2H\(csi)1Kwide\(csi)2;3He\u{301}\r\n",

@@ -147,7 +147,7 @@ final class BrowserWindows: ObservableObject {
     private var order: [UUID] = []
     private var shown = Saved()
     private var restored = false
-    private var quitting = false
+    private(set) var quitting = false
     private var watches: [UUID: [NSObjectProtocol]] = [:]
     private var menuWatches: [UUID: Set<AnyCancellable>] = [:]
     private var fullscreen: [UUID: WindowFullscreen] = [:]

@@ -26,7 +26,8 @@ def check_bundle(app):
                           ("index", "lookup", "switch", "back", "idle", "relief", "previews",
                            "lifecycle", "inactive", "sleep_width", "landing", "positions", "folder",
                            "repair", "move", "arrange", "close", "nests", "gather", "layout", "foreground", "lead",
-                           "watch", "program", "undo_row", "undo_same_tabs", "undo_pick",
+                           "watch", "program", "shell_open", "shell_exists", "shell_stop",
+                           "undo_row", "undo_same_tabs", "undo_pick",
                            "pin_order", "pin_match", "pin_pairs", "put_away", "reopen", "refold", "kept_spot",
                            "indicator", "spaces", "transfer", "restore", "groups", "filters", "compile_filters", "filters_free", "progress", "crashes", "overloaded",
                            "script_sites_new", "script_sites_free", "script_sites_lookup",
@@ -113,7 +114,7 @@ def check_bundle(app):
     missing = expected_functions - {line.split()[-1] for line in symbols.splitlines() if line.strip()}
     if missing:
         raise RuntimeError(f"Rust tab functions missing from the app: {sorted(missing)}")
-    for signed in (app, contents / "MacOS/YabUpdater"):
+    for signed in (app, contents / "MacOS/YabUpdater", contents / "MacOS/phantom-terminal"):
         signature = subprocess.run(["codesign", "-dvv", signed], capture_output=True, check=True, text=True).stderr
         if not any("flags=" in line and "runtime" in line for line in signature.splitlines()):
             raise RuntimeError(f"Hardened Runtime missing: {signed.name}")
@@ -125,7 +126,7 @@ def check_bundle(app):
             if entitlements != expected:
                 raise RuntimeError("App entitlements differ from yab.entitlements")
         elif entitlements:
-            raise RuntimeError("The updater inherited app permissions")
+            raise RuntimeError(f"{signed.name} inherited app permissions")
     print("Verified Rust tab functions, bundle identity, signature, runtime, entitlements and WebKit-only packaging")
 
 

@@ -4836,6 +4836,9 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     /// Called when the tab is thrown away: release its page and callbacks.
     func close() {
         // A terminal tab's shell ends here, and whatever runs in it.
+        #if PHANTOM_RUST
+        if !BrowserWindows.shared.quitting { terminalSession?.closeShell() }
+        #endif
         terminalSession = nil
         AgentNotices.shared.clear(self)
         handoffNotice = nil

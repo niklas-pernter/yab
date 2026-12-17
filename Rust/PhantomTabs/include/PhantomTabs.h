@@ -8,6 +8,14 @@
 // Slots refer to positions before sorting. No tab or page pointers cross.
 typedef struct { uint8_t bytes[16]; } PhantomID;
 typedef struct { PhantomID first, second; } PhantomPair;
+
+// Two caller-owned descriptors on success. Output is the stream read by
+// the parser. The master is for input, size, tty settings and job control.
+typedef struct { int32_t pid, master, output; } PhantomShell;
+PhantomShell phantom_shell_open(const char *key, const char *helper, const char *shell, const char *home,
+                                const uint8_t *env, size_t length, uint16_t rows, uint16_t cols);
+bool phantom_shell_exists(const char *key);
+void phantom_shell_stop(const char *key);
 typedef struct {
     PhantomID id;
     double touched;
@@ -810,7 +818,7 @@ size_t phantom_session_files(const uint8_t *, size_t bytes, const size_t *ends, 
 
 // The shared list precedes the window row. A missing identity uses key zero.
 // A choice can keep shared metadata but restore another tab's local page.
-typedef struct { size_t key, place; bool pinned, kept, shared; } PhantomSessionItem;
+typedef struct { size_t key, place; bool pinned, kept, shared, local_terminal; } PhantomSessionItem;
 typedef struct { size_t record, page; } PhantomChoice;
 typedef struct {
     size_t count, npairs, keyed, strays;

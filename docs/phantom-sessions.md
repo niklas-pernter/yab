@@ -63,7 +63,15 @@ Rust decides when to clear a list key, create one for a second window
 or mark the local copy as shared. Swift checks private browsing, agent
 handoffs and URL eligibility before creating an entry. Rust maps the
 selection and both halves of each split to the surviving entries.
-This file format saves pages. It cannot recreate a running shell.
+For ordinary Phantom terminals, the local checkpoint stores the tab ID,
+the canonical terminal URL and a fixed title alongside normal tab metadata.
+It excludes private and automation terminals. The local row keeps a
+terminal's identity even when the window shares its other tabs. Terminal
+entries and splits involving them stay out of sync records.
+
+The [terminal helper](phantom-terminal.md) keeps the live process. The
+session file contains no terminal transcript or shell command. Once the
+job is gone, opening a restored terminal starts a new login shell.
 
 ## Discovering session files
 

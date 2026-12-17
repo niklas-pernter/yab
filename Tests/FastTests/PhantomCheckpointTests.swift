@@ -80,16 +80,65 @@ struct PhantomCheckpointTests {
         let saved = browser.checkpointEntries(tabs, space: browser.spaceID, shared: false,
                                                active: handoff.id, pairs: splits)
         #expect(saved.pins)
-        #expect(saved.entries.compactMap(\.id) == [live.id.uuidString, handoff.id.uuidString])
-        #expect(saved.front == 1)
+        #expect(saved.entries.compactMap(\.id) == [live.id.uuidString, session.id.uuidString, handoff.id.uuidString])
+        #expect(saved.front == 2)
         #expect(saved.pairs.count == 1)
-        #expect(saved.pairs.first?.first == 0 && saved.pairs.first?.second == 1)
+        #expect(saved.pairs.first?.first == 0 && saved.pairs.first?.second == 2)
         #expect(saved.pairs.first?.share == 0.62)
         let pins = browser.checkpointEntries(tabs, space: Space.pinsID, shared: true,
                                               active: nil, pairs: splits)
         #expect(pins.entries.count == 1 && pins.entries.first?.id == sharedPin.everywhere?.uuidString)
         #expect(pins.list.isEmpty && pins.pairs.isEmpty && pins.front == nil)
         #expect(tabs.allSatisfy { $0.builtPage == nil })
+    }
+
+    @Test func outgoingWorkspaceCannotRecreateAClosedTerminal() {
+        _ = NSApplication.shared
+        let tab = Tab(later: .nonPersistent(), factory: .webKitOnly)
+        tab.restore(url: TerminalPage.url, title: "Shell")
+        tab.close()
+        #expect(TerminalSession.of(tab) == nil)
+        #expect(tab.terminalSession == nil)
+    }
+
+    @Test func onlyLocalShellIdentityIsSaved() throws {
+        _ = NSApplication.shared
+        let browser = Browser(windowID: UUID())
+        let shell = Tab(later: .nonPersistent(), factory: .webKitOnly)
+        let secret = Tab(shy: true, factory: .webKitOnly)
+        let agent = Tab(bench: true, factory: .webKitOnly)
+        let tabs = [secret, shell, agent]
+        defer {
+            browser.stopWatching()
+            tabs.forEach { $0.close() }
+        }
+        for tab in tabs {
+            tab.restore(url: URL(string: "yab://terminal/?ignored=payload")!, title: "Private output")
+        }
+        shell.pin = "T"
+        let saved = browser.checkpointEntries(tabs, space: browser.spaceID, shared: false,
+                                              active: shell.id, pairs: [])
+        #expect(saved.entries.count == 1)
+        let entry = try #require(saved.entries.first)
+        #expect(entry.url == "yab://terminal")
+        #expect(entry.title == "Terminal")
+        #expect(entry.id == shell.id.uuidString)
+        #expect(entry.shared != true)
+        #expect(saved.list.isEmpty)
+        #expect(!KeptEverywhere.listed(entry, today: true))
+        #expect(browser.sessionEntry(shell, id: shell.id) == nil)
+        #expect(!Session.writes(TerminalPage.url))
+        let web = Session.Entry(url: "https://example.test", title: "Test", id: UUID().uuidString)
+        let row = Session.Shape(tabs: [entry, web], active: 0,
+                                pairs: [.init(first: 0, second: 1, share: 0.5)])
+        let sync = SyncShapes.rows([browser.spaceID: row], orders: [:])
+        #expect(sync.tabs.count == 1 && sync.pairs.isEmpty)
+        #expect(sync.tabs[shell.id.uuidString] == nil)
+        let key = PhantomShellLaunch.key(shell.id, profile: "A")
+        #expect(key.count == 64)
+        #expect(key == PhantomShellLaunch.key(shell.id, profile: "A"))
+        #expect(key != PhantomShellLaunch.key(shell.id, profile: "B"))
+        #expect(key != PhantomShellLaunch.key(secret.id, profile: "A"))
     }
 }
 #endif

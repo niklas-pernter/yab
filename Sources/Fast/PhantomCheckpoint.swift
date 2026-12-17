@@ -59,7 +59,9 @@ extension Browser {
             guard fact.include else { continue }
             if fact.new_key { tab.keptKey = UUID() }
             let key = shared ? tab.everywhere ?? tab.id : fact.listed ? KeptEverywhere.key(tab) : tab.id
-            guard var entry = sessionEntry(tab, id: key) else { continue }
+            let localTerminal = !shared && PhantomShellLaunch.eligible(tab)
+                && TerminalPage.isTerminal(tab.pending ?? tab.address)
+            guard var entry = sessionEntry(tab, id: localTerminal ? tab.id : key, localTerminal: localTerminal) else { continue }
             if fact.listed { list.append(entry) }
             if fact.mirror { entry.shared = true }
             entries.append(entry)

@@ -2,8 +2,56 @@
 
 The [SwiftTerm overlay](../scripts/phantom-terminal.py) replaces the
 transition table, parser loop and parameter storage in Phantom. It keeps
-the same terminal delegate, PTY and event observers. Other Yab builds
+the terminal delegate and event observers. Other Yab builds
 still use the pinned SwiftTerm sources as shipped.
+
+## Keeping a job across a restart
+
+Opening an ordinary local terminal in the Phantom app starts a
+[Rust service](../Rust/PhantomTabs/src/shell/service.rs) for that tab.
+It owns the pseudoterminal (PTY) and runs the login shell with the usual
+terminal environment. The helper receives only its listening socket
+and standard output and error connected to the null device. Browser
+profile locks and other tabs' handles stay with the browser.
+
+The [client](../Rust/PhantomTabs/src/shell.rs) uses a Unix socket inside
+a user-owned directory with mode 0700. Both ends check the peer's user
+ID. The endpoint is derived from the Phantom profile name and local tab
+UUID. It is local to the macOS account. Processes running as that user
+share this trust boundary. Only one browser connection can own the view
+at a time. The service passes a duplicate master descriptor to the
+[SwiftTerm adapter](../scripts/phantom/Shell.swift) for keyboard input,
+terminal size, paste checks and foreground job detection. The service
+alone reads the PTY. Its output goes through the existing parser thread.
+
+Quitting or losing the browser detaches the view. The service continues
+draining output for up to 24 hours after detach. Reloading the saved row
+reconnects the tab and resumes job and status updates. Explicit tab close,
+workspace deletion and shell exit end the session. There is no login
+item. A reboot, a lost helper or expiry ends the live session. A shell
+started by an older build cannot transfer to the helper. Private tabs,
+automation tabs, shared pins and builds without the helper still use
+the browser-owned SwiftTerm process.
+
+The [replay buffer](../Rust/PhantomTabs/src/shell/replay.rs) keeps up to
+2 MiB of recent display data per job in memory. It retains text, colors,
+cursor edits, window titles and OSC 7501 status records. It filters old
+clipboard operations, bells, graphics and device queries. Replay is a
+bounded reconstruction. A full-screen program may need to redraw, and
+older scrollback can be lost. Nothing re-executes a command from history.
+
+The [reconnect check](../evals/phantom/terminal-reconnect.py) launches
+two synthetic foreground jobs in a disposable profile. It checks process
+and tab identities across normal quit and forced browser exit, status
+updates written while disconnected, then tab and workspace deletion.
+
+On this Mac, build 202612171049 saved neither of the two terminal tabs
+and both jobs exited on quit. Build 202612171355 restored both tab IDs
+and both original foreground PIDs after each restart. Its two jobs
+reported approval requests during the first disconnect and completion
+during the second. Closing one tab left the other job alive. Deleting
+the workspace ended that job and released its socket. Neither close
+started a replacement shell.
 
 ## From the shell to the screen
 
@@ -26,7 +74,10 @@ still use the pinned SwiftTerm sources as shipped.
    a colon chain with an optional color space from independent commands
    separated by semicolons. The [Rust arena](../Rust/PhantomTabs/src/arena.rs)
    assigns an ID to each distinct attribute. Swift keeps its native colors
-   in ID order for drawing.
+   in ID order for drawing. The [row writer](../Rust/PhantomTabs/src/styled_row.rs)
+   can commit a sequence of cached styles and mixed-width Unicode text
+   together. A run that wraps, joins a cluster or ends in a partial scalar
+   stays with the streaming decoder.
 5. [Cursor motion](../Rust/PhantomTabs/src/motion.rs) uses the current
    screen dimensions, margins, scroll region and origin mode. Reverse
    wrapping queries the host for a wrapped row only when needed. Extended

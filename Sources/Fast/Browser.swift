@@ -3549,6 +3549,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             tab.restore(url: url, title: entry.title)
             #if PHANTOM_RUST
             restored.apply(entry, at: index, to: tab)
+            PhantomShellLaunch.reconnect(tab, url: url)
             #else
             tab.pin = shared ? entry.pin ?? tab.monogram : entry.pin
             if shared { tab.everywhere = entry.id.flatMap(UUID.init(uuidString:)) ?? tab.id }
@@ -3974,7 +3975,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// A tab as its row's file keeps it, under `id`, or nil for one that is
     /// never written: an agent's, a private one, one with no web address
     /// unless it is an explicitly pinned Mail door.
-    func sessionEntry(_ tab: Tab, id: Tab.ID) -> Session.Entry? {
+    func sessionEntry(_ tab: Tab, id: Tab.ID, localTerminal: Bool = false) -> Session.Entry? {
         // An agent's tab that is waiting for you (a sign-in, a yes) or that
         // you are looking at is kept: granting Full Disk Access for a texted
         // code has macOS quit and reopen Yab, and the page you were signing
@@ -3984,14 +3985,17 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // A sleeping tab holds its address in `pending`; asking for
         // it there too means a pin can never be written out of
         // existence by whatever its web view happens to be showing.
-        guard let url = tab.pending ?? tab.address, Session.writes(url, pinned: tab.pin != nil) else { return nil }
+        guard let url = tab.pending ?? tab.address,
+              Session.writes(url, pinned: tab.pin != nil) || (localTerminal && TerminalPage.isTerminal(url)) else { return nil }
         // The one on screen is being looked at now.
         let seen = onScreen(tab.id) ? Date() : tab.touched
         let nest = tab.kept || tab.nest?.today == true ? tab.nest : nil
         // Mail's saved door is navigation chrome, never a message locator
         // or subject carried in stale page/home metadata into sync.
         let mail = MailPage.isMail(url)
-        return Session.Entry(url: url.absoluteString, title: mail ? "Mail" : tab.title, pin: tab.pin, name: tab.name, seen: seen.timeIntervalSince1970,
+        return Session.Entry(url: localTerminal ? TerminalPage.url.absoluteString : url.absoluteString,
+                             title: localTerminal ? "Terminal" : mail ? "Mail" : tab.title,
+                             pin: tab.pin, name: tab.name, seen: seen.timeIntervalSince1970,
                              kept: tab.kept ? true : nil, folder: nest?.id.uuidString, folderName: nest?.name, folderOpen: nest?.open,
                              folderPath: nest?.path, folderSearch: nest?.search, folderToday: nest.map { ($0.fleeting || $0.ordinaryToday) && !tab.kept } == true ? true : nil,
                              folderOrdinaryToday: nest?.ordinaryToday == true ? true : nil,
@@ -3999,7 +4003,8 @@ final class Browser: NSObject, ObservableObject, Relaying {
                              folderLive: tab.kept ? nest?.live : nil, live: tab.kept ? tab.live : nil,
                              customMark: tab.customMark, folderMark: nest?.customMark, folderColor: nest?.color,
                              visits: tab.visits > 0 ? tab.visits : nil, id: id.uuidString, depth: tab.depth,
-                             home: mail ? nil : tab.home?.absoluteString, homeTitle: mail || tab.home == nil ? nil : tab.homeTitle, engine: tab.engineKind.rawValue)
+                             home: mail || localTerminal ? nil : tab.home?.absoluteString,
+                             homeTitle: mail || localTerminal || tab.home == nil ? nil : tab.homeTitle, engine: tab.engineKind.rawValue)
     }
 
     /// The row in a new order, or with a tab more, from Split.swift, which

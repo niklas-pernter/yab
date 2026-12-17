@@ -462,7 +462,9 @@ enum SyncShapes {
         var tabs: Collection = [:], folders: Collection = [:], pairs: Collection = [:]
         for (space, shape) in rows {
             let parent = space.uuidString
-            let written = shape.tabs.compactMap { entry in entry.id.map { (entry, $0) } }
+            let written = shape.tabs.compactMap { entry in
+                entry.url == TerminalPage.url.absoluteString ? nil : entry.id.map { (entry, $0) }
+            }
             let orders = Order.assign(written.map(\.1), previous: previous)
             for (entry, id) in written {
                 // `seen` goes to five minutes (SyncTab.round): the tab on
@@ -493,6 +495,8 @@ enum SyncShapes {
             }
             for pair in shape.pairs ?? [] {
                 guard shape.tabs.indices.contains(pair.first), shape.tabs.indices.contains(pair.second),
+                      shape.tabs[pair.first].url != TerminalPage.url.absoluteString,
+                      shape.tabs[pair.second].url != TerminalPage.url.absoluteString,
                       let a = shape.tabs[pair.first].id, let b = shape.tabs[pair.second].id
                 else { continue }
                 let value = SyncPair(first: a, second: b, space: parent, share: pair.share)

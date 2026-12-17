@@ -144,7 +144,12 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
-    fn decode(&mut self, prefix: &[u8], data: &[u8], out: &mut [MaybeUninit<u64>]) -> Glyphs {
+    fn decode<const MIN: usize>(
+        &mut self,
+        prefix: &[u8],
+        data: &[u8],
+        out: &mut [MaybeUninit<u64>],
+    ) -> Glyphs {
         if prefix.len() > 3 || self.previous > 0x10ffff {
             return Glyphs::default();
         }
@@ -227,7 +232,7 @@ impl Run<'_> {
             self.previous = value;
             input = &data[used - prefix.len()..];
         }
-        if count < 2 {
+        if count < MIN {
             Glyphs::default()
         } else {
             Glyphs {
@@ -262,7 +267,36 @@ pub unsafe extern "C" fn phantom_glyphs(
         ascii,
         style: style & BLANK,
     }
-    .decode(read(prefix, pending), read(data, n), write(out, capacity))
+    .decode::<2>(read(prefix, pending), read(data, n), write(out, capacity))
+}
+
+/// A styled run must fit in full, including the trailing cell of a wide
+/// scalar. Decode into scratch first so falling back never mutates the row.
+pub(super) fn styled_cells(
+    row: &mut [u64],
+    x: usize,
+    room: usize,
+    bytes: &[u8],
+    style: u64,
+    previous: u32,
+) -> Option<(usize, u32)> {
+    let mut run = Run {
+        tables: TABLES.get()?,
+        previous,
+        ascii: true,
+        style,
+    };
+    let mut scratch = [MaybeUninit::<u64>::uninit(); 256];
+    let batch = run.decode::<1>(&[], bytes, &mut scratch[..room.min(256)]);
+    if batch.bytes != bytes.len() || batch.columns == 0 {
+        return None;
+    }
+    repair(row, x, x + batch.columns);
+    for (dst, cell) in row[x..].iter_mut().zip(&scratch[..batch.columns]) {
+        // decode initializes exactly this prefix, including wide tails.
+        *dst = unsafe { cell.assume_init() };
+    }
+    Some((batch.columns, run.previous))
 }
 
 // A write starting on a wide tail erases the orphaned head. A write
@@ -449,13 +483,37 @@ mod tests {
             ascii,
             style: STYLE,
         }
-        .decode(prefix, data, &mut out);
+        .decode::<2>(prefix, data, &mut out);
         let values = out
             .into_iter()
             .take(result.columns)
             .map(|word| unsafe { word.assume_init() })
             .collect();
         (result.bytes, values)
+    }
+
+    #[test]
+    fn styled_wide_and_narrow_runs_commit_whole_or_leave_the_row_untouched() {
+        TABLES.get_or_init(tables);
+        let mut row = [0; 8];
+        let text = "中é".as_bytes();
+        assert_eq!(styled_cells(&mut row, 1, 2, text, STYLE, 65), None);
+        assert_eq!(
+            styled_cells(&mut row, 1, 3, "e\u{301}".as_bytes(), STYLE, 65),
+            None
+        );
+        assert_eq!(row, [0; 8]);
+        assert_eq!(
+            styled_cells(&mut row, 1, 3, text, STYLE, 65),
+            Some((3, 'é' as u32))
+        );
+        assert_eq!(&row[1..4], &[cell('中') | WIDE, STYLE | TAIL, cell('é')]);
+        assert_eq!(
+            styled_cells(&mut row, 2, 1, "✓".as_bytes(), STYLE, 65),
+            Some((1, '✓' as u32))
+        );
+        assert_eq!(row[1], STYLE);
+        assert_eq!(row[2], cell('✓'));
     }
 
     #[test]

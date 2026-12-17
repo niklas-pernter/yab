@@ -62,7 +62,7 @@ enum KeptEverywhere {
     }
 
     nonisolated static func listed(_ entry: Session.Entry, today: Bool) -> Bool {
-        today || entry.pin != nil || entry.kept == true
+        entry.url != TerminalPage.url.absoluteString && (today || entry.pin != nil || entry.kept == true)
     }
 
     /// The key a kept tab or a pin is known by in every window.
@@ -307,7 +307,7 @@ extension Browser {
         // A different window's copy of that web page must never own its
         // lifetime. A terminal URL alone is already omitted by sessionEntry.
         tab.everywhere == nil && (KeptEverywhere.today || tab.kept || tab.pin != nil)
-            && !tab.shy && tab.terminalSession == nil && !travels(tab)
+            && !tab.shy && !tab.holdsTerminal && !travels(tab)
     }
 
     /// A row's list as it would be written, each entry under its key.

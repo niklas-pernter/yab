@@ -54,6 +54,7 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
     /// was when `said` came: a prompt's own title is not a program's.
     #if PHANTOM_RUST
     @ObservationIgnored private var watch = PhantomWatch()
+    @ObservationIgnored private var closed = false
     @ObservationIgnored private var jobExit: TerminalJobExit?
     @ObservationIgnored private var display = PhantomTerminalDisplay()
     private var titleSource: PhantomTerminalDisplay.Source = .folder
@@ -68,7 +69,10 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
     /// How each agent is started, and what its tab is called until it says.
     static let agents = ["claude": "Claude Code", "codex": "Codex", "gemini": "Gemini"]
 
-    static func of(_ tab: Tab) -> TerminalSession {
+    static func of(_ tab: Tab) -> TerminalSession? {
+        // An outgoing workspace can still mount its view during the
+        // transition, after Tab.close has released the original session.
+        guard !tab.gone else { return nil }
         if let have = tab.terminalSession { return have }
         let made = TerminalSession(tab)
         // Held by the tab, which lets go of it when it is closed (Tab.close):
@@ -93,10 +97,32 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
         let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
         // A login shell, so PATH is the person's own and claude, codex and
         // gemini are found as they are in any other terminal.
-        view.startProcess(executable: shell,
-                          environment: Terminal.getEnvironmentVariables(termName: "xterm-256color"),
-                          execName: "-" + (shell as NSString).lastPathComponent,
-                          currentDirectory: folder)
+        let environment = Terminal.getEnvironmentVariables(termName: "xterm-256color")
+        #if PHANTOM_RUST
+        if let helper = PhantomShellLaunch.helperPath, PhantomShellLaunch.eligible(tab) {
+            let size = view.getWindowSize()
+            let launch = PhantomShellLaunch(key: PhantomShellLaunch.key(tab.id), helper: helper, shell: shell,
+                                           home: folder, environment: environment,
+                                           rows: max(1, size.ws_row), columns: max(1, size.ws_col))
+            view.process.awaitPhantomShell()
+            // File and process work never waits on the main thread. Keep this
+            // session until the handshake ends so a racing close can stop it.
+            Task {
+                let connection = await Task.detached(priority: .userInitiated) { launch.connect() }.value
+                if connection.pid > 0 {
+                    view.process.attachPhantomShell(pid: connection.pid, master: connection.master, output: connection.output)
+                    if closed { view.process.endPhantomShell() }
+                    else { returnedToWindow() }
+                } else if !closed {
+                    startLocal(shell, environment: environment)
+                    view.process.flushPhantomInput()
+                }
+            }
+            Self.monitor.insert(self)
+            return
+        }
+        #endif
+        startLocal(shell, environment: environment)
         if Store.phantom {
             Self.monitor.insert(self)
             return
@@ -109,7 +135,17 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
         }
     }
 
+    private func startLocal(_ shell: String, environment: [String]) {
+        view.startProcess(executable: shell, environment: environment,
+                          execName: "-" + (shell as NSString).lastPathComponent, currentDirectory: folder)
+    }
+
     #if PHANTOM_RUST
+    func closeShell() {
+        closed = true
+        view.process.endPhantomShell()
+    }
+
     private static let monitor = TerminalMonitor<TerminalSession>(delay: { session, now in
         phantom_watch_delay(&session.watch, now, session.view.window == nil, session.jobExit != nil)
     }) { $0.look(periodic: true) }
@@ -369,6 +405,9 @@ final class TerminalSession: LocalProcessTerminalViewDelegate {
     /// `exit`, or the shell gone some other way: the tab has nothing left to show.
     func processTerminated(source: TerminalView, exitCode: Int32?) {
         guard let tab else { return }
+        #if PHANTOM_RUST
+        guard !closed, tab.terminalSession === self, !BrowserWindows.shared.quitting else { return }
+        #endif
         ExtensionDebugger.browser(of: tab)?.close(tab)
     }
 }
@@ -394,8 +433,7 @@ extension TerminalSession {
 }
 
 extension Tab {
-    /// Closing a shell loses the process. A sleeping terminal's address
-    /// also cannot be recovered from the session file (Session.writes).
+    /// A sleeping terminal can still own a job behind the page.
     var holdsTerminal: Bool {
         terminalSession != nil || TerminalPage.isTerminal(pending ?? address)
     }
@@ -426,8 +464,8 @@ private struct TerminalRoom: NSViewRepresentable {
     let tab: Tab
 
     func makeNSView(context: Context) -> NSView {
-        let term = TerminalSession.of(tab).view
         let room = NSView()
+        guard let term = TerminalSession.of(tab)?.view else { return room }
         term.removeFromSuperview()
         // Pinned, not framed: the room has no size yet when SwiftUI makes it.
         term.translatesAutoresizingMaskIntoConstraints = false

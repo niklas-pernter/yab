@@ -66,7 +66,8 @@ enum PhantomSessionRows {
         func item(_ tab: Session.Entry) -> PhantomSessionItem {
             let place = mode == .join ? key(tab.home ?? tab.url) : 0
             return PhantomSessionItem(key: usesID ? key(tab.id) : 0, place: place, pinned: tab.pin != nil,
-                                      kept: tab.kept == true, shared: tab.shared == true)
+                                      kept: tab.kept == true, shared: tab.shared == true,
+                                      local_terminal: tab.url == TerminalPage.url.absoluteString)
         }
         var items = [PhantomSessionItem]()
         items.reserveCapacity(count)

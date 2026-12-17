@@ -10,8 +10,8 @@ final class PhantomShapeWatch {
 
     func addressChanged(from old: URL?, to new: URL?, pinned: Bool) {
         guard !dirty else { return }
-        let before = old.map { Session.writes($0, pinned: pinned) } ?? false
-        let after = new.map { Session.writes($0, pinned: pinned) } ?? false
+        let before = old.map { Session.writes($0, pinned: pinned) || TerminalPage.isTerminal($0) } ?? false
+        let after = new.map { Session.writes($0, pinned: pinned) || TerminalPage.isTerminal($0) } ?? false
         if before != after { dirty = true }
     }
 }
@@ -66,7 +66,7 @@ final class PhantomSessionShape {
                 tab.shapeWatch = current
             }
             guard !tab.bench, let url = tab.pending ?? tab.address,
-                  Session.writes(url, pinned: tab.pin != nil) else { continue }
+                  Session.writes(url, pinned: tab.pin != nil) || TerminalPage.isTerminal(url) else { continue }
             if let label = tab.pin, !label.isEmpty {
                 // Swift compares strings by canonical equivalence.
                 pins.append(contentsOf: label.precomposedStringWithCanonicalMapping.utf8)

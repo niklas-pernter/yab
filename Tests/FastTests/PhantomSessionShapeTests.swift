@@ -55,6 +55,18 @@ struct PhantomSessionShapeTests {
         #expect(tracker.differs(row))
     }
 
+    @Test func terminalPagesCountForTheLocalCheckpoint() {
+        let tracker = PhantomSessionShape()
+        let page = tab("a")
+        page.restore(url: URL(string: "about:blank")!, title: "")
+        tracker.record([page])
+        page.restore(url: TerminalPage.url, title: "Shell")
+        #expect(tracker.differs([page]))
+        tracker.record([page])
+        page.restore(url: URL(string: "about:blank")!, title: "")
+        #expect(tracker.differs([page]))
+    }
+
     @Test func privateAndAgentRowsRemainExcludedUntilAdoption() {
         let tracker = PhantomSessionShape()
         let borrowed = tab("agent", bench: true)

@@ -1,7 +1,12 @@
-//! Commit cached color changes and ASCII text under one exclusive row borrow.
+//! Commit cached color changes and text under one exclusive row borrow.
 //! A wrap may scroll and notify the host. Leave the entire run that needs it
 //! for SwiftTerm, along with every run after that point.
-use crate::{grid::ascii_cells, read, styled::StyledRun, write};
+use crate::{
+    grid::{ascii_cells, styled_cells},
+    read,
+    styled::StyledRun,
+    write,
+};
 
 #[repr(C)]
 #[derive(Default, Debug, PartialEq, Eq)]
@@ -24,9 +29,10 @@ fn commit(
         return edit;
     }
     let mut consumed = 0;
+    let mut previous = 0;
     for run in runs {
-        if run.ascii != run.length
-            || run.length > room - edit.columns
+        if run.ascii > run.length
+            || run.ascii > room - edit.columns
             || run.end > input.len()
             || run.length > run.end
             || run.end - run.length < consumed
@@ -38,8 +44,29 @@ fn commit(
         if run.length != 0 {
             let style = (u64::from(semantic) << 61) | (u64::from(run.style) << 26);
             let bytes = &input[run.end - run.length..run.end];
-            ascii_cells(row, x + edit.columns, bytes, style);
-            edit.columns += run.length;
+            if run.ascii == run.length {
+                ascii_cells(row, x + edit.columns, bytes, style);
+                previous = u32::from(bytes[bytes.len() - 1]);
+                edit.columns += run.length;
+            } else {
+                // At the start of the borrow only the host knows whether
+                // the first scalar joins the preceding cell.
+                if edit.columns == 0 && run.ascii == 0 {
+                    break;
+                }
+                let Some((columns, last)) = styled_cells(
+                    row,
+                    x + edit.columns,
+                    room - edit.columns,
+                    bytes,
+                    style,
+                    previous,
+                ) else {
+                    break;
+                };
+                edit.columns += columns;
+                previous = last;
+            }
             edit.writes += 1;
         }
         edit.runs += 1;
@@ -145,7 +172,7 @@ mod tests {
 
     #[test]
     fn never_partially_applies_a_run_that_needs_wrapping_or_decoding() {
-        let data = "a\x1b[0mbc\x1b[0mé".as_bytes();
+        let data = b"a\x1b[0mbc\x1b[0m\xe2\x82";
         let runs = [
             StyledRun {
                 end: 1,

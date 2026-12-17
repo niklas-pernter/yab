@@ -62,6 +62,8 @@ mod script_sites;
 mod scroll;
 mod search;
 mod services;
+#[cfg(target_os = "macos")]
+mod shell;
 mod skip;
 mod snapshot_scroll;
 mod splits;

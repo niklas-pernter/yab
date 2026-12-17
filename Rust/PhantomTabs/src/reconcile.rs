@@ -11,6 +11,7 @@ pub struct Item {
     pinned: bool,
     kept: bool,
     shared: bool,
+    local_terminal: bool,
 }
 
 impl Item {
@@ -94,6 +95,10 @@ impl Row<'_> {
             plan.order.push(take(i));
         }
         for (i, entry) in self.own.iter().enumerate() {
+            if entry.local_terminal {
+                loose.push(i);
+                continue;
+            }
             let listed = today || entry.retained();
             if listed || (!replacing && entry.shared) {
                 if let Some(&found) = keys.get(&entry.key) {
@@ -336,6 +341,34 @@ mod tests {
             first,
             second,
             share: 0.375,
+        }
+    }
+
+    #[test]
+    fn terminal_ids_stay_in_the_local_row_even_when_every_page_is_shared() {
+        let own = [
+            Item {
+                local_terminal: true,
+                ..item(1, 1, true)
+            },
+            Item {
+                local_terminal: true,
+                ..item(2, 1, false)
+            },
+        ];
+        let row = Row {
+            list: &[],
+            own: &own,
+            pairs: &[pair(0, 1)],
+            pin_pairs: &[],
+            front: Some(1),
+        };
+        for replacing in [true, false] {
+            let result = row.merge(true, replacing);
+            assert_eq!(result.keyed, 0);
+            assert_eq!(result.order, [take(0), take(1)]);
+            assert_eq!(result.pairs.len(), 1);
+            assert_eq!(result.front, Some(1));
         }
     }
 

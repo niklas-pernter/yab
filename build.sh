@@ -278,6 +278,7 @@ BINARY="$(swift build -c "$BUILD_CONFIG" --scratch-path "$SCRATCH" --show-bin-pa
 if [ "$PHANTOM" = 1 ]; then
   symbols="$(nm -gU "$BINARY" | awk '/ _phantom_/ { print $NF }')"
   for symbol in _phantom_core_recent _phantom_encode _phantom_decode _phantom_reconcile _phantom_compile_filters _phantom_filters_free _phantom_scan _phantom_ring _phantom_status _phantom_parser_new _phantom_parser_free _phantom_parser_next _phantom_parser_finish _phantom_sgr _phantom_motion _phantom_wrap_back _phantom_tab_stop _phantom_reports_replace _phantom_reports_clear _phantom_clean_title \
+    _phantom_shell_open _phantom_shell_exists _phantom_shell_stop \
     _phantom_script_sites_new _phantom_script_sites_free _phantom_script_sites_lookup \
     _phantom_page_name _phantom_page_name_free _phantom_open_pages _phantom_saved_index _phantom_saved_names_free _phantom_saved_batch _phantom_commands \
     _phantom_unicode _phantom_glyphs _phantom_ascii_cells _phantom_put_cells _phantom_text_end _phantom_reflow \
@@ -380,6 +381,9 @@ place() { # place PRODUCT DESTINATION
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 place Fast "$APP/Contents/MacOS/$NAME"
+if [ "$PHANTOM" = 1 ]; then
+  install -m 755 "$(dirname "$YAB_PHANTOM_TABS")/phantom-terminal" "$APP/Contents/MacOS/phantom-terminal"
+fi
 # The agent that updates Yab while it is closed (Sources/YabUpdater), and
 # what launchd needs to start it: at login and every four hours, as a
 # background process. The app enrolls it with SMAppService (Updater.Agent);

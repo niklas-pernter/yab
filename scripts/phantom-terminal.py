@@ -676,10 +676,34 @@ extension LocalProcessTerminalView {
 """
 
 
+def local_process(root):
+    source = checked(root / "LocalProcess.swift",
+                     "a33848a085fa5778f55c70157ec758e0fe03b6c3bb25bd2ca45f26e058617417")
+    source = source.replace("    var childfd: Int32 = -1", """    var childfd: Int32 = -1
+    var phantomOutput: Int32 = -1
+    var phantomInput: [UInt8]?""", 1)
+    source = source.replace("    public func send (data: ArraySlice<UInt8>) {", """    public func send (data: ArraySlice<UInt8>) {
+        if session.withLock({ state in
+            guard state.phantomInput != nil else { return false }
+            state.phantomInput?.append(contentsOf: data)
+            return true
+        }) { return }""", 1)
+    source = source.replace("            // The worker closes the descriptor after this callback.", """            if state.phantomOutput >= 0 {
+                state.phantomOutput = -1
+                let generation = state.generation
+                dispatchQueue.async { [weak self] in
+                    self?.childDidExit(generation: generation, status: nil)
+                }
+            }
+            // The worker closes the descriptor after this callback.""", 1)
+    return source + "\n" + (Path(__file__).parent / "phantom/Shell.swift").read_text()
+
+
 def prepare(scratch, reference_store=False, reference_grid=False, reference_screen=False,
             reference_resize=False, reference_scroll=False, reference_paint=False):
     root = scratch.resolve() / "checkouts/SwiftTerm/Sources/SwiftTerm"
     files = {"Apple/FrameDriver.swift": frame_driver(root),
+             "LocalProcess.swift": local_process(root),
              "CircularList.swift": ring(checked(root / "CircularList.swift", LIST)),
              "ByteRunScanner.swift": scanner(checked(root / "ByteRunScanner.swift", SCANNER)),
              "CsiParameters.swift": parameters(checked(root / "CsiParameters.swift", PARAMETERS)),

@@ -1377,6 +1377,11 @@ extension Browser {
         // Its pages kept for ⌘⇧T, whether or not its row was ever opened.
         let before = steps.count
         let batch = rememberClosed(pages(in: id))
+        #if PHANTOM_RUST
+        for browser in [self] + otherWindows where browser.parked[id] == nil {
+            PhantomShellLaunch.stopUnloaded(in: id, window: browser.windowID)
+        }
+        #endif
         for tab in parked.removeValue(forKey: id)?.tabs ?? [] { tab.close() }
         for browser in otherWindows {
             for tab in browser.parked.removeValue(forKey: id)?.tabs ?? [] { tab.close() }

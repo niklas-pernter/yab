@@ -40,7 +40,10 @@ are optional.
 - Native terminal tabs use the [Rust VT parser](phantom-terminal.md) with
   SwiftTerm 1.99.6. The package pins are in
   `Package.resolved`. Opening a terminal starts a shell under your macOS
-  user account. Each tab retains its session when you switch workspaces.
+  user account. Ordinary terminal tabs in the Phantom bundle use a
+  [Rust helper](phantom-terminal.md) that keeps jobs running across browser
+  restarts for up to 24 hours without a connection. Close the tab or delete
+  its workspace to end the job. Private terminals end with the browser.
 - The [Rust workspace code](phantom-rows.md) plans tab moves, bulk
   closes, nested folder disclosure, split repair, terminal status and
   workspace transfers. Closing a Terminal workspace selects the workspace
@@ -70,6 +73,7 @@ uses ffmpeg with libx264 to generate a silent 1080p60 clip.
 ```sh
 python3 -B evals/phantom/verify.py "build/Yab Phantom.app"
 python3 -B evals/phantom/terminals.py "build/Yab Phantom.app"
+python3 -B evals/phantom/terminal-reconnect.py "build/Yab Phantom.app"
 python3 -B evals/phantom/tabs.py "build/Yab Phantom.app"
 python3 -B evals/phantom/lifecycle.py "build/Yab Phantom.app"
 python3 -B evals/phantom/render.py "build/Yab Phantom.app" --restored 96
