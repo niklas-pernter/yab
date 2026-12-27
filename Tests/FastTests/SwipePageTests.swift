@@ -22,7 +22,7 @@ struct SwipePageTests {
     /// frames, the frame the answer waits for among them. Off every screen,
     /// and seen all the same (PageView.seenOffscreen), wherever the Mac's
     /// screens are and whatever covers them.
-    private func page(_ body: String) async throws -> (WKWebView, Replies) {
+    private func page(_ body: String, begun: Bool = true) async throws -> (WKWebView, Replies) {
         let replies = Replies()
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
@@ -46,7 +46,7 @@ struct SwipePageTests {
                 // A gesture's begin, as PageView sends it before WebKit's
                 // first wheel: the script listens to the wheel only from
                 // then on (feedback #175).
-                _ = try await web.evaluateJavaScript("window.__yabSwipe.begin(1); true", in: nil, in: Web.world)
+                if begun { _ = try await web.evaluateJavaScript("window.__yabSwipe.begin(1); true", in: nil, in: Web.world) }
                 return (web, replies)
             }
             try await Task.sleep(for: .milliseconds(25))
@@ -365,28 +365,65 @@ struct SwipePageTests {
         #expect(try await side("<div id=target style='overscroll-behavior-x:contain'>Text</div>") == "free")
     }
 
+    /// A flick lifted before a wheel reached the script, the first on its page.
+    private func flick(_ body: String, at point: String) async throws -> String {
+        let (web, replies) = try await page(body, begun: false)
+        defer { done(web) }
+        return try await lift(web, replies, gesture: 1, at: point)
+    }
+
+    private func lift(_ web: WKWebView, _ replies: Replies, gesture: Int, at point: String) async throws -> String {
+        replies.sides = []
+        _ = try await web.evaluateJavaScript(
+            "window.__yabSwipe.begin(\(gesture)\(point)); window.__yabSwipe.finish(\(gesture)); true", in: nil, in: Web.world)
+        for _ in 0..<300 {
+            if let side = replies.sides.last { return side }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        throw CocoaError(.fileReadUnknown)
+    }
+
     /// A flick that is over before WebKit counts the page's wheel listeners:
     /// no wheel reaches the script, and it answers from what lies under the
     /// pointer. Told no pointer, it keeps the gesture, as it always did.
     @Test func flickThePageSawNoWheelOfAnswersFromUnderThePointer() async throws {
-        let (web, replies) = try await page("""
+        let body = """
         <p id=target style="margin:0;height:100px">Text</p>
         <div style="width:300px;height:150px;overflow:auto"><div style="width:1200px;height:100px">Wide table</div></div>
+        """
+        #expect(try await flick(body, at: ", 50, 50") == "free")
+        #expect(try await flick(body, at: ", 50, 180") == "taken")
+        #expect(try await flick(body, at: "") == "taken")
+    }
+
+    /// A slotted child's scroller is in the shadow tree its slot is in, not
+    /// among its own parents.
+    @Test func flickOverSlottedContentFindsTheScrollerAroundItsSlot() async throws {
+        #expect(try await flick("""
+        <div id=target style="width:300px"><div style="width:1200px;height:100px">Wide</div></div>
+        <script>
+        document.getElementById('target').attachShadow({mode: 'open'}).innerHTML =
+            '<div style="width:300px;overflow-x:auto"><slot></slot></div>';
+        </script>
+        """, at: ", 50, 50") == "taken")
+    }
+
+    /// A page that stops every wheel at the window, before the script's own
+    /// listener: once the listeners have been in for long enough to count,
+    /// a gesture without a wheel is the page's.
+    @Test func wheelThePageStoppedFirstKeepsTheGesture() async throws {
+        let (web, replies) = try await page("""
+        <p id=target style="margin:0;height:100px">Text</p>
+        <script>
+        addEventListener('wheel', e => { e.preventDefault(); e.stopImmediatePropagation(); }, {capture: true, passive: false});
+        </script>
         """)
         defer { done(web) }
-        func lifted(_ gesture: Int, at point: String) async throws -> String {
-            replies.sides = []
-            _ = try await web.evaluateJavaScript(
-                "window.__yabSwipe.begin(\(gesture)\(point)); window.__yabSwipe.finish(\(gesture)); true", in: nil, in: Web.world)
-            for _ in 0..<300 {
-                if let side = replies.sides.last { return side }
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            throw CocoaError(.fileReadUnknown)
-        }
-        #expect(try await lifted(2, at: ", 50, 50") == "free")
-        #expect(try await lifted(3, at: ", 50, 180") == "taken")
-        #expect(try await lifted(4, at: "") == "taken")
+        try await Task.sleep(for: .milliseconds(200))
+        _ = try await web.evaluateJavaScript("""
+        document.getElementById('target').dispatchEvent(new WheelEvent('wheel', {deltaX: -40, bubbles: true, cancelable: true})); true
+        """)
+        #expect(try await lift(web, replies, gesture: 2, at: ", 50, 50") == "taken")
     }
 
     private let clippedArticle = """

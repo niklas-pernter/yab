@@ -68,6 +68,10 @@ enum Swipe {
       var frame = null, closing = false, path = [];
       // Where the pointer was as the gesture set off, in the page's points.
       var at = null;
+      // When the listeners went in, and whether that was long before the
+      // fingers lifted. WebKit counts them after some 70 ms: a wheel they
+      // missed past `counted` was stopped by the page's own listener.
+      var since = 0, stopped = false, counted = 150;
       // Where each scroller was across, and every scroller that ever
       // scrolled, read only at a sideways wheel: held weakly, so a view
       // the page drops goes with everything under it.
@@ -76,7 +80,7 @@ enum Swipe {
         clearTimeout(timer);
         if (frame !== null) cancelAnimationFrame(frame);
         gesture = id; owned = false; seen = false; pending = []; timer = null;
-        frame = null; closing = false; path = []; at = null;
+        frame = null; closing = false; path = []; at = null; stopped = false;
       }
       // A scroller moved across since it was last read claims the gesture.
       function check(el) {
@@ -100,7 +104,7 @@ enum Swipe {
         if (seen) checkAll();
         path = [];
         window.webkit.messageHandlers.yabScroll.postMessage({
-          side: owned || (!seen && blind()) || magnified() ? 'taken' : 'free', gesture: gesture, finished: final
+          side: owned || (!seen && (stopped || blind())) || magnified() ? 'taken' : 'free', gesture: gesture, finished: final
         });
       }
       // The wheel handlers have had their time: answer once the page has
@@ -136,6 +140,7 @@ enum Swipe {
       function listen(on) {
         if (on === listening) return;
         listening = on;
+        since = performance.now();
         var change = on ? window.addEventListener : window.removeEventListener;
         change.call(window, 'wheel', wheel, { passive: true, capture: true });
         change.call(window, 'mousewheel', wheel, { passive: true, capture: true });
@@ -158,6 +163,7 @@ enum Swipe {
         },
         finish: function(id) {
           if (id !== gesture) return;
+          stopped = performance.now() - since > counted;
           clearTimeout(timer);
           timer = setTimeout(function() { settle(true); }, 32);
         }
@@ -214,7 +220,7 @@ enum Swipe {
           if (!inner || inner === el) break;
           el = inner;
         }
-        for (; el; el = el.parentNode || el.host) under.push(el);
+        for (; el; el = el.assignedSlot || el.parentNode || el.host) under.push(el);
         return !under.length || taken(under, 0) ||
           under.some(function(el) { return /^(IFRAME|FRAME|EMBED|OBJECT)$/.test(el.tagName); });
       }
