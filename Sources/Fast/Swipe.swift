@@ -66,6 +66,8 @@ enum Swipe {
       if (window.__yabSwipe) return;
       var gesture = null, owned = false, seen = false, pending = [], timer = null;
       var frame = null, closing = false, path = [];
+      // Where the pointer was as the gesture set off, in the page's points.
+      var at = null;
       // Where each scroller was across, and every scroller that ever
       // scrolled, read only at a sideways wheel: held weakly, so a view
       // the page drops goes with everything under it.
@@ -74,7 +76,7 @@ enum Swipe {
         clearTimeout(timer);
         if (frame !== null) cancelAnimationFrame(frame);
         gesture = id; owned = false; seen = false; pending = []; timer = null;
-        frame = null; closing = false; path = [];
+        frame = null; closing = false; path = []; at = null;
       }
       // A scroller moved across since it was last read claims the gesture.
       function check(el) {
@@ -98,7 +100,7 @@ enum Swipe {
         if (seen) checkAll();
         path = [];
         window.webkit.messageHandlers.yabScroll.postMessage({
-          side: owned || !seen || magnified() ? 'taken' : 'free', gesture: gesture, finished: final
+          side: owned || (!seen && blind()) || magnified() ? 'taken' : 'free', gesture: gesture, finished: final
         });
       }
       // The wheel handlers have had their time: answer once the page has
@@ -147,9 +149,10 @@ enum Swipe {
         }, 2000);
       }
       window.__yabSwipe = {
-        begin: function(id) {
+        begin: function(id, x, y) {
           reset(id);
           if (window.top !== window) return;
+          if (x === +x && y === +y) at = [x, y];
           listen(true);
           hush();
         },
@@ -166,16 +169,17 @@ enum Swipe {
         var max = el.scrollWidth - (root ? window.innerWidth : el.clientWidth);
         var left = root ? window.scrollX : el.scrollLeft;
         if (max <= 1) return false;
+        // No way given: whether it could move at all.
+        if (!dx) return true;
         // WebKit uses negative scrollLeft for RTL containers.
         var min = style.direction === 'rtl' ? -max : 0;
         var end = style.direction === 'rtl' ? 0 : max;
         return dx > 0 ? left < end - 1 : left > min + 1;
       }
-      function taken(e, dx) {
+      function taken(path, dx) {
         var html = document.documentElement, rootStyle = getComputedStyle(html);
         // Anti-bounce CSS on a vertical page is not horizontal scrolling.
         if (blocked(rootStyle) && html.scrollWidth > window.innerWidth + 1) return true;
-        var path = e.composedPath();
         for (var i = 0; i < path.length; i++) {
           var el = path[i];
           if (!el || el.nodeType !== 1) continue;
@@ -195,6 +199,24 @@ enum Swipe {
         var bodyStyle = document.body ? getComputedStyle(document.body) : null;
         var overflow = rootStyle.overflowX === 'visible' && bodyStyle ? bodyStyle.overflowX : rootStyle.overflowX;
         return overflow !== 'hidden' && overflow !== 'clip' && canMove(html, dx, rootStyle, true);
+      }
+      // No wheel came. The listeners count only from WebKit's next commit
+      // of the page, and a quick flick is over before it: the first swipe
+      // on a page did nothing, the second went back. No handler of the
+      // page's ran on such a wheel either, so only what scrolls sideways
+      // by itself where the pointer was can have taken it, wherever that
+      // stands by now. A frame there is not looked into.
+      function blind() {
+        if (!at) return true;
+        var el = document.elementFromPoint(at[0], at[1]), under = [];
+        while (el && el.shadowRoot) {
+          var inner = el.shadowRoot.elementFromPoint(at[0], at[1]);
+          if (!inner || inner === el) break;
+          el = inner;
+        }
+        for (; el; el = el.parentNode || el.host) under.push(el);
+        return !under.length || taken(under, 0) ||
+          under.some(function(el) { return /^(IFRAME|FRAME|EMBED|OBJECT)$/.test(el.tagName); });
       }
       function scroller(target) {
         return target === document ? document.scrollingElement : target;
@@ -237,7 +259,7 @@ enum Swipe {
           path.push(el);
         });
         seen = true;
-        owned = owned || taken(e, dx);
+        owned = owned || taken(e.composedPath(), dx);
         pending.push(e);
         // Coalesce modern and legacy handlers, plus scroll events from a
         // sibling scrollbar. No DOM-wide search in the wheel hot path.

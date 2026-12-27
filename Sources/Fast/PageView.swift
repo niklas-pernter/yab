@@ -1554,7 +1554,7 @@ final class PageView: QuietWebView, NSTextContent {
                 settle(nil)
             }
             swipeGesture += 1
-            if Swipe.listensEarly, !LinkGap.cut("swipe") { evaluateInYab("window.__yabSwipe && window.__yabSwipe.begin(\(swipeGesture))") }
+            if Swipe.listensEarly { watchSwipe(event) }
             nowhere = false
             still = false
         }
@@ -1570,9 +1570,7 @@ final class PageView: QuietWebView, NSTextContent {
             // Begin before WebKit gets the first sideways wheel. Beginning
             // afterwards can miss it, leaving a short swipe unqualified
             // and only the page's edge bounce.
-            if axis == .across, !Swipe.listensEarly, !LinkGap.cut("swipe") {
-                evaluateInYab("window.__yabSwipe && window.__yabSwipe.begin(\(swipeGesture))")
-            }
+            if axis == .across, !Swipe.listensEarly { watchSwipe(event) }
         }
         // Nor while the swipe goes towards no page and the page has nothing
         // of its own to scroll that way: it stays put rather than sliding
@@ -1674,6 +1672,16 @@ final class PageView: QuietWebView, NSTextContent {
         default:
             break
         }
+    }
+
+    /// The page told a sideways gesture is on, and where the pointer is: a
+    /// quick flick is over before the page's wheel listeners count, and
+    /// it answers that one from what lies under the pointer (Swipe.watch).
+    private func watchSwipe(_ event: NSEvent) {
+        guard !LinkGap.cut("swipe") else { return }
+        let at = convert(event.locationInWindow, from: nil)
+        let zoom = max(pageZoom * magnification, 0.01)
+        evaluateInYab("window.__yabSwipe && window.__yabSwipe.begin(\(swipeGesture), \(at.x / zoom), \((isFlipped ? at.y : bounds.height - at.y) / zoom))")
     }
 
     private func note(_ event: NSEvent) {

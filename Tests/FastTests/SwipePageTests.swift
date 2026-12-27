@@ -365,6 +365,30 @@ struct SwipePageTests {
         #expect(try await side("<div id=target style='overscroll-behavior-x:contain'>Text</div>") == "free")
     }
 
+    /// A flick that is over before WebKit counts the page's wheel listeners:
+    /// no wheel reaches the script, and it answers from what lies under the
+    /// pointer. Told no pointer, it keeps the gesture, as it always did.
+    @Test func flickThePageSawNoWheelOfAnswersFromUnderThePointer() async throws {
+        let (web, replies) = try await page("""
+        <p id=target style="margin:0;height:100px">Text</p>
+        <div style="width:300px;height:150px;overflow:auto"><div style="width:1200px;height:100px">Wide table</div></div>
+        """)
+        defer { done(web) }
+        func lifted(_ gesture: Int, at point: String) async throws -> String {
+            replies.sides = []
+            _ = try await web.evaluateJavaScript(
+                "window.__yabSwipe.begin(\(gesture)\(point)); window.__yabSwipe.finish(\(gesture)); true", in: nil, in: Web.world)
+            for _ in 0..<300 {
+                if let side = replies.sides.last { return side }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            throw CocoaError(.fileReadUnknown)
+        }
+        #expect(try await lifted(2, at: ", 50, 50") == "free")
+        #expect(try await lifted(3, at: ", 50, 180") == "taken")
+        #expect(try await lifted(4, at: "") == "taken")
+    }
+
     private let clippedArticle = """
     <div id=clip style="width:300px;overflow-x:hidden">
       <div id=target style="width:1200px">Article text</div>
